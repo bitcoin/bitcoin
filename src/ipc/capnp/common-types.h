@@ -47,6 +47,7 @@
 #include <mp/type-unordered-set.h>
 #include <mp/type-vector.h>
 #include <mp/type-void.h>
+#include <mp/util.h>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -388,6 +389,43 @@ void CustomBuildField(TypeList<PKHash>, Priority<2>, InvokeContext& invoke_conte
     auto result = output.init(data.size());
     memcpy(result.begin(), data.data(), data.size());
 }
+
+//! Reacquire a request's cancel_lock while reading its params or building its
+//! results, and throw InterruptException if the request was canceled.
+//! ServerCall releases the lock while the method runs, because the event loop
+//! thread needs it to cancel the request and free the params and results, so
+//! custom invoke() methods that access them have to hold it themselves.
+//!
+//! This may only be needed temporarily. If libmultiprocess keeps the call
+//! context alive while a worker thread uses it instead of using cancel_lock,
+//! as proposed in
+//! https://github.com/bitcoin-core/libmultiprocess/pull/405#issuecomment-7498678982,
+//! params and results would stay valid after cancellation and this could be
+//! removed.
+template <typename Context>
+class RequestLock
+{
+public:
+    explicit RequestLock(Context& context) : m_context{context}
+    {
+        if (m_context.cancel_lock) m_context.cancel_lock->m_lock.lock();
+        if (m_context.request_canceled) {
+            unlock();
+            throw InterruptException{"canceled"};
+        }
+    }
+    ~RequestLock() { unlock(); }
+    RequestLock(const RequestLock&) = delete;
+    RequestLock& operator=(const RequestLock&) = delete;
+
+private:
+    void unlock()
+    {
+        if (m_context.cancel_lock && m_context.cancel_lock->m_lock.owns_lock()) m_context.cancel_lock->m_lock.unlock();
+    }
+    Context& m_context;
+};
+
 } // namespace mp
 
 #endif // BITCOIN_IPC_CAPNP_COMMON_TYPES_H
