@@ -24,6 +24,7 @@
 #include <streams.h>
 #include <uint256.h>
 #include <undo.h>
+#include <util/check.h>
 
 #include <cstdint>
 #include <functional>
@@ -267,6 +268,14 @@ private:
     result->m_context.cleanup_fns.emplace_back([rpc_command = rpc_command.release()] { delete rpc_command; });
     results.setResult(kj::mv(result));
     return {};
+}
+
+void ProxyServerMethodTraits<ipc::capnp::messages::ChainClient, ipc::capnp::messages::ChainClient::StartParams>::invoke(ChainContext& context)
+{
+    // This method is never called because ChainClient::Start is overridden by
+    // WalletLoader::Start. The custom implementation is needed just because
+    // the CScheduler& argument this is supposed to pass is not serializable.
+    AssertUnreachable();
 }
 
 template <>
