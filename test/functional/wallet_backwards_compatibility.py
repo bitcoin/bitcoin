@@ -268,6 +268,35 @@ class BackwardsCompatibilityTest(BitcoinTestFramework):
         assert_equal(wallet.gettransaction(txid)["alternate_wtxids"], [script_path_wtxid])
         wallet.unloadwallet()
 
+    def test_txs_out_of_order(self, old_node, master_node):
+        self.log.info("Test m_from_me upgrade")
+        wallet_name = "from_me_upgrade"
+        old_node.createwallet(wallet_name)
+        wallet = old_node.get_wallet_rpc(wallet_name)
+
+        txids = []
+        for _ in range(2):
+            txid = self.nodes[0].sendtoaddress(wallet.getnewaddress(), 1)
+            self.generate(self.nodes[0], 1)
+            assert "fee" not in wallet.gettransaction(txid)
+            txids.append(txid)
+
+        descs = self.nodes[0].listdescriptors(private=True)
+        for res in wallet.importdescriptors(descs["descriptors"]):
+            assert_equal(res["success"], True)
+        for txid in txids:
+            assert "fee" in wallet.gettransaction(txid)
+
+        backup_path = os.path.join(self.options.tmpdir, f"{wallet_name}.dat")
+        wallet.backupwallet(backup_path)
+        wallet.unloadwallet()
+
+        # The wallet should load onto master
+        master_node.restorewallet(wallet_name, backup_path)
+        wallet = master_node.get_wallet_rpc(wallet_name)
+
+        for txid in txids:
+            assert "fee" in wallet.gettransaction(txid)
 
     def run_test(self):
         node_miner = self.nodes[0]
@@ -543,6 +572,7 @@ class BackwardsCompatibilityTest(BitcoinTestFramework):
             # Legacy wallets are no longer supported. Trying to load these should result in an error
             assert_raises_rpc_error(-18, "The wallet appears to be a Legacy wallet, please use the wallet migration tool (migratewallet RPC or the GUI option)", node_master.restorewallet, wallet_name, backup_path)
 
+        self.test_txs_out_of_order(self.nodes[self.num_nodes - 7], node_master)
         self.test_v22_inactivehdchain_path()
         self.test_ignore_legacy_during_startup(legacy_nodes, node_master)
         node_v25 = self.nodes[2] # note: could be any node prior to v32

@@ -1087,8 +1087,14 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch, WalletBatc
     // Upgrade each CWalletTx missing m_from_me
     if (any_missing_from_me) {
         for (const auto& [_, wtx] : pwallet->wtxOrdered) {
-            if (wtx->m_from_me) continue;
-            wtx->m_from_me = pwallet->IsFromMe(*wtx->GetTx());
+            wtx->m_from_me = false;
+            for (const CTxIn& input : wtx->GetTx()->vin) {
+                if (pwallet->IsMine(input.prevout)) {
+                    wtx->m_from_me = true;
+                    break;
+                }
+            }
+            pwallet->RefreshTXOsFromTx(*wtx);
             wallet_batch.WriteTxMetadata(*wtx);
         }
     }
