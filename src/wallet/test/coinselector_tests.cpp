@@ -12,6 +12,7 @@
 #include <util/translation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/coinselection.h>
+#include <wallet/context.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
@@ -159,6 +160,9 @@ inline std::vector<OutputGroup>& KnapsackGroupOutputs(const CoinsResult& availab
 BOOST_AUTO_TEST_CASE(bnb_search_test)
 {
     FastRandomContext rand{};
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
     // Setup
     SelectionResult expected_result(CAmount(0), SelectionAlgorithm::BNB);
     size_t expected_attempts;
@@ -184,7 +188,7 @@ BOOST_AUTO_TEST_CASE(bnb_search_test)
     coin_selection_params_bnb.min_viable_change = coin_selection_params_bnb.m_effective_feerate.GetFee(coin_selection_params_bnb.change_spend_size);
 
     {
-        std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+        std::shared_ptr<CWallet> wallet = NewWallet(context);
 
         CoinsResult available_coins;
 
@@ -204,7 +208,7 @@ BOOST_AUTO_TEST_CASE(bnb_search_test)
     }
 
     {
-        std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+        std::shared_ptr<CWallet> wallet = NewWallet(context);
 
         CoinsResult available_coins;
 
@@ -227,7 +231,7 @@ BOOST_AUTO_TEST_CASE(bnb_search_test)
         BOOST_CHECK_MESSAGE(result10->GetSelectionsEvaluated() == expected_attempts, strprintf("Expected %i attempts, but got %i", expected_attempts, result10->GetSelectionsEvaluated()));
     }
     {
-        std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+        std::shared_ptr<CWallet> wallet = NewWallet(context);
         LOCK(wallet->cs_wallet); // Every 'SelectCoins' call requires it
 
         CoinsResult available_coins;
@@ -262,7 +266,7 @@ BOOST_AUTO_TEST_CASE(bnb_search_test)
         // Test bnb max weight exceeded
         // Inputs set [10, 9, 8, 5, 3, 1], Selection Target = 16 and coin 5 exceeding the max weight.
 
-        std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+        std::shared_ptr<CWallet> wallet = NewWallet(context);
 
         CoinsResult available_coins;
         add_coin(available_coins, *wallet, 10 * CENT, coin_selection_params_bnb.m_effective_feerate, 6 * 24, false, 0, true);
@@ -296,7 +300,10 @@ BOOST_AUTO_TEST_CASE(bnb_sffo_restriction)
 {
     // Verify the coin selection process does not produce a BnB solution when SFFO is enabled.
     // This is currently problematic because it could require a change output. And BnB is specialized on changeless solutions.
-    std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    std::shared_ptr<CWallet> wallet = NewWallet(context);
     WITH_LOCK(wallet->cs_wallet, wallet->SetLastBlockProcessed(300, uint256{})); // set a high block so internal UTXOs are selectable
 
     FastRandomContext rand{};
@@ -335,7 +342,10 @@ BOOST_AUTO_TEST_CASE(knapsack_solver_test)
     FastRandomContext rand{};
     const auto temp1{[&rand](std::vector<OutputGroup>& g, const CAmount& v, CAmount c) { return KnapsackSolver(g, v, c, rand); }};
     const auto KnapsackSolver{temp1};
-    std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    std::shared_ptr<CWallet> wallet = NewWallet(context);
 
     CoinsResult available_coins;
 
@@ -641,7 +651,10 @@ BOOST_AUTO_TEST_CASE(knapsack_solver_test)
 BOOST_AUTO_TEST_CASE(ApproximateBestSubset)
 {
     FastRandomContext rand{};
-    std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    std::shared_ptr<CWallet> wallet = NewWallet(context);
 
     CoinsResult available_coins;
 
@@ -659,7 +672,10 @@ BOOST_AUTO_TEST_CASE(ApproximateBestSubset)
 // Tests that with the ideal conditions, the coin selector will always be able to find a solution that can pay the target value
 BOOST_AUTO_TEST_CASE(SelectCoins_test)
 {
-    std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    std::shared_ptr<CWallet> wallet = NewWallet(context);
     LOCK(wallet->cs_wallet); // Every 'SelectCoins' call requires it
 
     // Random generator stuff
@@ -937,7 +953,10 @@ static util::Result<SelectionResult> CoinGrinder(const CAmount& target,
                                                     int max_selection_weight,
                                                     std::function<CoinsResult(CWallet&)> coin_setup)
 {
-    std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    std::shared_ptr<CWallet> wallet = NewWallet(context);
     CoinEligibilityFilter filter(0, 0, 0); // accept all coins without ancestors
     Groups group = GroupOutputs(*wallet, coin_setup(*wallet), cs_params, {{filter}})[filter].all_groups;
     return CoinGrinder(group.positive_group, target, cs_params.m_min_change_target, max_selection_weight);
@@ -1186,7 +1205,10 @@ BOOST_AUTO_TEST_CASE(coin_grinder_tests)
 
 static util::Result<SelectionResult> select_coins(const CAmount& target, const CoinSelectionParams& cs_params, const CCoinControl& cc, std::function<CoinsResult(CWallet&)> coin_setup, const node::NodeContext& m_node)
 {
-    std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    std::shared_ptr<CWallet> wallet = NewWallet(context);
     auto available_coins = coin_setup(*wallet);
 
     LOCK(wallet->cs_wallet);
@@ -1306,11 +1328,14 @@ BOOST_AUTO_TEST_CASE(SelectCoins_effective_value_test)
     // This test creates a coin whose value is higher than the target but whose effective value is lower than the target.
     // The coin is selected using coin control, with m_allow_other_inputs = false. SelectCoins should fail due to insufficient funds.
 
-    std::unique_ptr<CWallet> wallet = NewWallet(m_node);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    std::shared_ptr<CWallet> wallet = NewWallet(context);
 
     CoinsResult available_coins;
     {
-        std::unique_ptr<CWallet> dummyWallet = NewWallet(m_node);
+        std::shared_ptr<CWallet> dummyWallet = NewWallet(context);
         add_coin(available_coins, *dummyWallet, 100000); // 0.001 BTC
     }
 
@@ -1344,10 +1369,12 @@ BOOST_AUTO_TEST_CASE(SelectCoins_effective_value_test)
 
 BOOST_FIXTURE_TEST_CASE(wallet_coinsresult_test, BasicTestingSetup)
 {
+    WalletContext context;
+    context.args = m_node.args;
     // Test case to verify CoinsResult object sanity.
     CoinsResult available_coins;
     {
-        std::unique_ptr<CWallet> dummyWallet = NewWallet(m_node);
+        std::shared_ptr<CWallet> dummyWallet = NewWallet(context);
 
         // Add some coins to 'available_coins'
         for (int i=0; i<10; i++) {
