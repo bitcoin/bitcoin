@@ -203,16 +203,14 @@ util::Result<void> MoveDatabase(std::unique_ptr<WalletDatabase>& db, const fs::p
     if (ec) return util::Error{strprintf(_("Error: Unable to move the new wallet db from %s to %s: %s."), fs::PathToString(wallet_file), fs::PathToString(dst_file), ec.message())};
 
     // Reload db connection
-    DatabaseStatus db_status;
     opts.require_create = false;
     opts.require_existing = true;
-    bilingual_str error;
-    std::unique_ptr<WalletDatabase> moved_db{ResultExtract(MakeDatabase(dst_path, opts), &db_status, &error)};
+    auto moved_db{MakeDatabase(dst_path, opts)};
     if (!moved_db) {
         fs::remove(dst_file, ec); // Don't leave a db that can't be opened at the destination
-        return util::Error{error};
+        return util::Error{util::ErrorString(moved_db)};
     }
-    db = std::move(moved_db);
+    db = std::move(moved_db.value());
     return {};
 }
 
