@@ -37,7 +37,9 @@
 #include <utility>
 #include <vector>
 
+using kernel::AbortFailure;
 using kernel::ChainstateRole;
+using kernel::FlushResult;
 
 namespace validation_block_tests {
 struct MinerTestingSetup : public RegTestingSetup {
@@ -181,9 +183,11 @@ BOOST_AUTO_TEST_CASE(processnewblock_signals_ordering)
         BuildChain(Params().GenesisBlock().GetHash(), 100, 15, 10, 500, blocks);
     }
 
+    FlushResult<void, AbortFailure> process_result;
     bool ignored;
     // Connect the genesis block and drain any outstanding events
-    BOOST_CHECK(Assert(m_node.chainman)->ProcessNewBlock(std::make_shared<CBlock>(Params().GenesisBlock()), true, true, &ignored));
+    BOOST_CHECK(Assert(m_node.chainman)->ProcessNewBlock(std::make_shared<CBlock>(Params().GenesisBlock()), true, true, &ignored, process_result));
+    BOOST_CHECK(process_result);
     m_node.validation_signals->SyncWithValidationInterfaceQueue();
 
     // subscribe to events (this subscriber will validate event ordering)
@@ -206,14 +210,18 @@ BOOST_AUTO_TEST_CASE(processnewblock_signals_ordering)
             FastRandomContext insecure;
             for (int i = 0; i < 1000; i++) {
                 const auto& block = blocks[insecure.randrange(blocks.size() - 1)];
-                Assert(m_node.chainman)->ProcessNewBlock(block, true, true, &ignored);
+                FlushResult<void, AbortFailure> process_result;
+                (void)Assert(m_node.chainman)->ProcessNewBlock(block, true, true, &ignored, process_result);
+                Assert(process_result);
             }
 
             // to make sure that eventually we process the full chain - do it here
             for (const auto& block : blocks) {
                 if (block->vtx.size() == 1) {
-                    bool processed = Assert(m_node.chainman)->ProcessNewBlock(block, true, true, &ignored);
+                    FlushResult<void, AbortFailure> process_result;
+                    bool processed = Assert(m_node.chainman)->ProcessNewBlock(block, true, true, &ignored, process_result);
                     assert(processed);
+                    Assert(process_result);
                 }
             }
         });
@@ -251,7 +259,10 @@ BOOST_AUTO_TEST_CASE(mempool_locks_reorg)
 {
     bool ignored;
     auto ProcessBlock = [&](std::shared_ptr<const CBlock> block) -> bool {
-        return Assert(m_node.chainman)->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, /*new_block=*/&ignored);
+        FlushResult<void, AbortFailure> process_result;
+        bool ret{Assert(m_node.chainman)->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, /*new_block=*/&ignored, process_result)};
+        BOOST_CHECK(process_result);
+        return ret;
     };
 
     // Process all mined blocks
@@ -421,7 +432,9 @@ BOOST_FIXTURE_TEST_CASE(switch_block_parent_coinbase, RegTestingSetup)
         const auto& block{chain[i]};
         BOOST_CHECK_EQUAL(block->vtx[0]->nLockTime, i);
         BOOST_CHECK_EQUAL(block->vtx[0]->vout[0].nValue, GetBlockSubsidy(i + 1, consensus));
-        BOOST_REQUIRE(chainman.ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr));
+        FlushResult<void, AbortFailure> process_result;
+        BOOST_REQUIRE(chainman.ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr, process_result));
+        BOOST_CHECK(process_result);
     }
     BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return chainman.ActiveChain().Height()), length);
 }
