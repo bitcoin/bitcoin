@@ -104,6 +104,15 @@ public:
     bool IsPeerRegistered(NodeId peer_id) const;
 
     /**
+     * Step 0. Add a registered outbound peer to the queue of peers we initiate reconciliations
+     * with. Must be called only once the connection is fully established (after VERACK):
+     * peers are scheduled from SendMessages, which skips peers that have not completed the
+     * handshake, so a queued pre-VERACK peer would block the queue for every other peer.
+     * Returns whether the peer was queued (false if not registered, inbound, or already queued).
+     */
+    bool EnqueuePeer(NodeId peer_id);
+
+    /**
      * Attempts to forget txreconciliation-related state of the peer (if we previously stored any).
      * After this, we won't be able to reconcile transactions with the peer.
      * Returns whether state was erased (i.e. the peer had been (pre-)registered before).

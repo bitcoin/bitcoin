@@ -10,6 +10,8 @@
 #include <util/check.h>
 #include <util/log.h>
 
+#include <algorithm>
+#include <deque>
 #include <unordered_map>
 #include <variant>
 
@@ -48,6 +50,12 @@ private:
      * "full" salt) is stored instead.
      */
     std::unordered_map<NodeId, std::variant<uint64_t, TxReconciliationState>> m_states GUARDED_BY(m_txreconciliation_mutex);
+
+    /**
+     * Maintains a queue of reconciliations we should initiate. To achieve higher bandwidth conservation and avoid overflows,
+     * we should reconcile in the same order, because then it’s easier to estimate set difference size.
+     */
+    std::deque<NodeId> m_queue GUARDED_BY(m_txreconciliation_mutex);
 
     TxReconciliationState* GetRegisteredPeerState(NodeId peer_id) EXCLUSIVE_LOCKS_REQUIRED(m_txreconciliation_mutex)
     {
@@ -100,7 +108,22 @@ public:
 
         const uint256 full_salt{ComputeSalt(local_salt, remote_salt)};
         peer_state->second.emplace<TxReconciliationState>(!is_peer_inbound, full_salt.GetUint64(0), full_salt.GetUint64(1));
+
         return std::nullopt;
+    }
+
+    bool EnqueuePeer(NodeId peer_id) EXCLUSIVE_LOCKS_REQUIRED(!m_txreconciliation_mutex)
+    {
+        AssertLockNotHeld(m_txreconciliation_mutex);
+        LOCK(m_txreconciliation_mutex);
+
+        const auto peer_state = GetRegisteredPeerState(peer_id);
+        // We only initiate reconciliations with outbound peers, so only they are queued.
+        if (!peer_state || !peer_state->m_we_initiate) return false;
+        if (std::find(m_queue.begin(), m_queue.end(), peer_id) != m_queue.end()) return false;
+
+        m_queue.push_back(peer_id);
+        return true;
     }
 
     /** For calls within this class use GetRegisteredPeerState instead. */
@@ -117,6 +140,11 @@ public:
     {
         AssertLockNotHeld(m_txreconciliation_mutex);
         LOCK(m_txreconciliation_mutex);
+
+        // A registered outbound peer may not be queued yet (e.g. it is forgotten before completing
+        // the handshake), so this is a no-op in that case.
+        std::erase(m_queue, peer_id);
+
         if (m_states.erase(peer_id)) {
             LogDebug(BCLog::TXRECONCILIATION, "Forget txreconciliation state of peer=%d.\n", peer_id);
             return true;
@@ -205,6 +233,11 @@ std::optional<ReconciliationError> TxReconciliationTracker::RegisterPeer(NodeId 
 bool TxReconciliationTracker::IsPeerRegistered(NodeId peer_id) const
 {
     return m_impl->IsPeerRegistered(peer_id);
+}
+
+bool TxReconciliationTracker::EnqueuePeer(NodeId peer_id)
+{
+    return m_impl->EnqueuePeer(peer_id);
 }
 
 bool TxReconciliationTracker::ForgetPeer(NodeId peer_id)

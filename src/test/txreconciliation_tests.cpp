@@ -198,6 +198,24 @@ BOOST_AUTO_TEST_CASE(ForgetPeerTest)
     BOOST_REQUIRE(tracker.ForgetPeer(peer_id0));
     BOOST_REQUIRE(!tracker.IsPeerRegistered(peer_id0));
 
+    // Outbound peers are only queued once the handshake completes, so a registered outbound peer
+    // may have never been queued. Removing it works, even with an empty queue.
+    tracker.PreRegisterPeer(peer_id0);
+    BOOST_REQUIRE(!tracker.RegisterPeer(peer_id0, /*is_peer_inbound=*/false, TXRECONCILIATION_VERSION, REMOTE_SALT).has_value());
+    BOOST_REQUIRE(tracker.ForgetPeer(peer_id0));
+    BOOST_REQUIRE(!tracker.IsPeerRegistered(peer_id0));
+
+    // Removing a queued outbound peer takes it out of the queue: once registered again, it can be
+    // re-queued (EnqueuePeer refuses peers that are already queued).
+    tracker.PreRegisterPeer(peer_id0);
+    BOOST_REQUIRE(!tracker.RegisterPeer(peer_id0, /*is_peer_inbound=*/false, TXRECONCILIATION_VERSION, REMOTE_SALT).has_value());
+    BOOST_REQUIRE(tracker.EnqueuePeer(peer_id0));
+    BOOST_REQUIRE(tracker.ForgetPeer(peer_id0));
+    tracker.PreRegisterPeer(peer_id0);
+    BOOST_REQUIRE(!tracker.RegisterPeer(peer_id0, /*is_peer_inbound=*/false, TXRECONCILIATION_VERSION, REMOTE_SALT).has_value());
+    BOOST_REQUIRE(tracker.EnqueuePeer(peer_id0));
+    BOOST_REQUIRE(tracker.ForgetPeer(peer_id0));
+
     // Removing a non-existing peer does nothing
     NodeId not_a_peer_id = 1;
     BOOST_REQUIRE(!tracker.IsPeerRegistered(not_a_peer_id));

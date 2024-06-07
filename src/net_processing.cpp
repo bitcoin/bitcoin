@@ -4192,6 +4192,9 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
                     LogDebug(BCLog::NET, "reconciliation was not negotiated, %s", pfrom.DisconnectMsg());
                     pfrom.fDisconnect = true;
                 }
+            } else if (pfrom.IsOutboundReconciliationConn()) {
+                // Only start scheduling reconciliations once the handshake is complete
+                m_txreconciliation->EnqueuePeer(pfrom.GetId());
             }
         }
 
