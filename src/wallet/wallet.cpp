@@ -2745,7 +2745,7 @@ std::unique_ptr<WalletDatabase> MakeWalletDatabase(const std::string& name, cons
         status = DatabaseStatus::FAILED_BAD_PATH;
         return nullptr;
     }
-    return MakeDatabase(*wallet_path, options, status, error_string);
+    return ResultExtract(MakeDatabase(*wallet_path, options), &status, &error_string);
 }
 
 bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContext& context, bilingual_str& error, std::vector<bilingual_str>& warnings)

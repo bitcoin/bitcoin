@@ -207,7 +207,7 @@ util::Result<void> MoveDatabase(std::unique_ptr<WalletDatabase>& db, const fs::p
     opts.require_create = false;
     opts.require_existing = true;
     bilingual_str error;
-    std::unique_ptr<WalletDatabase> moved_db{MakeDatabase(dst_path, opts, db_status, error)};
+    std::unique_ptr<WalletDatabase> moved_db{ResultExtract(MakeDatabase(dst_path, opts), &db_status, &error)};
     if (!moved_db) {
         fs::remove(dst_file, ec); // Don't leave a db that can't be opened at the destination
         return util::Error{error};

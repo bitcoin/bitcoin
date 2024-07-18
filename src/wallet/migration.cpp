@@ -126,7 +126,7 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
     opts.require_create = true;
     opts.require_format = DatabaseFormat::SQLITE;
     DatabaseStatus db_status;
-    std::unique_ptr<WalletDatabase> new_db = MakeDatabase(tmp_wallet_path, opts, db_status, error);
+    std::unique_ptr<WalletDatabase> new_db = ResultExtract(MakeDatabase(tmp_wallet_path, opts), &db_status, &error);
 
     // Set the error, then delete the temporary database and its directory. The directory did not exist before, so it
     // only holds files of the new db, including any left by a failed creation.
