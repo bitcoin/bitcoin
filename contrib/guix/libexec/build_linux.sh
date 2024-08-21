@@ -38,6 +38,10 @@ esac
 # Use LINK_WARNING_AS_ERROR when using CMake 4.x
 HOST_LDFLAGS="-Wl,--as-needed -Wl,--dynamic-linker=$(glibc_dynamic_linker "$HOST") -Wl,-O2 -Wl,--fatal-warnings"
 
+case "$HOST" in
+    x86_64-linux-gnu) HOST_LDFLAGS="${HOST_LDFLAGS} -Wl,-z,cet-report=error" ;;
+esac
+
 mkdir -p "$DISTSRC"
 (
     cd "$DISTSRC"
