@@ -82,6 +82,8 @@ inline constexpr int MAX_FEELER_CONNECTIONS = 1;
 inline constexpr size_t MAX_PRIVATE_BROADCAST_CONNECTIONS{64};
 /** -listen default */
 inline constexpr bool DEFAULT_LISTEN = true;
+/** -v2onlyclearnet default */
+inline constexpr bool DEFAULT_V2_ONLY_CLEARNET{false};
 /** The maximum number of peer connections to maintain. */
 inline constexpr unsigned int DEFAULT_MAX_PEER_CONNECTIONS{200};
 /** Maximum value of -maxconnections */
@@ -1119,6 +1121,7 @@ public:
         bool whitelist_forcerelay = DEFAULT_WHITELISTFORCERELAY;
         bool whitelist_relay = DEFAULT_WHITELISTRELAY;
         bool m_capture_messages = false;
+        bool m_v2only_clearnet = DEFAULT_V2_ONLY_CLEARNET;
     };
 
     void Init(const Options& connOptions) EXCLUSIVE_LOCKS_REQUIRED(!m_added_nodes_mutex, !m_total_bytes_sent_mutex)
@@ -1158,6 +1161,7 @@ public:
         whitelist_forcerelay = connOptions.whitelist_forcerelay;
         whitelist_relay = connOptions.whitelist_relay;
         m_capture_messages = connOptions.m_capture_messages;
+        m_v2only_clearnet = connOptions.m_v2only_clearnet;
     }
 
     // test only
@@ -1425,6 +1429,18 @@ public:
     bool ShouldRunInactivityChecks(const CNode& node, NodeClock::time_point now) const;
 
     bool MultipleManualOrFullOutboundConns(Network net) const EXCLUSIVE_LOCKS_REQUIRED(m_nodes_mutex);
+
+    /**
+     * Whether a connection with a peer on this network must be v2 only.
+     *
+     * Returns true when -v2onlyclearnet is set and the peer is reached over
+     * clearnet (IPv4/IPv6), whose traffic is visible to passive network
+     * observers. Tor/I2P/CJDNS peers are already encrypted, and non-routable
+     * (local/loopback) traffic is assumed to be local, so both can be v1.
+     *
+     * @param net network the peer is connected through.
+     */
+    bool RequiresV2Peer(Network net) const;
 
 private:
     struct ListenSocket {
@@ -1812,6 +1828,13 @@ private:
      * flag for whether messages are captured
      */
     bool m_capture_messages{false};
+
+    /**
+     * option for restricting outbound and inbound clearnet connections (IPv4/IPv6) to v2 only.
+     * connections to IPv4/IPv6 need to be v2 connections.
+     * connections to Tor/I2P/CJDNS and non-routable (local/loopback) addresses can be v1 or v2 connections.
+     */
+    bool m_v2only_clearnet{DEFAULT_V2_ONLY_CLEARNET};
 
     /**
      * Mutex protecting m_unused_i2p_sessions.
