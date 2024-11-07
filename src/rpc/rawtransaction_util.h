@@ -76,6 +76,8 @@ struct TxDocOptions {
     bool prevout{false};
     /// Mark prevout field as optional (omitted when undo data unavailable)
     bool prevout_optional{false};
+    /// Include redeemScript and witnessScript in the result schema when set.
+    std::optional<RPCResultOptions> script_options{};
     /// Include fee field
     bool fee{false};
     /// Include hex field

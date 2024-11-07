@@ -249,6 +249,7 @@ static RPCMethod getrawtransaction()
         TxDoc({.elision_mode = ElisionMode::Silent,
                .prevout = true,
                .prevout_optional = true,
+               .script_options = RPCResultOptions{},
                .vin_inner_elision = "Same vin fields as verbosity = 1"}));
     return RPCMethod{
                 "getrawtransaction",

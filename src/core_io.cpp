@@ -477,6 +477,24 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
 
             amt_total_in += prev_txout.nValue;
 
+            // A redeem or witness script can match a scriptPubKey pattern without sharing its spending rules.
+            const auto inner_script_to_univ = [](const CScript& script) {
+                UniValue out{UniValue::VOBJ};
+                out.pushKV("asm", ScriptToAsmStr(script));
+                out.pushKV("hex", HexStr(script));
+                return out;
+            };
+
+            // Extract redeem and witness scripts from the input when undo data is available,
+            // as the previous output's scriptPubKey is needed to identify the script type.
+            auto scripts = GetRedeemAndWitnessScripts(prev_txout.scriptPubKey, txin);
+            if (scripts.redeem_script.has_value()) {
+                in.pushKV("redeemScript", inner_script_to_univ(*scripts.redeem_script));
+            }
+            if (scripts.witness_script.has_value()) {
+                in.pushKV("witnessScript", inner_script_to_univ(*scripts.witness_script));
+            }
+
             if (verbosity == TxVerbosity::SHOW_DETAILS_AND_PREVOUT) {
                 UniValue o_script_pub_key(UniValue::VOBJ);
                 ScriptToUniv(prev_txout.scriptPubKey, /*out=*/o_script_pub_key, /*include_hex=*/true, /*include_address=*/true);

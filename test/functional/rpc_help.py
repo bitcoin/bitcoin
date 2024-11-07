@@ -155,6 +155,10 @@ class HelpRpcTest(BitcoinTestFramework):
         calls = [line.split(' ', 1)[0] for line in self.nodes[0].help().splitlines() if line and not line.startswith('==')]
         for call in calls:
             help_text = self.nodes[0].help(call)
+            if call in ("getblock", "getrawtransaction"):
+                # The script fields must remain visible when common vin fields are elided.
+                assert '"redeemScript"' in help_text, call
+                assert '"witnessScript"' in help_text, call
             with open(os.path.join(dump_dir, call), 'w') as f:
                 # Make sure the node can generate the help at runtime without crashing
                 f.write(help_text)
