@@ -6,12 +6,26 @@
 #ifndef BITCOIN_INIT_H
 #define BITCOIN_INIT_H
 
+#include <bitcoin-build-config.h> // IWYU pragma: keep
+
 #include <atomic>
 
 //! Default value for -daemon option
 inline constexpr bool DEFAULT_DAEMON = false;
 //! Default value for -daemonwait option
 inline constexpr bool DEFAULT_DAEMONWAIT = false;
+
+//! Summary and help text of the -onion and -proxy options, which depend on
+//! whether unix domain sockets are supported.
+#ifdef HAVE_SOCKADDR_UN
+inline constexpr char ONION_SUMMARY[]{"-onion=<ip:port|path>"};
+inline constexpr char ONION_UNIX_HELP[]{". May be a local file path prefixed with 'unix:'."};
+inline constexpr char PROXY_SUMMARY[]{"-proxy=<ip>[:<port>]|unix:<path>[=<network>]"};
+#else
+inline constexpr char ONION_SUMMARY[]{"-onion=<ip:port>"};
+inline constexpr char ONION_UNIX_HELP[]{""};
+inline constexpr char PROXY_SUMMARY[]{"-proxy=<ip>[:<port>][=<network>]"};
+#endif
 
 class ArgsManager;
 namespace interfaces {
