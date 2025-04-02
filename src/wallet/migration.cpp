@@ -69,7 +69,7 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
 {
     AssertLockHeld(cs_wallet);
 
-    WalletLogPrintf("Migrating wallet storage database from BerkeleyDB to SQLite.");
+    LogInfo(m_log, "Migrating wallet storage database from BerkeleyDB to SQLite.");
 
     if (m_database->Format() == "sqlite") {
         error = _("Error: This wallet already uses SQLite");
@@ -432,6 +432,7 @@ util::Result<void> CWallet::ApplyMigrationData(WalletBatch& local_wallet_batch, 
 bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, MigrationResult& res, const bool load_on_startup = true) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     AssertLockHeld(wallet.cs_wallet);
+    const auto& log{wallet.Log()};
 
     // Get all of the descriptors from the legacy wallet
     std::optional<MigrationData> data = wallet.GetDescriptorsForLegacy(error);
@@ -502,13 +503,13 @@ bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, 
         };
 
         if (data->watch_descs.size() > 0) {
-            wallet.WalletLogPrintf("Making a new watchonly wallet containing the watched scripts");
+            LogInfo(log, "Making a new watchonly wallet containing the watched scripts");
             bool ret = fn_create_wallet(/*wallet_name=*/MigrationPrefixName(wallet) + "_watchonly", data->watch_descs, /*out_wallet=*/data->watchonly_wallet, error);
             res.watchonly_wallet = data->watchonly_wallet; // always set just so it can be cleaned up later
             if (!ret) return false;
         }
         if (data->solvable_descs.size() > 0) {
-            wallet.WalletLogPrintf("Making a new watchonly wallet containing the unwatched solvable scripts");
+            LogInfo(log, "Making a new watchonly wallet containing the unwatched solvable scripts");
             bool ret = fn_create_wallet(/*wallet_name=*/MigrationPrefixName(wallet) + "_solvables", data->solvable_descs, /*out_wallet=*/data->solvable_wallet, error);
             res.solvables_wallet = data->solvable_wallet;  // always set just so it can be cleaned up later
             if (!ret) return false;
@@ -521,7 +522,7 @@ bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, 
             error = util::ErrorString(res_migration);
             return false;
         }
-        wallet.WalletLogPrintf("Wallet migration complete.");
+        LogInfo(log, "Wallet migration complete.");
         return true;
     });
 }
