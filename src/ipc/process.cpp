@@ -22,14 +22,54 @@
 #include <utility>
 #include <vector>
 
+#ifdef WIN32
+#include <afunix.h>
+#include <windows.h>
+#else
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#define closesocket close
+#endif
 
 using util::RemovePrefixView;
 
 namespace ipc {
 namespace {
+//! Delete the Unix socket file at path, if any, so a new socket can be bound
+//! to the same address. Other kinds of files are not deleted.
+//!
+//! This also takes over the address from a process still listening on it.
+//! That is known and keeps this simple, and it can be useful to replace a
+//! running process without downtime, but it should probably be opt-in (e.g.
+//! an -ipcbind overwrite option) with an error by default.
+void RemoveSocketFile(const fs::path& path)
+{
+#ifndef WIN32
+    if (fs::symlink_status(path).type() == fs::file_type::socket) fs::remove(path);
+#else
+    // Use Win32 calls because std::filesystem can't identify or reliably
+    // delete Windows socket files, which are reparse points that can't be
+    // opened:
+    // - MSVC: symlink_status() returns file_type::regular, and status(),
+    //   exists() and file_size() throw ERROR_CANT_ACCESS_FILE.
+    // - MinGW with ucrtbase.dll on Windows 10 / Server 2022 and earlier: the
+    //   file appears not to exist, and remove() does nothing.
+    // - MinGW with msvcrt.dll, or ucrtbase.dll on Windows 11 24H2 / Server
+    //   2025: the file appears to be an empty regular file.
+    // FindFirstFileW returns the reparse tag without opening the file.
+    WIN32_FIND_DATAW data;
+    HANDLE find{FindFirstFileW(path.c_str(), &data)};
+    if (find == INVALID_HANDLE_VALUE) return;
+    FindClose(find);
+    if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && data.dwReserved0 == IO_REPARSE_TAG_AF_UNIX) {
+        if (!DeleteFileW(path.c_str())) {
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category());
+        }
+    }
+#endif
+}
+
 class ProcessImpl : public Process
 {
 public:
@@ -116,7 +156,7 @@ mp::SocketId ProcessImpl::connect(const fs::path& data_dir,
         return fd;
     }
     int connect_error = errno;
-    if (::close(fd) != 0) {
+    if (::closesocket(fd) != 0) {
         LogWarning("Error closing file descriptor %i '%s': %s", fd, address, SysErrorString(errno));
     }
     throw std::system_error(connect_error, std::system_category());
@@ -133,9 +173,7 @@ mp::SocketId ProcessImpl::bind(const fs::path& data_dir, const std::string& exe_
     if (addr.sun_family == AF_UNIX) {
         fs::path path = addr.sun_path;
         if (path.has_parent_path()) fs::create_directories(path.parent_path());
-        if (fs::symlink_status(path).type() == fs::file_type::socket) {
-            fs::remove(path);
-        }
+        RemoveSocketFile(path);
     }
 
     mp::SocketId fd;
@@ -147,7 +185,7 @@ mp::SocketId ProcessImpl::bind(const fs::path& data_dir, const std::string& exe_
         return fd;
     }
     int bind_error = errno;
-    if (::close(fd) != 0) {
+    if (::closesocket(fd) != 0) {
         LogWarning("Error closing file descriptor %i: %s", fd, SysErrorString(errno));
     }
     throw std::system_error(bind_error, std::system_category());
