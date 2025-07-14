@@ -59,6 +59,12 @@ concept ColumnBlob = requires(T a, T::element_type* data, size_t size)
     T(data, size);
 };
 
+template <typename T>
+concept ColumnSpanBlob = requires(T a, std::span<const std::byte> s)
+{
+    T(s);
+};
+
 /** RAII class that encapsulates a sqlite3_stmt */
 class SQLiteStatement
 {
@@ -163,6 +169,12 @@ public:
                 reinterpret_cast<T::element_type*>(data.data()),
                 static_cast<size_t>(data.size())
             );
+        } else if constexpr (ColumnSpanBlob<T>) {
+            std::span<const std::byte> data = ColumnByteSpan(col);
+            return T({data.data(), data.size()});
+        } else if constexpr (std::is_same_v<T, std::vector<unsigned char>>) {
+            std::span<const std::byte> data = ColumnByteSpan(col);
+            return T(reinterpret_cast<const unsigned char*>(data.data()), data.data() + data.size());
         } else {
             static_assert(ALWAYS_FALSE<T>);
         }
