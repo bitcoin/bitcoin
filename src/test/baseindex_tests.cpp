@@ -131,12 +131,16 @@ BOOST_FIXTURE_TEST_CASE(baseindex_commit_when_flush_ahead_of_index, TestChain100
         CreateAndProcessBlock({}, CScript() << OP_TRUE);
         BOOST_CHECK_EQUAL(index->GetSummary().best_block_height, tip_height + 1);
 
-        // Connect and flush another block, and notify the index of the flush
-        // before it has connected that block.
-        signals.UnregisterValidationInterface(index.get());
-        CreateAndProcessBlock({}, CScript() << OP_TRUE);
-        signals.RegisterValidationInterface(index.get());
+        // Notify the index of a flush whose locator is ahead of its best block,
+        // as when the flush notification for a block arrives before the index
+        // has connected that block. Indexes receive notifications through their
+        // chain handler and can't be detached from them, so send the
+        // notification directly instead of connecting a block the index doesn't
+        // see.
+        // Commit() skips a best block the chainstate hasn't flushed, so flush
+        // the chainstate first.
         chainstate.ForceFlushStateToDisk();
+        signals.ChainStateFlushed(ChainstateRole{}, CBlockLocator{{uint256::ONE}});
         signals.SyncWithValidationInterfaceQueue();
         BOOST_CHECK_EQUAL(index->GetSummary().best_block_height, tip_height + 1);
 
@@ -183,7 +187,8 @@ BOOST_FIXTURE_TEST_CASE(index_unclean_shutdown, TestChain100Setup)
             // Send block connected notification, then stop the index without
             // sending a chainstate flushed notification. Prior to #24138, this
             // would cause the index to be corrupted and fail to reload.
-            ValidationInterfaceTest::BlockConnected(ChainstateRole{}, *index, new_block, new_block_index);
+            m_node.validation_signals->BlockConnected(ChainstateRole{}, new_block, new_block_index);
+            m_node.validation_signals->SyncWithValidationInterfaceQueue();
             index->Stop();
         }
 
