@@ -133,7 +133,7 @@ FUZZ_TARGET(block_index_tree, .init = initialize_block_index_tree)
                                 chainman.InvalidBlockFound(block, state);
                                 assert(to_connect.front()->nStatus & BLOCK_FAILED_VALID);
                                 // Mirror ActivateBestChainStep by also considering the highest block of the failed batch
-                                chainman.InvalidChainFound(to_connect.front());
+                                chainman.UpdateBestInvalid(to_connect.front());
                                 break;
                             } else {
                                 block->RaiseValidity(BLOCK_VALID_SCRIPTS);

@@ -1971,7 +1971,7 @@ void Chainstate::CheckForkWarningConditions()
 }
 
 // Update m_best_invalid to track the invalid block with the most work
-void Chainstate::InvalidChainFound(CBlockIndex* pindexNew)
+void Chainstate::UpdateBestInvalid(CBlockIndex* pindexNew)
 {
     AssertLockHeld(cs_main);
     if (!m_chainman.m_best_invalid || pindexNew->nChainWork > m_chainman.m_best_invalid->nChainWork) {
@@ -1989,7 +1989,7 @@ void Chainstate::InvalidBlockFound(CBlockIndex* pindex, const BlockValidationSta
         pindex->nStatus |= BLOCK_FAILED_VALID;
         m_blockman.m_dirty_blockindex.insert(pindex);
         setBlockIndexCandidates.erase(pindex);
-        InvalidChainFound(pindex);
+        UpdateBestInvalid(pindex);
         PropagateBlockInvalidity(pindex);
 
         LogInfo("%s: invalid block=%s height=%d log2_work=%f date=%s", __func__,
@@ -3253,7 +3253,7 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
                         // failed block and all of its descendants as invalid.
                         // The final fork-warning check also considers the work at the batch tip.
                         Assume(vpindexToConnect.front()->nStatus & BLOCK_FAILED_VALID);
-                        InvalidChainFound(vpindexToConnect.front());
+                        UpdateBestInvalid(vpindexToConnect.front());
                     }
                     state = BlockValidationState();
                     fInvalidFound = true;
@@ -3688,7 +3688,7 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
             }
         }
 
-        InvalidChainFound(to_mark_failed);
+        UpdateBestInvalid(to_mark_failed);
 
         // Flag the remaining descendants as invalid and update the best header: The marking in
         // the disconnect loop only covers blocks that were already present in
