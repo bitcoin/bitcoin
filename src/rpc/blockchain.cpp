@@ -3085,13 +3085,13 @@ public:
     TemporaryPruneLock(BlockManager& blockman, int height) : m_blockman(blockman)
     {
         LOCK(::cs_main);
-        m_blockman.UpdatePruneLock(LOCK_NAME, {height});
+        m_blockman.UpdatePruneLock(node::PruneLockType::INTERNAL, LOCK_NAME, {height});
         LogDebug(BCLog::PRUNE, "dumptxoutset: registered prune lock at height %d", height);
     }
     ~TemporaryPruneLock()
     {
         LOCK(::cs_main);
-        m_blockman.DeletePruneLock(LOCK_NAME);
+        m_blockman.DeletePruneLock(node::PruneLockType::INTERNAL, LOCK_NAME);
         LogDebug(BCLog::PRUNE, "dumptxoutset: released prune lock");
     }
 };

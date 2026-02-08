@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -143,6 +144,20 @@ struct CBlockIndexWorkComparator {
 struct CBlockIndexHeightOnlyComparator {
     /* Only compares the height of two block indices, doesn't try to tie-break */
     bool operator()(const CBlockIndex* pa, const CBlockIndex* pb) const;
+};
+
+enum class PruneLockType {
+    INTERNAL, //!< Managed by the node itself, e.g. by an index
+    USER,     //!< Set by the user through init option or RPC
+};
+
+/** Identifies a prune lock. The type is part of the key so that a lock set by the
+ *  user can not collide with a lock of the same name managed by the node itself. */
+struct PruneLockKey {
+    PruneLockType type{PruneLockType::INTERNAL};
+    std::string name;
+
+    auto operator<=>(const PruneLockKey&) const = default;
 };
 
 struct PruneLockInfo {
@@ -290,12 +305,12 @@ private:
     const Obfuscation m_obfuscation;
 
     /**
-     * Map from external index name to oldest block that must not be pruned.
+     * Map from prune lock type and name to oldest block that must not be pruned.
      *
      * @note Internally, only blocks at height (height_first - PRUNE_LOCK_BUFFER - 1) and
      * below will be pruned, but callers should avoid assuming any particular buffer size.
      */
-    std::unordered_map<std::string, PruneLockInfo> m_prune_locks GUARDED_BY(::cs_main);
+    std::map<PruneLockKey, PruneLockInfo> m_prune_locks GUARDED_BY(::cs_main);
 
     BlockfileType BlockfileTypeForHeight(int height);
 
@@ -453,11 +468,14 @@ public:
     //! Check whether the block associated with this index entry is pruned or not.
     bool IsBlockPruned(const CBlockIndex& block) const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
-    //! Create or update a prune lock identified by its name
-    void UpdatePruneLock(const std::string& name, const PruneLockInfo& lock_info) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! Create or update a prune lock identified by its type and name
+    void UpdatePruneLock(PruneLockType type, const std::string& name, const PruneLockInfo& lock_info) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
-    //! Delete a prune lock identified by its name. Returns true if the lock existed.
-    bool DeletePruneLock(const std::string& name) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! Delete a prune lock identified by its type and name. Returns true if the lock existed.
+    bool DeletePruneLock(PruneLockType type, const std::string& name) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Return the current set of prune locks.
+    const std::map<PruneLockKey, PruneLockInfo>& GetPruneLocks() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main) { return m_prune_locks; }
 
     /** Open a block file (blk?????.dat) */
     AutoFile OpenBlockFile(const FlatFilePos& pos, bool fReadOnly) const;
