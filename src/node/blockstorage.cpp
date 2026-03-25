@@ -1239,6 +1239,11 @@ BlockManager::BlockManager(const util::SignalInterrupt& interrupt, Options opts)
       m_undo_file_seq{FlatFileSeq{m_opts.blocks_dir, "rev", UNDOFILE_CHUNK_SIZE}},
       m_interrupt{interrupt}
 {
+    for (const auto& [id, height] : m_opts.user_prune_locks) {
+        m_prune_locks[PruneLockKey{PruneLockType::USER, id}] = PruneLockInfo{.height_first = height};
+        LogInfo("Initial prune lock \"%s\" set at height %d", id, height);
+    }
+
     m_block_tree_db = std::make_unique<BlockTreeDB>(m_opts.block_tree_db_params);
 
     if (m_opts.block_tree_db_params.wipe_data) {
