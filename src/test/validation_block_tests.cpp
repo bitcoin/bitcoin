@@ -124,8 +124,7 @@ std::shared_ptr<CBlock> MinerTestingSetup::FinalizeBlock(std::shared_ptr<CBlock>
 
     // submit block header, so that miner can get the block height from the
     // global state and the node has the topology of the chain
-    BlockValidationState ignored;
-    BOOST_CHECK(Assert(m_node.chainman)->ProcessNewBlockHeaders({{*pblock}}, true, ignored));
+    BOOST_CHECK(Assert(m_node.chainman)->ProcessNewBlockHeaders({{*pblock}}, true).IsValid());
 
     return pblock;
 }
@@ -423,5 +422,11 @@ BOOST_FIXTURE_TEST_CASE(switch_block_parent_coinbase, RegTestingSetup)
         BOOST_REQUIRE(chainman.ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr));
     }
     BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return chainman.ActiveChain().Height()), length);
+}
+
+BOOST_AUTO_TEST_CASE(test_empty_process_new_block_headers)
+{
+    const auto res{m_node.chainman->ProcessNewBlockHeaders({}, true)};
+    BOOST_CHECK(res.IsValid());
 }
 BOOST_AUTO_TEST_SUITE_END()
