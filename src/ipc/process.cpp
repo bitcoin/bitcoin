@@ -161,6 +161,19 @@ mp::SocketId ProcessImpl::connect(const fs::path& data_dir,
     if (::closesocket(fd) != 0) {
         LogWarning("Error closing file descriptor %i '%s': %s", fd, address, SysErrorString(sock_errno));
     }
+#ifdef WIN32
+    // Map Windows errors to the std::errc values POSIX would give, so callers
+    // can check for them. connect() fails with WSAECONNREFUSED whether or not
+    // the socket file exists, so check for the file separately. Use
+    // GetFileAttributesW because fs::exists() can't see socket files with some
+    // C++ libraries (see RemoveSocketFile).
+    if (addr.sun_family == AF_UNIX && GetFileAttributesW(fs::PathFromString(addr.sun_path).c_str()) == INVALID_FILE_ATTRIBUTES) {
+        throw std::system_error(std::make_error_code(std::errc::no_such_file_or_directory));
+    }
+    if (connect_error == WSAECONNREFUSED) {
+        throw std::system_error(std::make_error_code(std::errc::connection_refused));
+    }
+#endif
     throw std::system_error(connect_error, std::system_category());
 }
 
