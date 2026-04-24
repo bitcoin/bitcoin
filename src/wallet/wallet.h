@@ -559,8 +559,14 @@ public:
         MEMPOOL,
         NONMEMPOOL,
     };
-    SpendType HowSpent(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    bool IsSpent(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /**
+     * If stop_at_first_spend is set, return on the first qualifying spend.
+     * Only the spent/unspent distinction is then guaranteed, not the exact SpendType.
+     */
+    SpendType HowSpent(const COutPoint& outpoint, bool stop_at_first_spend = false) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    /** Outpoint is spent if any non-conflicted transaction spends it */
+    bool IsSpent(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) { return HowSpent(outpoint, /*stop_at_first_spend=*/true) != SpendType::UNSPENT; }
 
     // Whether this or any known scriptPubKey with the same single key has been spent.
     bool IsSpentKey(const CScript& scriptPubKey) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
