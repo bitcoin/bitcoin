@@ -395,6 +395,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   # "ad_strip" as the symbol for the entry point.
   try_append_linker_flag("-Wl,-dead_strip" TARGET core_interface)
   try_append_linker_flag("-Wl,-dead_strip_dylibs" TARGET core_interface)
+  try_append_linker_flag("-Wl,--icf=safe_thunks" TARGET core_interface)
   if(CMAKE_HOST_APPLE)
     try_append_linker_flag("-Wl,-headerpad_max_install_names" TARGET core_interface)
   endif()
