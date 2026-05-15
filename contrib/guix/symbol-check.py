@@ -11,6 +11,8 @@ Example usage:
 
     find ../path/to/guix/binaries -type f -executable | xargs python3 contrib/guix/symbol-check.py
 '''
+import argparse
+import os
 import sys
 
 import lief
@@ -292,6 +294,35 @@ def check_ELF_ABI(binary) -> bool:
     assert note.abi == lief.ELF.NoteAbi.ABI.LINUX
     return note.version == expected_abi
 
+def check_ELF_dynamic_symbols(binary) -> bool:
+    ok: bool = True
+    for symbol in binary.dynamic_symbols:
+        if (symbol.name == '' and
+            symbol.binding == lief.ELF.Symbol.BINDING.LOCAL and
+            symbol.type in (lief.ELF.Symbol.TYPE.NOTYPE, lief.ELF.Symbol.TYPE.SECTION)):
+            continue
+        print(f'{filename}: dynamic symbol {symbol.name} not allowed')
+        ok = False
+    return ok
+
+# Static binary will have:
+# no imported, or exported symbols
+# no library dependencies
+# no interpreter (redundant second check)
+def check_ELF_STATIC(binary) -> bool:
+    assert len(binary.imported_symbols) == 0
+    assert len(binary.libraries) == 0
+    assert binary.concrete.interpreter == ""
+    assert check_ELF_ABI(binary) is True
+    assert check_RUNPATH(binary) is True
+    assert check_ELF_dynamic_symbols(binary) is True
+    return True
+
+ELF_DYNAMIC_EXECUTABLES = {
+'bitcoin-qt',
+'bitcoin-gui',
+}
+
 CHECKS = {
 lief.Binary.FORMATS.ELF: [
     ('IMPORTED_SYMBOLS', check_imported_symbols),
@@ -315,16 +346,33 @@ lief.Binary.FORMATS.PE: [
 }
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--static', action='store_true', help='require ELF executables to be statically linked')
+    parser.add_argument('files', nargs='+')
+    args = parser.parse_args()
+
     retval: int = 0
-    for filename in sys.argv[1:]:
+    for filename in args.files:
         binary = lief.parse(filename)
 
         etype = binary.format # type: ignore[union-attr]
 
         failed: list[str] = []
-        for (name, func) in CHECKS[etype]:
-            if not func(binary):
-                failed.append(name)
+
+        if etype == lief.Binary.FORMATS.ELF:
+
+            if args.static and os.path.basename(filename) not in ELF_DYNAMIC_EXECUTABLES:
+                check_ELF_STATIC(binary)
+
+            else: # non-static
+                for (name, func) in CHECKS[etype]:
+                    if not func(binary):
+                        failed.append(name)
+
+        else: # macho / pe
+            for (name, func) in CHECKS[etype]:
+                if not func(binary):
+                    failed.append(name)
         if failed:
             print(f'{filename}: failed {" ".join(failed)}')
             retval = 1
