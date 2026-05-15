@@ -1927,6 +1927,9 @@ bool CConnman::AddConnection(const std::string& address, ConnectionType conn_typ
     case ConnectionType::OUTBOUND_FULL_RELAY:
         max_connections = m_max_outbound_full_relay;
         break;
+    case ConnectionType::OUTBOUND_FULL_RECONCILIATION:
+        max_connections = m_max_outbound_full_recon;
+        break;
     case ConnectionType::BLOCK_RELAY:
         max_connections = m_max_outbound_block_relay;
         break;
@@ -2753,6 +2756,7 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect, std
 
         // Only connect out to one peer per ipv4/ipv6 network group (/16 for IPv4).
         int nOutboundFullRelay = 0;
+        int nOutboundFullRecon = 0;
         int nOutboundBlockRelay = 0;
         int outbound_privacy_network_peers = 0;
         std::set<std::vector<unsigned char>> outbound_ipv46_peer_netgroups;
@@ -2761,6 +2765,7 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect, std
             LOCK(m_nodes_mutex);
             for (const CNode* pnode : m_nodes) {
                 if (pnode->IsFullOutboundConn()) nOutboundFullRelay++;
+                if (pnode->IsOutboundReconciliationConn()) nOutboundFullRecon++;
                 if (pnode->IsBlockOnlyConn()) nOutboundBlockRelay++;
 
                 // Make sure our persistent outbound slots to ipv4/ipv6 peers belong to different netgroups.
@@ -2777,6 +2782,7 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect, std
                         break;
                     case ConnectionType::MANUAL:
                     case ConnectionType::OUTBOUND_FULL_RELAY:
+                    case ConnectionType::OUTBOUND_FULL_RECONCILIATION:
                     case ConnectionType::BLOCK_RELAY:
                         const CAddress address{pnode->addr};
                         if (address.IsTor() || address.IsI2P() || address.IsCJDNS()) {
@@ -2871,6 +2877,12 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect, std
             // so low that less than MAX_OUTBOUND_FULL_RELAY_CONNECTIONS are made,
             // to prevent interactions with otherwise protected outbound peers.
             next_extra_network_peer = now + rng.rand_exp_duration(EXTRA_NETWORK_PEER_INTERVAL);
+        } else if (nOutboundFullRecon < m_max_outbound_full_recon) {
+            // Reconciliation connections go last so that, if these slots cannot be filled (e.g. few
+            // reachable peers support reconciliation), they don't starve the connections above.
+            // TODO: we may want to back off between attempts to prevent high connection churn while
+            // these slots remain unfilled, especially during deployment.
+            conn_type = ConnectionType::OUTBOUND_FULL_RECONCILIATION;
         } else {
             // skip to next iteration of while loop
             continue;
