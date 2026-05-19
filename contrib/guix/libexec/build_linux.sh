@@ -40,7 +40,7 @@ HOST_LDFLAGS="-Wl,-O2 -Wl,--fatal-warnings -static-libgcc"
 
 # EXE FLAGS
 case "$HOST" in
-    x86_64-linux-gnu) CMAKE_EXE_LINKER_FLAGS="-DCMAKE_EXE_LINKER_FLAGS=${HOST_LDFLAGS} -static-pie" ;;
+    aarch64-linux-gnu|x86_64-linux-gnu) CMAKE_EXE_LINKER_FLAGS="-DCMAKE_EXE_LINKER_FLAGS=${HOST_LDFLAGS} -static-pie" ;;
     *linux*)  CMAKE_EXE_LINKER_FLAGS="-DCMAKE_EXE_LINKER_FLAGS=${HOST_LDFLAGS} -Wl,--as-needed -Wl,--dynamic-linker=$(glibc_dynamic_linker "$HOST") -static-libstdc++" ;;
 esac
 
