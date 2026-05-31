@@ -3,10 +3,10 @@
 ;; file COPYING or https://opensource.org/license/mit.
 
 (use-modules (gnu packages bison)
+             ((gnu packages build-tools) #:select (ninja))
              ((gnu packages compression) #:select (xz zip))
              (gnu packages gawk)
              ((gnu packages installers) #:select (nsis-x86_64))
-             (gnu packages ninja)
              (gnu packages pkg-config)
              ((gnu packages python) #:select (python-minimal))
              ((gnu packages python-xyz) #:select (python-lief))
