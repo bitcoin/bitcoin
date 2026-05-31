@@ -71,7 +71,7 @@ fi
 time-machine() {
     # shellcheck disable=SC2086
     guix time-machine --url=https://codeberg.org/guix/guix.git \
-                      --commit=60f6956aeffa7f30285745bd0ea615e9acfc74f8 \
+                      --commit=c8466f833800057bc05b2d36fc3d2427bc100483 \
                       --cores="$JOBS" \
                       --keep-failed \
                       --fallback \
