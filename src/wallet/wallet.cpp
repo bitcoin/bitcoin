@@ -1826,7 +1826,7 @@ util::Expected<void, WalletError> CWallet::TransactionCanBeBroadcast(const CWall
 
 bool CWallet::SubmitTxMemoryPoolAndRelay(CWalletTx& wtx,
                                          std::string& err_string,
-                                         node::TxBroadcast broadcast_method) const
+                                         node::TxBroadcast broadcast_method)
 {
     AssertLockHeld(cs_wallet);
 
