@@ -15,6 +15,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -56,7 +57,7 @@ static bool WaitPidWithTimeout(ProcessId pid, std::chrono::milliseconds timeout,
 
 KJ_TEST("SpawnProcess does not run callback in child")
 {
-    // This test is designed to fail deterministically if fd_to_args is invoked
+    // This test is designed to fail deterministically if spawn_argv is invoked
     // in the post-fork child: a mutex held by another parent thread at fork
     // time appears locked forever in the child.
     std::mutex target_mutex;
@@ -97,7 +98,7 @@ KJ_TEST("SpawnProcess does not run callback in child")
         control_cv.notify_one();
     });
 
-    const auto [pid, socket]{SpawnProcess([&](SpawnConnectInfo connect_info) -> std::vector<std::string> {
+    const auto [pid, socket]{SpawnProcess([&](std::string connect_info) -> std::vector<std::string> {
         // If this callback runs in the post-fork child, target_mutex appears
         // locked forever (the owning thread does not exist), so this deadlocks.
         std::scoped_lock g{target_mutex};
@@ -124,7 +125,7 @@ KJ_TEST("SpawnProcess does not run callback in child")
 KJ_TEST("SpawnProcess throws on execvp failure")
 {
     try {
-        SpawnProcess([&](SpawnConnectInfo) -> std::vector<std::string> {
+        SpawnProcess([&](std::string) -> std::vector<std::string> {
             return {"/nonexistent/binary"};
         });
         KJ_EXPECT(false, "expected SpawnProcess to throw");
@@ -138,7 +139,7 @@ KJ_TEST("SpawnProcess closes the socket passed to the callback when it throws")
 {
     int callback_fd{-1};
     try {
-        SpawnProcess([&](SpawnConnectInfo connect_info) -> std::vector<std::string> {
+        SpawnProcess([&](std::string connect_info) -> std::vector<std::string> {
             callback_fd = std::stoi(connect_info);
             throw std::runtime_error("callback failed");
         });
