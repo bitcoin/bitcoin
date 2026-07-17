@@ -3,9 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "common.h"
-#include "unixlistener.h"
 #include <mp/test/foo.capnp.h>
 #include <mp/test/foo.capnp.proxy.h>
+#include <mp/test/socketlistener.h>
 
 #include <chrono>
 #include <compare>
@@ -67,7 +67,7 @@ public:
 };
 
 //! Runs a server EventLoop on its own thread, starts ListenConnections() on a
-//! UnixListener socket, and records connection/disconnection counts through
+//! SocketListener socket, and records connection/disconnection counts through
 //! EventLoop test hooks
 class ListenSetup
 {
@@ -150,7 +150,7 @@ public:
         return stopped;
     }
 
-    UnixListener listener;
+    SocketListener listener;
     std::promise<void> ready_promise;
     std::optional<EventLoopRef> m_loop_ref;
     std::shared_ptr<Listener> m_listener;
@@ -318,7 +318,7 @@ KJ_TEST("ListenConnections stop closes socket and keeps existing connections")
     KJ_EXPECT(server.IsStopped());
 
     // Listening socket is closed, so new connections are refused.
-    KJ_EXPECT(server.listener.TryConnect() == -1);
+    KJ_EXPECT(server.listener.TryConnect() == SocketError);
 
     // Existing client connection continues to work until closed.
     KJ_EXPECT(client->client->add(2, 3) == 5);
@@ -348,7 +348,7 @@ KJ_TEST("ListenConnections stop at connection limit does not resume accepting")
 
     // Disconnecting client1 must not resume accepting client2 or new clients.
     KJ_EXPECT(server.ConnectedCount() == 1);
-    KJ_EXPECT(server.listener.TryConnect() == -1);
+    KJ_EXPECT(server.listener.TryConnect() == SocketError);
 
     // client2 was dropped from the backlog when the socket was closed, so it
     // sees a disconnect instead of waiting forever.
