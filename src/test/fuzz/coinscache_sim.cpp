@@ -288,6 +288,8 @@ FUZZ_TARGET(coinscache_sim, .init = [] { static auto setup{MakeNoLogFileContext<
         if (caches.empty()) {
             caches.emplace_back(new CCoinsViewCache(&bottom, /*deterministic=*/true));
             fetch_scopes.emplace_back();
+            // Small thresholds (0 disables) mix compacted and map-resident spents.
+            caches.back()->SetCompactSpentsThreshold(provider.ConsumeIntegralInRange<size_t>(0, 4));
             sim_caches[caches.size()].Wipe();
         }
         assert(caches.size() == fetch_scopes.size());
@@ -425,6 +427,7 @@ FUZZ_TARGET(coinscache_sim, .init = [] { static auto setup{MakeNoLogFileContext<
                         caches.emplace_back(new CoinsViewOverlay(&*caches.back(), g_thread_pool, /*deterministic=*/true));
                         fetch_scopes.emplace_back(make_fetch_scope());
                     }
+                    caches.back()->SetCompactSpentsThreshold(provider.ConsumeIntegralInRange<size_t>(0, 4));
                     // Apply to simulation data.
                     sim_caches[caches.size()].Wipe();
                 }
