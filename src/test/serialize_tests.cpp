@@ -313,6 +313,12 @@ BOOST_AUTO_TEST_CASE(limited_vector)
     check.operator()<13>();
     check.operator()<14>();
     check.operator()<100>();
+
+    DataStream oversized;
+    oversized << COMPACTSIZE(uint64_t{MAX_SIZE} + 1);
+    std::vector<uint8_t> result;
+    BOOST_CHECK_EXCEPTION(oversized >> LIMITED_VECTOR(result, MAX_SIZE + 2), std::ios_base::failure, HasReason{"ReadCompactSize(): size too large"});
+    BOOST_CHECK(result.empty());
 }
 
 BOOST_AUTO_TEST_CASE(class_methods)
