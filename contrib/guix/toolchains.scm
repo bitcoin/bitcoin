@@ -229,6 +229,9 @@ chain for " target " development."))
                   #$@(if minimal? (list "--enable-clocale=generic"
                                         "--disable-wchar_t"
                                         "--with-libstdcxx-zoneinfo=no") '())
+                  ;; Default to -fcf-protection=full for all x86_64 compilation
+                  #$@(if (string=? (getenv "HOST") "x86_64-linux-gnu")
+                         (list "--with-specs=%{!fcf-protection*:-fcf-protection=full}") '())
                   #$(building-on))))
         ((#:phases phases)
           #~(modify-phases #$phases
