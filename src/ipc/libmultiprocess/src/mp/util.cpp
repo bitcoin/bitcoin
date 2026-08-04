@@ -32,6 +32,7 @@
 #else
 #include <atomic>
 #include <kj/exception.h>
+#include <kj/function.h>
 #include <windows.h>
 #include <winsock2.h>
 #endif
@@ -195,6 +196,40 @@ std::array<kj::AutoCloseFd, 2> OwnedSocketPair()
 {
     const auto fds{SocketPair()};
     return {kj::AutoCloseFd{fds[0]}, kj::AutoCloseFd{fds[1]}};
+}
+#else
+//! Start an overlapped operation on a pipe and wait until it completes or
+//! `process` exits, whichever happens first. Returns false if the process
+//! exited first. `start` issues the operation (ConnectNamedPipe or WriteFile)
+//! with the OVERLAPPED it is given. The OVERLAPPED lives in this function, so
+//! if the process exits first or anything throws, the pending operation is
+//! cancelled and waited for before returning, and the kernel is done with it.
+bool PipeIoOrExit(HANDLE pipe, HANDLE event, HANDLE process, kj::FunctionParam<BOOL(OVERLAPPED&)> start, DWORD& transferred)
+{
+    KJ_WIN32(ResetEvent(event), "ResetEvent");
+    OVERLAPPED ov{};
+    ov.hEvent = event;
+    transferred = 0;
+    if (!start(ov)) {
+        const DWORD err{GetLastError()};
+        // ConnectNamedPipe reports a client that connected before the call
+        // this way. There is no pending operation to wait for.
+        if (err == ERROR_PIPE_CONNECTED) return true;
+        if (err != ERROR_IO_PENDING) KJ_FAIL_WIN32("pipe I/O", err);
+        bool completed{false};
+        KJ_DEFER(if (!completed) {
+            DWORD cancelled;
+            CancelIoEx(pipe, &ov);
+            GetOverlappedResult(pipe, &ov, &cancelled, /*bWait=*/TRUE);
+        });
+        HANDLE objects[2]{event, process};
+        const DWORD result{WaitForMultipleObjects(2, objects, /*bWaitAll=*/FALSE, /*dwMilliseconds=*/INFINITE)};
+        KJ_WIN32(result != WAIT_FAILED, "WaitForMultipleObjects failed");
+        if (result != WAIT_OBJECT_0) return false;
+        completed = true;
+    }
+    KJ_WIN32(GetOverlappedResult(pipe, &ov, &transferred, /*bWait=*/FALSE), "pipe I/O failed");
+    return true;
 }
 #endif
 
@@ -415,6 +450,9 @@ std::tuple<ProcessId, SocketId> SpawnProcess(const std::function<std::vector<std
     auto fds{SocketPair()};
 
     // Create windows pipe to send socket over to child process.
+    // FILE_FLAG_OVERLAPPED lets ConnectNamedPipe be used with
+    // WaitForMultipleObjects so the parent detects child death instead of
+    // blocking forever if the child exits without opening the pipe.
     static std::atomic<int> counter{1};
     std::string pipe_path{R"(\\.\pipe\mp-)" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(counter.fetch_add(1))};
 
@@ -427,7 +465,7 @@ std::tuple<ProcessId, SocketId> SpawnProcess(const std::function<std::vector<std
         closesocket(fds[1]);
     });
 
-    HANDLE pipe_handle{CreateNamedPipeA(pipe_path.c_str(), PIPE_ACCESS_OUTBOUND, PIPE_TYPE_MESSAGE | PIPE_WAIT, /*nMaxInstances=*/1, /*nOutBufferSize=*/0, /*nInBufferSize=*/0, /*nDefaultTimeOut=*/0, /*lpSecurityAttributes=*/nullptr)};
+    HANDLE pipe_handle{CreateNamedPipeA(pipe_path.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED, PIPE_TYPE_MESSAGE | PIPE_WAIT, /*nMaxInstances=*/1, /*nOutBufferSize=*/0, /*nInBufferSize=*/0, /*nDefaultTimeOut=*/0, /*lpSecurityAttributes=*/nullptr)};
     KJ_WIN32(pipe_handle != INVALID_HANDLE_VALUE, "CreateNamedPipe failed");
     kj::AutoCloseHandle pipe{pipe_handle};
 
@@ -446,8 +484,16 @@ std::tuple<ProcessId, SocketId> SpawnProcess(const std::function<std::vector<std
     });
     KJ_WIN32(CloseHandle(pi.hThread), "CloseHandle(hThread)");
 
-    // Send socket to the child via the pipe
-    KJ_WIN32(ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED, "ConnectNamedPipe failed");
+    // Wait for the child to connect to the pipe, then send it a duplicate of
+    // its socket end. Both waits also watch the child process handle, so
+    // SpawnProcess fails instead of hanging if the child exits first.
+    HANDLE event_handle{CreateEvent(/*lpEventAttributes=*/nullptr, /*bManualReset=*/TRUE, /*bInitialState=*/FALSE, /*lpName=*/nullptr)};
+    KJ_WIN32(event_handle != nullptr, "CreateEvent failed");
+    kj::AutoCloseHandle event{event_handle};
+    DWORD transferred;
+    KJ_REQUIRE(PipeIoOrExit(pipe, event, pi.hProcess, [&](OVERLAPPED& ov) { return ConnectNamedPipe(pipe, &ov); }, transferred),
+               "child process exited before connecting to named pipe");
+
     // Duplicate socket for the child using its PID.
     WSAPROTOCOL_INFO info{};
     KJ_WINSOCK(WSADuplicateSocket(fds[0], pi.dwProcessId, &info), "WSADuplicateSocket failed");
@@ -457,8 +503,9 @@ std::tuple<ProcessId, SocketId> SpawnProcess(const std::function<std::vector<std
     // writing to fds[1].
     child_socket_open = false;
     CloseSocket(fds[0]);
-    DWORD wr;
-    KJ_WIN32(WriteFile(pipe, &info, sizeof(info), &wr, nullptr) && wr == sizeof(info), "WriteFile(pipe) failed");
+    KJ_REQUIRE(PipeIoOrExit(pipe, event, pi.hProcess, [&](OVERLAPPED& ov) { return WriteFile(pipe, &info, sizeof(info), nullptr, &ov); }, transferred),
+               "child process exited before reading from named pipe");
+    KJ_REQUIRE(transferred == sizeof(info), "WriteFile(pipe): short write");
 
     return {pi.hProcess, fds[1]};
 #endif
