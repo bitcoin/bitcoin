@@ -1179,6 +1179,12 @@ static RPCMethod getaddrmaninfo()
     };
 }
 
+// Without embedded ASMap data, the RPC lambda only throws.
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-noreturn"
+#endif
+
 static RPCMethod exportasmap()
 {
     return RPCMethod{
@@ -1228,6 +1234,10 @@ static RPCMethod exportasmap()
         },
     };
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 UniValue AddrmanEntryToJSON(const AddrInfo& info, const CConnman& connman)
 {
