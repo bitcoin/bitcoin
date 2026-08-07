@@ -319,6 +319,14 @@ BOOST_AUTO_TEST_CASE(limited_vector)
     std::vector<uint8_t> result;
     BOOST_CHECK_EXCEPTION(oversized >> LIMITED_VECTOR(result, MAX_SIZE + 2), std::ios_base::failure, HasReason{"ReadCompactSize(): size too large"});
     BOOST_CHECK(result.empty());
+
+    DataStream limited;
+    constexpr uint64_t advertised_size{(uint64_t{1} << 32) + 1};
+    limited << COMPACTSIZE(advertised_size);
+    std::vector<uint8_t> limited_result;
+    constexpr auto has_size{[](const LimitedVectorExceededError& e) { return e.m_size == advertised_size; }};
+    BOOST_CHECK_EXCEPTION(limited >> LIMITED_VECTOR(limited_result, 100), LimitedVectorExceededError, has_size);
+    BOOST_CHECK(limited_result.empty());
 }
 
 BOOST_AUTO_TEST_CASE(class_methods)
