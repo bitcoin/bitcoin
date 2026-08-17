@@ -144,12 +144,27 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
     // Write address book entry to disk
     auto func_store_addr = [](WalletBatch& batch, const CTxDestination& dest, const CAddressBookData& entry) {
         auto address{EncodeDestination(dest)};
-        if (entry.purpose) batch.WritePurpose(address, PurposeToString(*entry.purpose));
-        if (entry.label) batch.WriteName(address, *entry.label);
-        for (const auto& [id, request] : entry.receive_requests) {
-            batch.WriteAddressReceiveRequest(dest, id, request);
+        if (entry.purpose) {
+            if (!batch.WritePurpose(address, PurposeToString(*entry.purpose))) {
+                return false;
+            }
         }
-        if (entry.previously_spent) batch.WriteAddressPreviouslySpent(dest, true);
+        if (entry.label) {
+            if (!batch.WriteName(address, *entry.label)) {
+                return false;
+            }
+        }
+        for (const auto& [id, request] : entry.receive_requests) {
+            if (!batch.WriteAddressReceiveRequest(dest, id, request)) {
+                return false;
+            }
+        }
+        if (entry.previously_spent) {
+            if (!batch.WriteAddressPreviouslySpent(dest, true)) {
+                return false;
+            }
+        }
+        return true;
     };
 
     // Check the address book data in the same way we did for transactions
@@ -163,7 +178,9 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
 
             // Copy the entire address book entry
             wallet->m_address_book.emplace(dest, record);
-            func_store_addr(*batch, dest, record);
+            if (!func_store_addr(*batch, dest, record)) {
+                return util::Error{_("Error: Unable to write address book data")};
+            }
 
             written = true;
         }
