@@ -254,7 +254,8 @@ void DescriptorScriptPubKeyMan::ReturnDestination(int64_t index)
     if (m_wallet_descriptor.GetNext() - 1 == index) {
         DecIndex();
     }
-    WalletBatch(m_storage.GetDatabase()).WriteDescriptor(GetID(), m_wallet_descriptor);
+    // Write failure is ok as it only means that an address that could have been used will be skipped
+    (void)WalletBatch(m_storage.GetDatabase()).WriteDescriptor(GetID(), m_wallet_descriptor);
 }
 
 std::map<CKeyID, CKey> DescriptorScriptPubKeyMan::GetKeys() const
