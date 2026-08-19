@@ -168,14 +168,14 @@ bool WalletBatch::WriteCryptedKey(const CPubKey& vchPubKey,
     return true;
 }
 
-bool WalletBatch::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
+bool WalletBatch::WriteMasterKey(const CMasterKey& kMasterKey)
 {
-    return WriteIC(std::make_pair(DBKeys::MASTER_KEY, nID), kMasterKey, true);
+    return WriteIC(std::make_pair(DBKeys::MASTER_KEY, kMasterKey.m_id), kMasterKey, true);
 }
 
-bool WalletBatch::EraseMasterKey(unsigned int id)
+bool WalletBatch::EraseMasterKey(const CMasterKey& master_key)
 {
-    return EraseIC(std::make_pair(DBKeys::MASTER_KEY, id));
+    return EraseIC(std::make_pair(DBKeys::MASTER_KEY, master_key.m_id));
 }
 
 bool WalletBatch::WriteWatchOnly(const CScript &dest, const CKeyMetadata& keyMeta)
@@ -1239,9 +1239,9 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     // Removing the mkey records is only safe if there are no *ckey records.
     if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) && pwallet->HasEncryptionKeys() && !pwallet->HaveCryptedKeys()) {
         pwallet->WalletLogPrintf("Detected extraneous encryption keys in this wallet without private keys. Removing extraneous encryption keys.");
-        for (const auto& [id, _] : pwallet->mapMasterKeys) {
-            if (!EraseMasterKey(id)) {
-                pwallet->WalletLogPrintf("Error: Unable to remove extraneous encryption key '%u'. Wallet corrupt.", id);
+        for (const auto& [_, mkey] : pwallet->mapMasterKeys) {
+            if (!EraseMasterKey(mkey)) {
+                pwallet->WalletLogPrintf("Error: Unable to remove extraneous encryption key '%u'. Wallet corrupt.", mkey.m_id);
                 return DBErrors::CORRUPT;
             }
         }
