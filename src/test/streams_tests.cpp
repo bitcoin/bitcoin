@@ -718,6 +718,7 @@ BOOST_AUTO_TEST_CASE(buffered_writer_matches_autofile_random_content)
 
                 total_written += write_size;
             }
+            buffered.flush();
         }
         BOOST_REQUIRE_EQUAL(buffered_file.fclose(), 0);
         BOOST_REQUIRE_EQUAL(direct_file.fclose(), 0);
@@ -751,6 +752,21 @@ BOOST_AUTO_TEST_CASE(buffered_writer_matches_autofile_random_content)
     fs::remove(test_buffered.FileName(pos));
 }
 
+BOOST_AUTO_TEST_CASE(buffered_writer_flush_failure)
+{
+    for (auto buffer_size : {1U, 2U}) {
+        struct FailingStream {
+            int write_attempts{0};
+            void write_buffer(std::span<std::byte>)
+            {
+                if (++write_attempts == 1) throw std::ios_base::failure{"write failed"};
+            }
+        } stream;
+        BOOST_CHECK_EXCEPTION((BufferedWriter{stream, buffer_size} << uint8_t{0}).flush(), std::ios_base::failure, HasReason{"write failed"});
+        BOOST_CHECK_EQUAL(stream.write_attempts, 2); // TODO: Do not retry a failed flush
+    }
+}
+
 BOOST_AUTO_TEST_CASE(buffered_writer_reader)
 {
     const uint32_t v1{m_rng.rand32()}, v2{m_rng.rand32()}, v3{m_rng.rand32()};
@@ -762,6 +778,7 @@ BOOST_AUTO_TEST_CASE(buffered_writer_reader)
         BufferedWriter f(file, sizeof(v1) + sizeof(v2) + sizeof(v3));
         f << v1 << v2;
         f.write(std::as_bytes(std::span{&v3, 1}));
+        f.flush();
     }
     BOOST_REQUIRE_EQUAL(file.fclose(), 0);
 
