@@ -763,7 +763,7 @@ BOOST_AUTO_TEST_CASE(buffered_writer_flush_failure)
             }
         } stream;
         BOOST_CHECK_EXCEPTION((BufferedWriter{stream, buffer_size} << uint8_t{0}).flush(), std::ios_base::failure, HasReason{"write failed"});
-        BOOST_CHECK_EQUAL(stream.write_attempts, 2); // TODO: Do not retry a failed flush
+        BOOST_CHECK_EQUAL(stream.write_attempts, 1);
     }
 }
 
