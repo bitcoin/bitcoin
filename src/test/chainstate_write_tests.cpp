@@ -3,6 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/blockstorage.h>
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <script/script.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <test/util/time.h>
@@ -14,6 +17,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cstdlib>
+#include <memory>
+#include <vector>
 
 using kernel::ChainstateRole;
 
@@ -134,6 +139,13 @@ BOOST_FIXTURE_TEST_CASE(chainstate_flush_failure_boundary, TestChain100Setup)
     node::CBlockFileInfo file_info;
     BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainstate.m_blockman.m_block_tree_db->ReadBlockFileInfo(new_tip->nFile, file_info)));
     BOOST_CHECK_EQUAL(file_info.nHeightLast, old_flushed->nHeight);
+
+    // The same file failure also prevents storing the next block
+    const auto block{std::make_shared<const CBlock>(CreateBlock({}, CScript{} << OP_TRUE))};
+    bool new_block{true};
+    ASSERT_DEBUG_LOG("OpenBlockFile failed");
+    BOOST_CHECK(!m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, &new_block));
+    BOOST_CHECK(new_block); // TODO: A failed block write must leave this output clear
 }
 
 BOOST_AUTO_TEST_SUITE_END()
