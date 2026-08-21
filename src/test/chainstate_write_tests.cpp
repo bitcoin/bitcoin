@@ -145,7 +145,7 @@ BOOST_FIXTURE_TEST_CASE(chainstate_flush_failure_boundary, TestChain100Setup)
     bool new_block{true};
     ASSERT_DEBUG_LOG("OpenBlockFile failed");
     BOOST_CHECK(!m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, &new_block));
-    BOOST_CHECK(new_block); // TODO: A failed block write must leave this output clear
+    BOOST_CHECK(!new_block);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
