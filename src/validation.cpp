@@ -4452,7 +4452,6 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     }
 
     // Write block to history file
-    if (fNewBlock) *fNewBlock = true;
     try {
         FlatFilePos blockPos{};
         if (dbp) {
@@ -4469,6 +4468,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     } catch (const std::runtime_error& e) {
         return FatalError(GetNotifications(), state, strprintf(_("System error while saving block to disk: %s"), e.what()));
     }
+    if (fNewBlock) *fNewBlock = true;
 
     // TODO: FlushStateToDisk() handles flushing of both block and chainstate
     // data, so we should move this to ChainstateManager so that we can be more
