@@ -30,12 +30,14 @@
 #include <util/expected.h>
 #include <util/strencodings.h>
 #include <util/string.h>
+#include <util/translation.h>
 #include <util/vector.h>
 
 #include <algorithm>
-#include <compare>
 #include <array>
+#include <compare>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -3001,6 +3003,104 @@ uint256 CompatDescriptorHash(const Descriptor& desc)
     uint256 id;
     CSHA256().Write((unsigned char*)desc_str.data(), desc_str.size()).Finalize(id.begin());
     return id;
+}
+
+util::Result<std::string> CreateMultisigDescriptor(int threshold, const std::vector<std::string>& keys, OutputType output_type)
+{
+    switch (output_type) {
+    case OutputType::BECH32:
+        break;
+    case OutputType::BECH32M:
+        return util::Error{_("Taproot multisig is not yet supported")};
+    case OutputType::LEGACY:
+    case OutputType::P2SH_SEGWIT:
+    case OutputType::UNKNOWN:
+        return util::Error{_("Unsupported address type")};
+    }
+    const int n{int(keys.size())};
+    if (n < 2) {
+        return util::Error{_("A multisig requires at least 2 keys")};
+    }
+
+    if (output_type == OutputType::BECH32 && n > MAX_PUBKEYS_PER_MULTISIG) {
+        return util::Error{strprintf(_("A P2WSH multisig can have at most %d keys, %d were provided"), MAX_PUBKEYS_PER_MULTISIG, n)};
+    }
+
+    if (threshold < 1 || threshold > n) {
+        return util::Error{strprintf(
+            _("The threshold must be between 1 and %d, %d was provided"),
+            n, threshold)};
+    }
+
+    std::vector<std::string> canonical_keys;
+    canonical_keys.reserve(keys.size());
+    std::set<XOnlyPubKey> seen;
+    uint32_t key_exp_index{0};
+
+    for (const auto& key : keys) {
+        FlatSigningProvider provider;
+        std::string error;
+        std::span<const char> sp{key};
+        auto parsed{ParsePubkey(key_exp_index, sp,
+            ParseScriptContext::P2WSH, provider, error)};
+
+        if (parsed.empty()) {
+            return util::Error{_("Invalid cosigner key expression")};
+        }
+        // Reject private keys
+        if (!provider.keys.empty()) {
+            return util::Error{_("Cosigner keys must be public keys")};        }
+        // This function produces a single-spending-path multisig.
+        if (parsed.size() != 1) {
+            return util::Error{_("Keys must not be multipath")};
+        }
+
+        const auto xpub{parsed[0]->GetRootExtPubKey()};
+        if (!xpub) {
+            return util::Error{_("Keys must be extended public keys")};
+        }
+
+        // Keys must be bare account xpubs: no multipath and no derivation of their own.
+        // Core has no way of verifying the BIP 388 policy correctness of the descriptor
+        // such a key will produce, and we risk rejection from compliant hardware wallets.
+        const std::string canonical{parsed[0]->ToString(PubkeyProvider::StringType::CANONICAL)};
+
+        if (!canonical.starts_with('[')) {
+           return util::Error{_("Keys must include key origin information")};
+        }
+        if (!canonical.ends_with(EncodeExtPubKey(*xpub))) {
+            return util::Error{_("Key expressions must not have a derivation path after the extended key")};
+        }
+
+        if (!seen.insert(XOnlyPubKey{xpub->pubkey}).second) {
+            return util::Error{_("Duplicate key found in cosigner key set")};
+        }
+
+        if (xpub->nDepth > std::numeric_limits<unsigned char>::max() - 2) {
+            return util::Error{_("Cosigner key is too deep to derive addresses from")};
+        }
+
+        canonical_keys.emplace_back(canonical);
+    }
+
+    std::string descriptor{"wsh(sortedmulti(" + util::ToString(threshold)};
+    for (const auto& key : canonical_keys) {
+        descriptor += "," + key + "/<0;1>/*";
+    }
+    descriptor += "))";
+
+    FlatSigningProvider provider;
+    std::string error;
+    const auto descs{Parse(descriptor, provider, error)};
+    if (descs.empty()) {
+        return util::Error{strprintf(_("Invalid descriptor: %s"), error)};
+    }
+    if (!Assume(descs.size() == 2)) {
+        return util::Error{_(
+            "Internal error: descriptor did not expand to a receive and a change path")};
+    }
+
+    return AddChecksum(descriptor);
 }
 
 void DescriptorCache::CacheParentExtPubKey(uint32_t key_exp_pos, const CExtPubKey& xpub)
