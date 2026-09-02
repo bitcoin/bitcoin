@@ -22,7 +22,7 @@ if [ "$CI_OS_NAME" == "macos" ]; then
   top -l 1 -s 0 | awk ' /PhysMem/ {print}'
 else
   if [ "$CI_OS_NAME" == "freebsd" ]; then
-    sysctl hw.physmem
+    sysctl -n hw.physmem | awk '{printf "Physical memory: %.1f GiB\n", $1 / 1024^3}'
   else
     free --human
   fi
