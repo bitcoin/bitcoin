@@ -1249,13 +1249,15 @@ static void AddKnownTx(Peer& peer, const uint256& hash)
 /// Read a locator and stop hash, disconnecting if the locator is oversized.
 bool ReadBlockLocator(DataStream& stream, CBlockLocator& locator, uint256& hash_stop, CNode& node, const std::string& msg_type)
 {
-    stream >> locator >> hash_stop;
-    if (locator.vHave.size() > MAX_LOCATOR_SZ) {
-        LogDebug(BCLog::NET, "%s locator size %s > %s, %s", msg_type, locator.vHave.size(), MAX_LOCATOR_SZ, node.DisconnectMsg());
+    try {
+        stream.ignore(sizeof(CBlockLocator::DUMMY_VERSION));
+        stream >> LIMITED_VECTOR(locator.vHave, MAX_LOCATOR_SZ) >> hash_stop;
+        return true;
+    } catch (const LimitedVectorExceededError& e) {
+        LogDebug(BCLog::NET, "%s locator size %s > %s, %s", msg_type, e.m_size, MAX_LOCATOR_SZ, node.DisconnectMsg());
         node.fDisconnect = true;
         return false;
     }
-    return true;
 }
 
 /** Whether this peer can serve us blocks. */

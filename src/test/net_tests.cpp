@@ -1854,8 +1854,8 @@ BOOST_AUTO_TEST_CASE(oversized_locator_handling)
         bool disconnect;
     } cases[]{
         {1, false},
-        {MAX_SIZE / sizeof(uint256), false}, // TODO: reject oversized locators before allocating
-        {MAX_SIZE + 1, false}, // TODO: reject oversized locators before allocating
+        {MAX_SIZE / sizeof(uint256), true},
+        {MAX_SIZE + 1, true},
     };
     for (auto& [locator_count, disconnect] : cases) {
         for (auto msg_type : {NetMsgType::GETBLOCKS, NetMsgType::GETHEADERS}) {
