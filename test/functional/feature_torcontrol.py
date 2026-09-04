@@ -8,6 +8,7 @@ import socket
 import threading
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.test_node import ErrorMatch
 from test_framework.util import (
     assert_equal,
     ensure_for,
@@ -190,6 +191,43 @@ class TorControlTest(BitcoinTestFramework):
         assert_equal(mock_tor.add_onion_keys()[2], "NEW:ED25519-V3")
 
         # Clean up
+        mock_tor.stop()
+
+    def test_bind_failure(self):
+        self.log.info("Test Tor control startup when the onion listener cannot bind")
+        self.stop_node(0)
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", tor_port(0)))
+            occupied.listen()
+            with self.nodes[0].assert_debug_log(["torcontrol thread start"]):  # TODO: Do not start Tor control when binding fails
+                self.nodes[0].assert_start_raises_init_error(
+                    ["-listenonion=1", f"-bind=127.0.0.1:{tor_port(0)}=onion", "-torcontrol=127.0.0.1:1"],
+                    "Failed to listen on any port",
+                    match=ErrorMatch.PARTIAL_REGEX,
+                )
+
+    def test_missing_onion_bind(self):
+        self.log.info("Test outbound Tor without a dedicated onion listener")
+        node = self.nodes[0]
+        mock_tor = MockTorControlServer(p2p_port(self.num_nodes))
+        # bitcoin.conf's normal bind (bind=127.0.0.1) suppresses the default onion listener
+        with node.assert_debug_log(
+            [f"Got tor service ID {SERVICE_ID}"],  # TODO: Do not create an onion service on a shared P2P bind
+            timeout=10,
+        ):
+            self.restart_with_mock(mock_tor, extra_args=["-onlynet=onion", "-whitelist=noban@127.0.0.1"], onion_bind=False)
+
+        def onion_network():
+            return next(net for net in node.getnetworkinfo()["networks"] if net["name"] == "onion")
+
+        self.wait_until(lambda: onion_network()["reachable"])
+        assert_equal(onion_network()["proxy"], "127.0.0.1:9050")
+        self.wait_until(lambda: node.getnetworkinfo()["localaddresses"] != [])  # TODO: Do not advertise a shared onion service
+        ensure_for(duration=0.5, f=lambda: mock_tor.received_commands == [*PROXY_COMMANDS, new_onion_command(p2p_port(0))])  # TODO: Do not forward an onion service to the normal P2P listener
+        node.add_p2p_connection(P2PInterface())
+        peer = node.getpeerinfo()[0]
+        assert_equal(peer["network"], "not_publicly_routable")
+        assert_equal(peer["permissions"], ["noban", "download"])
         mock_tor.stop()
 
     def test_targets(self):
@@ -442,6 +480,8 @@ class TorControlTest(BitcoinTestFramework):
             mock_tor.stop()
 
     def run_test(self):
+        self.test_bind_failure()
+        self.test_missing_onion_bind()
         self.test_targets()
         self.test_basic()
         self.test_partial_data()
