@@ -41,6 +41,10 @@
 #include <utility>
 #include <vector>
 
+namespace kernel {
+class Notifications;
+}
+
 namespace {
 SipHasher13UJ ReadOrCreateTxidHasher(CDBWrapper& db)
 {
@@ -58,7 +62,7 @@ SipHasher13UJ ReadOrCreateTxidHasher(CDBWrapper& db)
 class TxIndex::DB : public BaseIndex::DB
 {
 public:
-    explicit DB(size_t n_cache_size, bool f_memory = false, bool f_wipe = false);
+    DB(size_t n_cache_size, kernel::Notifications* notifications, bool f_memory, bool f_wipe);
 
     /// Write a block of transaction positions to the DB.
     void WriteTxs(const interfaces::BlockInfo& block);
@@ -73,23 +77,23 @@ public:
     void WriteBestBlock(CDBBatch& batch, const CBlockLocator& locator) override;
 
 private:
-    DB(size_t n_cache_size, bool f_memory, bool f_wipe, bool has_legacy);
+    DB(size_t n_cache_size, kernel::Notifications* notifications, bool f_memory, bool f_wipe, bool has_legacy);
 };
 
 static fs::path TxIndexDBPath() { return gArgs.GetDataDirNet() / "indexes" / "txindex"; }
 
-TxIndex::DB::DB(size_t n_cache_size, bool f_memory, bool f_wipe) :
+TxIndex::DB::DB(size_t n_cache_size, kernel::Notifications* notifications, bool f_memory, bool f_wipe) :
     // Bloom filters are built for every key but only consulted by point reads,
     // which iterators bypass: the per-tx hashed ('x') lookups seek with an
     // iterator, and the 's'/'h' point reads are at most one per block against a
     // tiny keyspace. Only the legacy entries' per-tx point lookups benefit, so
     // enable the filters only for databases still containing them.
-    DB(n_cache_size, f_memory, f_wipe,
+    DB(n_cache_size, notifications, f_memory, f_wipe,
        /*has_legacy=*/!f_memory && !f_wipe && CDBWrapper::HasKeyStartingWith(TxIndexDBPath(), txindex::DB_TXINDEX))
 {}
 
-TxIndex::DB::DB(size_t n_cache_size, bool f_memory, bool f_wipe, bool has_legacy) :
-    BaseIndex::DB(TxIndexDBPath(), n_cache_size, f_memory, f_wipe, /*f_obfuscate=*/false, /*f_bloom=*/has_legacy),
+TxIndex::DB::DB(size_t n_cache_size, kernel::Notifications* notifications, bool f_memory, bool f_wipe, bool has_legacy) :
+    BaseIndex::DB(TxIndexDBPath(), n_cache_size, notifications, f_memory, f_wipe, /*f_obfuscate=*/false, /*f_bloom=*/has_legacy),
     m_hasher{ReadOrCreateTxidHasher(*this)},
     m_has_legacy{has_legacy}
 {}
@@ -134,7 +138,8 @@ void TxIndex::DB::WriteTxs(const interfaces::BlockInfo& block)
 }
 
 TxIndex::TxIndex(std::unique_ptr<interfaces::Chain> chain, size_t n_cache_size, bool f_memory, bool f_wipe)
-    : BaseIndex(std::move(chain), "txindex", "txidx"), m_db(std::make_unique<TxIndex::DB>(n_cache_size, f_memory, f_wipe))
+    : BaseIndex(std::move(chain), "txindex", "txidx"),
+      m_db(std::make_unique<TxIndex::DB>(n_cache_size, GetNotifications(), f_memory, f_wipe))
 {
     if (m_db->m_has_legacy) {
         LogInfo("txindex contains entries in the legacy format, which uses excessive disk space. "
@@ -187,8 +192,7 @@ std::optional<TxIndexResult> TxIndex::FindTx(const Txid& tx_hash) const
                 // Read may throw dbwrapper_error.
                 // Read returns false for internal deserialize errors or a
                 // missing key. A missing key can only happen after corruption.
-                WarnAndThrowErr("%s: Corrupt index: block sequence %u not found for txid %s",
-                                GetName(), key.pos.block_seq, tx_hash.ToString());
+                WarnAndThrowErr("%s: Corrupt index: block sequence %u not found for txid %s", GetName(), key.pos.block_seq, tx_hash.ToString());
             }
             LOCK(cs_main);
             const CBlockIndex* block_index{m_chainstate->m_blockman.LookupBlockIndex(candidate_block_hash)};
@@ -200,8 +204,7 @@ std::optional<TxIndexResult> TxIndex::FindTx(const Txid& tx_hash) const
                 // A stale entry may also refer to a known block without data.
                 // Skip it if it is not in the active chain.
                 if (!in_active_chain) continue;
-                WarnAndThrowErr("%s: Block data %s unexpectedly unavailable for txid %s. Caused by data corruption?",
-                                GetName(), candidate_block_hash.ToString(), tx_hash.ToString());
+                WarnAndThrowErr("%s: Block data %s unexpectedly unavailable for txid %s. Caused by data corruption?", GetName(), candidate_block_hash.ToString(), tx_hash.ToString());
             }
             const FlatFilePos tx_position{block_index->nFile, block_index->nDataPos + key.pos.tx_offset_in_block};
             candidates.emplace_back(tx_position, candidate_block_hash, key.pos.block_seq, in_active_chain);
@@ -214,15 +217,13 @@ std::optional<TxIndexResult> TxIndex::FindTx(const Txid& tx_hash) const
     for (const auto& candidate : candidates) {
         AutoFile file{m_chainstate->m_blockman.OpenBlockFile(candidate.tx_position, /*fReadOnly=*/true)};
         if (file.IsNull()) {
-            WarnAndThrowErr("%s: Failed to open block file for txid %s at %s in block %s",
-                            GetName(), tx_hash.ToString(), candidate.tx_position.ToString(), candidate.block_hash.ToString());
+            WarnAndThrowErr("%s: Failed to open block file for txid %s at %s in block %s", GetName(), tx_hash.ToString(), candidate.tx_position.ToString(), candidate.block_hash.ToString());
         }
         CTransactionRef tx;
         try {
             file >> TX_WITH_WITNESS(tx);
         } catch (const std::exception& e) {
-            WarnAndThrowErr("%s: Deserialize or I/O error (%s). txid %s at %s in block %s",
-                            GetName(), e.what(), tx_hash.ToString(), candidate.tx_position.ToString(), candidate.block_hash.ToString());
+            WarnAndThrowErr("%s: Deserialize or I/O error (%s). txid %s at %s in block %s", GetName(), e.what(), tx_hash.ToString(), candidate.tx_position.ToString(), candidate.block_hash.ToString());
         }
         if (tx->GetHash() == tx_hash) {
             return TxIndexResult{candidate.block_hash, std::move(tx)};
@@ -247,8 +248,7 @@ std::optional<TxIndexResult> TxIndex::FindLegacyTx(const Txid& tx_hash) const
 
     AutoFile file{m_chainstate->m_blockman.OpenBlockFile(postx, /*fReadOnly=*/true)};
     if (file.IsNull()) {
-        WarnAndThrowErr("%s: Failed to open block file for txid %s at %s",
-                        GetName(), tx_hash.ToString(), postx.ToString());
+        WarnAndThrowErr("%s: Failed to open block file for txid %s at %s", GetName(), tx_hash.ToString(), postx.ToString());
     }
     CBlockHeader header;
     CTransactionRef tx;
@@ -257,12 +257,10 @@ std::optional<TxIndexResult> TxIndex::FindLegacyTx(const Txid& tx_hash) const
         file.seek(postx.nTxOffset, SEEK_CUR);
         file >> TX_WITH_WITNESS(tx);
     } catch (const std::exception& e) {
-        WarnAndThrowErr("%s: Deserialize or I/O error (%s). txid %s at %s",
-                        GetName(), e.what(), tx_hash.ToString(), postx.ToString());
+        WarnAndThrowErr("%s: Deserialize or I/O error (%s). txid %s at %s", GetName(), e.what(), tx_hash.ToString(), postx.ToString());
     }
     if (tx->GetHash() != tx_hash) {
-        WarnAndThrowErr("%s: txid mismatch in legacy index. txid %s at %s",
-                        GetName(), tx_hash.ToString(), postx.ToString());
+        WarnAndThrowErr("%s: txid mismatch in legacy index. txid %s at %s", GetName(), tx_hash.ToString(), postx.ToString());
     }
     return TxIndexResult{header.GetHash(), std::move(tx)};
 }
