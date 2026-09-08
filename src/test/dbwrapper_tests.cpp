@@ -195,13 +195,11 @@ BOOST_AUTO_TEST_CASE(dbwrapper_batch)
     }
 }
 
-// Verify that Read() returns false (without throwing) when the stored value
-// fails to be deserialized
-BOOST_AUTO_TEST_CASE(dbwrapper_read_returns_false_on_deserialization_error)
+BOOST_AUTO_TEST_CASE(dbwrapper_read_deserialization_error)
 {
     for (const bool obfuscate : {false, true}) {
         const fs::path path{m_args.GetDataDirBase() / (obfuscate ? "dbwrapper_deser_obf" : "dbwrapper_deser_noobf")};
-        CDBWrapper dbw({.path = path, .cache_bytes = 1 << 20, .wipe_data = true, .obfuscate = obfuscate});
+        CDBWrapper dbw({.path = path, .cache_bytes = 1_MiB, .wipe_data = true, .obfuscate = obfuscate});
 
         constexpr uint8_t key{'X'};
 
@@ -210,10 +208,8 @@ BOOST_AUTO_TEST_CASE(dbwrapper_read_returns_false_on_deserialization_error)
         dbw.Write(key, uint8_t{0xFF});
         BOOST_CHECK(dbw.Exists(key));
 
-        // Read() must catch the deserialization exception and return false,
-        // the same as if the key were absent
         uint256 result;
-        BOOST_CHECK(!dbw.Read(key, result));
+        BOOST_CHECK(!dbw.Read(key, result)); // TODO: A corrupt value must not be reported as a missing key
     }
 }
 
@@ -223,17 +219,16 @@ BOOST_AUTO_TEST_CASE(dbwrapper_read_throws_on_db_error)
     const fs::path path{m_args.GetDataDirBase() / "dbwrapper_db_error"};
     constexpr uint8_t key{'Y'};
 
-    const auto make_db = [] (const fs::path& path, const bool force_compact) {
-        return CDBWrapper({.path = path, .cache_bytes = 1 << 20, .obfuscate = false,
-                        .options = {.force_compact = force_compact}});
+    const DBParams params{
+        .path = path,
+        .cache_bytes = 1_MiB,
+        .obfuscate = false, // A stored obfuscation key would be read from the corrupted table at open
     };
-
-    // Write a value and close the database
-    make_db(path, /*force_compact=*/false).Write(key, m_rng.rand256());
-
-    // Force compaction to ensure the data is written into the .ldb files
-    // rather than left in the WAL.
-    (void)make_db(path, /*force_compact=*/true);
+    {
+        CDBWrapper db{params};
+        db.Write(key, m_rng.rand256());
+        db.CompactFull(); // Flush the value to an .ldb file before closing the database
+    }
 
     // Corrupt every table so any subsequent Read() fails
     for (const auto& entry : fs::directory_iterator(path)) {
@@ -244,9 +239,10 @@ BOOST_AUTO_TEST_CASE(dbwrapper_read_throws_on_db_error)
     }
 
     // Read() should detect the issue now and throw
-    const auto db{make_db(path, /*force_compact=*/false)};
+    CDBWrapper db{params};
     uint256 result;
-    BOOST_CHECK_EXCEPTION(db.Read(key, result), dbwrapper_error, HasReason("Fatal LevelDB error"));
+    BOOST_CHECK_EXCEPTION((void)db.Read(key, result), dbwrapper_error, HasReason{"Fatal LevelDB error"});
+    BOOST_CHECK_EXCEPTION(db.Exists(key), dbwrapper_error, HasReason{"Fatal LevelDB error"});
 
     // TryRead() must return DatabaseError (without throwing).
     CDBWrapper::ReadStatus status = db.TryRead(key, result);

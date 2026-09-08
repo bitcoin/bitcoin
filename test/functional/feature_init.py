@@ -166,6 +166,12 @@ class InitTest(BitcoinTestFramework):
             },
             {
                 'filepath_glob': 'chainstate/*.ldb',
+                'error_message': r'Error opening coins database\.\s+Please restart with -reindex or -reindex-chainstate to recover\.',
+                'retry_reindex': True,
+                'startup_args': [],
+            },
+            {
+                'filepath_glob': 'chainstate/CURRENT',
                 'error_message': 'Error opening coins database.',
                 'startup_args': [],
             },
@@ -247,6 +253,9 @@ class InitTest(BitcoinTestFramework):
                     tf.write(b"1" * 200)
 
             start_expecting_error(err_fragment, startup_args)
+            if round_info.get('retry_reindex'):
+                # Accept the GUI's rebuild offer without restarting the process.
+                start_expecting_error('Error opening coins database', ['-test=reindex_after_failure_noninteractive_yes'])  # TODO: Release the database lock so the retry succeeds
 
             for dir in dirs:
                 self.cleanup_folder(node.chain_path / dir)
