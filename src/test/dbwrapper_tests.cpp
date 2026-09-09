@@ -212,14 +212,14 @@ BOOST_AUTO_TEST_CASE(dbwrapper_read_deserialization_error)
         BOOST_CHECK(dbw.Exists(key));
 
         uint256 result;
-        BOOST_CHECK(!dbw.Read(key, result)); // TODO: A corrupt value must not be reported as a missing key
+        BOOST_CHECK_EXCEPTION((void)dbw.Read(key, result), dbwrapper_error, HasReason{"Corrupted database entry"});
 
         dbw.SetReadErrorCallback([&](const std::string& db_path) {
             BOOST_CHECK_EQUAL(db_path, fs::PathToString(path));
             ++errors;
         });
-        BOOST_CHECK(!dbw.Read(key, result)); // TODO: Throw on deserialization failure
-        BOOST_CHECK_EQUAL(errors, 0); // TODO: Notify the database owner
+        BOOST_CHECK_THROW((void)dbw.Read(key, result), dbwrapper_error);
+        BOOST_CHECK_EQUAL(errors, 1);
     }
 }
 

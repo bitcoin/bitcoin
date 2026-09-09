@@ -300,7 +300,12 @@ void TestDbWrapper(FuzzedDataProvider& provider,
                     key = ConsumeKey(provider);
                 }
                 FailUnserialize wrong_type;
-                assert(!dbw->Read(key, wrong_type));
+                try {
+                    assert(!dbw->Read(key, wrong_type));
+                    assert(!oracle.contains(key));
+                } catch (const dbwrapper_error&) {
+                    assert(oracle.contains(key));
+                }
             },
             [&] {
                 const auto seek_key{provider.ConsumeBool()
