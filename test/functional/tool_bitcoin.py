@@ -11,7 +11,12 @@ from test_framework.util import (
     assert_equal,
 )
 
+import os
+import platform
 import re
+import shutil
+import subprocess
+import sys
 
 
 class ToolBitcoinTest(BitcoinTestFramework):
@@ -49,8 +54,45 @@ class ToolBitcoinTest(BitcoinTestFramework):
             except Exception as e:
                 raise RuntimeError(f"Unexpected output from {node.args + extra_args}: {out=!r} {err=!r} {ret=!r}") from e
 
+    def copy_wrapper(self, dir_name):
+        """Copy the bitcoin wrapper to a new directory, where it can't find the real bitcoind."""
+        exe_dir = self.nodes[0].datadir_path / dir_name
+        exe_dir.mkdir()
+        bitcoin_bin = self.get_binaries().paths.bitcoin_bin
+        # The script installed by ci/test/wrap-valgrind.py runs bitcoin_orig
+        # by absolute path, so a copy of the script would still find bitcoind.
+        original = f"{bitcoin_bin}_orig"
+        return shutil.copy(original if os.path.isfile(original) else bitcoin_bin, exe_dir / os.path.basename(bitcoin_bin))
+
+    def test_exit_status(self):
+        self.log.info("Ensure bitcoin preserves child exit status")
+        wrapper = self.copy_wrapper("exit_status")
+        # Use a fake bitcoind that exits with the status it is given. It is a
+        # native script calling Python, because Windows can't start a Python
+        # script directly.
+        command = f'"{sys.executable}" -c "import sys; sys.exit(int(sys.argv[1]))"'
+        if platform.system() == "Windows":
+            wrapper.with_name("bitcoind.bat").write_text(f"@{command} %*\n")
+            mask = 0xFFFFFFFF
+        else:
+            script = wrapper.with_name("bitcoind")
+            script.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+            script.chmod(0o755)
+            mask = 0xFF
+        for status in (0, 1, -1):
+            result = subprocess.run(
+                [str(wrapper), "-M", "node", str(status)],
+                capture_output=True, timeout=30 * self.options.timeout_factor,
+            )
+            # Exit codes are unsigned, with 32 bits on Windows and 8 elsewhere.
+            assert_equal(result.returncode, status & mask)
+            assert_equal(result.stdout, b"")
+            assert_equal(result.stderr, b"")
+
     def run_test(self):
         node = self.nodes[0]
+
+        self.test_exit_status()
 
         self.log.info("Ensure bitcoin node command invokes bitcoind by default")
         self.test_args([], [], expect_exe="bitcoind")
