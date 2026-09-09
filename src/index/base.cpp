@@ -139,6 +139,9 @@ bool BaseIndex::Init()
         return false;
     }
 
+    // Only on first init, since RPC threads may already be reading a restarted index.
+    if (!m_init) GetDB().SetReadErrorCallback(m_chainstate->m_chainman.GetReadErrorCallback());
+
     // Note: this will latch to true immediately if the user starts up with an empty
     // datadir and an index enabled. If this is the case, indexation will happen solely
     // via `BlockConnected` signals until, possibly, the next restart.
@@ -178,8 +181,7 @@ bool BaseIndex::ProcessBlock(const CBlockIndex* pindex, const CBlock* block_data
     CBlock block;
     if (!block_data) { // disk lookup if block data wasn't provided
         if (!m_chainstate->m_blockman.ReadBlock(block, *pindex)) {
-            FatalErrorf("Failed to read block %s from disk",
-                        pindex->GetBlockHash().ToString());
+            FatalErrorf("Failed to read block %s from disk", pindex->GetBlockHash().ToString());
             return false;
         }
         block_info.data = &block;
@@ -188,16 +190,14 @@ bool BaseIndex::ProcessBlock(const CBlockIndex* pindex, const CBlock* block_data
     CBlockUndo block_undo;
     if (CustomOptions().connect_undo_data) {
         if (pindex->nHeight > 0 && !m_chainstate->m_blockman.ReadBlockUndo(block_undo, *pindex)) {
-            FatalErrorf("Failed to read undo block data %s from disk",
-                        pindex->GetBlockHash().ToString());
+            FatalErrorf("Failed to read undo block data %s from disk", pindex->GetBlockHash().ToString());
             return false;
         }
         block_info.undo_data = &block_undo;
     }
 
     if (!CustomAppend(block_info)) {
-        FatalErrorf("Failed to write block %s to index database",
-                    pindex->GetBlockHash().ToString());
+        FatalErrorf("Failed to write block %s to index database", pindex->GetBlockHash().ToString());
         return false;
     }
 
@@ -358,8 +358,7 @@ void BaseIndex::BlockConnected(const ChainstateRole& role, const std::shared_ptr
     const CBlockIndex* best_block_index = m_best_block_index.load();
     if (!best_block_index) {
         if (pindex->nHeight != 0) {
-            FatalErrorf("First block connected is not the genesis block (height=%d)",
-                       pindex->nHeight);
+            FatalErrorf("First block connected is not the genesis block (height=%d)", pindex->nHeight);
             return;
         }
     } else {
@@ -376,8 +375,7 @@ void BaseIndex::BlockConnected(const ChainstateRole& role, const std::shared_ptr
             return;
         }
         if (best_block_index != pindex->pprev && !Rewind(best_block_index, pindex->pprev)) {
-            FatalErrorf("Failed to rewind %s to a previous chain tip",
-                       GetName());
+            FatalErrorf("Failed to rewind %s to a previous chain tip", GetName());
             return;
         }
     }

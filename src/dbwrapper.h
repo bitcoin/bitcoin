@@ -19,11 +19,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace leveldb {
 class Env;
@@ -38,6 +40,9 @@ struct DBOptions {
     //! Compact database on startup.
     bool force_compact = false;
 };
+
+//! Called synchronously with the database path, potentially on any thread with locks held.
+using DBReadErrorCallback = std::function<void(const std::string& path)>;
 
 //! Application-specific storage settings.
 struct DBParams {
@@ -54,6 +59,8 @@ struct DBParams {
     bool obfuscate = false;
     //! If true, build a LevelDB bloom filter to accelerate point lookups.
     bool bloom_filter = true;
+    //! Set for databases opened at runtime. During startup, leave empty to allow recovery.
+    DBReadErrorCallback on_read_error{};
     //! Passed-through options.
     DBOptions options{};
     //! If non-null, use this as the leveldb::Env instead of the default.
@@ -203,10 +210,14 @@ private:
     //! optional XOR-obfuscation of the database
     Obfuscation m_obfuscation;
 
+    DBReadErrorCallback m_on_read_error;
+
     //! obfuscation key storage key, null-prefixed to avoid collisions
     inline static const std::string OBFUSCATION_KEY{"\000obfuscate_key", 14}; // explicit size to avoid truncation at leading \0
 
     std::optional<std::string> ReadImpl(std::span<const std::byte> key) const;
+    //! Notify the owner if requested, then throw if the callback returns.
+    [[noreturn]] void HandleReadError(std::string_view what, std::string_view detail) const;
     size_t EstimateSizeImpl(std::span<const std::byte> key1, std::span<const std::byte> key2) const;
     auto& DBContext() const LIFETIMEBOUND { return *m_db_context; }
 
@@ -226,6 +237,9 @@ public:
     CDBWrapper(const CDBWrapper&) = delete;
     CDBWrapper& operator=(const CDBWrapper&) = delete;
 
+    //! Set after initialization, before sharing the database with other threads.
+    void SetReadErrorCallback(const DBReadErrorCallback& callback) { m_on_read_error = callback; }
+
     struct ReadFailure {
         enum class Code {
             DeserializationError,   //!< Key exists but value could not be deserialized.
@@ -241,12 +255,11 @@ public:
     /**
      * Read and deserialize a value from the database, with explicit error discrimination.
      *
-     * Unlike Read(), this method distinguishes between a missing key, a deserialization
+     * This method distinguishes between a missing key, a deserialization
      * failure (DeserializationError), and an internal DB error (DatabaseError),
      * enabling callers to treat data corruption differently from an absent entry.
      *
-     * @note Callers are expected to provide well-formed keys; key serialization
-     *       is the only operation that may throw.
+     * @note A LevelDB error invokes the read error callback if set.
      *
      * @param[in]  key    The key to look up.
      * @param[out] value  Populated with the deserialized value when the returned

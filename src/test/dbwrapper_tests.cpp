@@ -8,11 +8,13 @@
 #include <test/util/setup_common.h>
 #include <uint256.h>
 #include <util/byte_units.h>
+#include <util/fs.h>
 #include <util/string.h>
 
 #include <fstream>
 #include <memory>
 #include <ranges>
+#include <string>
 
 #include <boost/test/unit_test.hpp>
 
@@ -199,6 +201,7 @@ BOOST_AUTO_TEST_CASE(dbwrapper_read_deserialization_error)
 {
     for (const bool obfuscate : {false, true}) {
         const fs::path path{m_args.GetDataDirBase() / (obfuscate ? "dbwrapper_deser_obf" : "dbwrapper_deser_noobf")};
+        int errors{0};
         CDBWrapper dbw({.path = path, .cache_bytes = 1_MiB, .wipe_data = true, .obfuscate = obfuscate});
 
         constexpr uint8_t key{'X'};
@@ -210,6 +213,13 @@ BOOST_AUTO_TEST_CASE(dbwrapper_read_deserialization_error)
 
         uint256 result;
         BOOST_CHECK(!dbw.Read(key, result)); // TODO: A corrupt value must not be reported as a missing key
+
+        dbw.SetReadErrorCallback([&](const std::string& db_path) {
+            BOOST_CHECK_EQUAL(db_path, fs::PathToString(path));
+            ++errors;
+        });
+        BOOST_CHECK(!dbw.Read(key, result)); // TODO: Throw on deserialization failure
+        BOOST_CHECK_EQUAL(errors, 0); // TODO: Notify the database owner
     }
 }
 
@@ -239,16 +249,26 @@ BOOST_AUTO_TEST_CASE(dbwrapper_read_throws_on_db_error)
     }
 
     // Read() should detect the issue now and throw
+    int errors{0};
     CDBWrapper db{params};
     uint256 result;
-    BOOST_CHECK_EXCEPTION((void)db.Read(key, result), dbwrapper_error, HasReason{"Fatal LevelDB error"});
-    BOOST_CHECK_EXCEPTION(db.Exists(key), dbwrapper_error, HasReason{"Fatal LevelDB error"});
+    BOOST_CHECK_EXCEPTION((void)db.Read(key, result), dbwrapper_error, HasReason{"LevelDB read failure"});
+    BOOST_CHECK_EXCEPTION(db.Exists(key), dbwrapper_error, HasReason{"LevelDB read failure"});
+
+    db.SetReadErrorCallback([&](const std::string& db_path) {
+        BOOST_CHECK_EQUAL(db_path, fs::PathToString(path));
+        ++errors;
+    });
+    BOOST_CHECK_THROW((void)db.Read(key, result), dbwrapper_error);
+    BOOST_CHECK_EQUAL(errors, 1);
+    BOOST_CHECK_THROW(db.Exists(key), dbwrapper_error);
+    BOOST_CHECK_EQUAL(errors, 2);
 
     // TryRead() must return DatabaseError (without throwing).
     CDBWrapper::ReadStatus status = db.TryRead(key, result);
     BOOST_REQUIRE(!status);
     BOOST_CHECK(status.error().status == CDBWrapper::ReadFailure::Code::DatabaseError);
-    BOOST_CHECK(status.error().err_msg.find("Fatal LevelDB error") != std::string::npos);
+    BOOST_CHECK(status.error().err_msg.find("LevelDB read failure") != std::string::npos);
 }
 
 // Exercise TryRead() return values directly: found, absent and DeserializationError.

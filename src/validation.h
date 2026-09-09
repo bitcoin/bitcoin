@@ -13,6 +13,7 @@
 #include <coins.h>
 #include <consensus/amount.h>
 #include <cuckoocache.h>
+#include <dbwrapper.h>
 #include <deploymentstatus.h>
 #include <kernel/chain.h>
 #include <kernel/chainparams.h>
@@ -1002,6 +1003,9 @@ private:
     SteadyClock::duration GUARDED_BY(::cs_main) time_chainstate{};
     SteadyClock::duration GUARDED_BY(::cs_main) time_post_connect{};
 
+    //! Empty until startup succeeds, then never reassigned, so reads need no lock. Also used for databases opened at runtime.
+    DBReadErrorCallback m_on_read_error;
+
 protected:
     CBlockIndex* m_best_invalid GUARDED_BY(::cs_main){nullptr};
 
@@ -1375,6 +1379,10 @@ public:
 
     //! Get range of historical blocks to download.
     std::optional<std::pair<const CBlockIndex*, const CBlockIndex*>> GetHistoricalBlockRange() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Enable fatal point reads once the chainstates have loaded and passed verification.
+    void EnableFatalReadErrors() LOCKS_EXCLUDED(::cs_main);
+    const DBReadErrorCallback& GetReadErrorCallback() const { return m_on_read_error; }
 
     //! Call ActivateBestChain() on every chainstate.
     util::Result<void> ActivateBestChains() LOCKS_EXCLUDED(::cs_main);

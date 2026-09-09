@@ -59,6 +59,13 @@ public:
     bool NeedsUpgrade();
     size_t EstimateSize() const override;
 
+    //! Keep the callback when ResizeCache() reopens the database.
+    void SetReadErrorCallback(const DBReadErrorCallback& callback) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        m_db_params.on_read_error = callback;
+        m_db->SetReadErrorCallback(callback);
+    }
+
     //! Dynamically alter the underlying leveldb cache size.
     void ResizeCache(size_t new_cache_size) EXCLUSIVE_LOCKS_REQUIRED(cs_main, !m_db_mutex);
 

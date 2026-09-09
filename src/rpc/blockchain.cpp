@@ -3253,6 +3253,7 @@ UniValue CreateRolledBackUTXOSnapshot(
         .memory_only = in_memory,
         .wipe_data = true,
         .obfuscate = false,
+        .on_read_error = chainstate.m_chainman.GetReadErrorCallback(),
         .options = DBOptions{}
     };
 

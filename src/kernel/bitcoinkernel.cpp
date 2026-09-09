@@ -1323,6 +1323,7 @@ btck_ChainstateManager* btck_chainstate_manager_create(
             LogError("Failed to verify loaded chain state from your datadir: %s", chainstate_err.original);
             return nullptr;
         }
+        chainman->EnableFatalReadErrors();
         if (auto result = chainman->ActivateBestChains(); !result) {
             LogError("%s", util::ErrorString(result).original);
             return nullptr;

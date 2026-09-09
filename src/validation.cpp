@@ -69,6 +69,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
 #include <deque>
 #include <numeric>
 #include <optional>
@@ -1917,6 +1918,7 @@ void Chainstate::InitCoinsDB(
             .memory_only = in_memory,
             .wipe_data = should_wipe,
             .obfuscate = true,
+            .on_read_error = m_chainman.GetReadErrorCallback(),
             .options = m_chainman.m_options.coins_db},
         m_chainman.m_options.coins_view);
 
@@ -6480,6 +6482,21 @@ std::optional<std::pair<const CBlockIndex*, const CBlockIndex*>> ChainstateManag
     const Chainstate* chainstate{HistoricalChainstate()};
     if (!chainstate) return {};
     return std::make_pair(chainstate->m_chain.Tip(), chainstate->TargetBlock());
+}
+
+void ChainstateManager::EnableFatalReadErrors()
+{
+    LOCK(::cs_main);
+    // A runtime exception could be caught by an RPC handler, leaving the node
+    // serving requests from an unreadable database.
+    m_on_read_error = [&notifications = GetNotifications()](const std::string& path) {
+        notifications.fatalError(strprintf(_("Error reading from database %s, shutting down."), path));
+        std::abort();
+    };
+    m_blockman.m_block_tree_db->SetReadErrorCallback(m_on_read_error);
+    for (const auto& chainstate : m_chainstates) {
+        chainstate->CoinsDB().SetReadErrorCallback(m_on_read_error);
+    }
 }
 
 util::Result<void> ChainstateManager::ActivateBestChains()

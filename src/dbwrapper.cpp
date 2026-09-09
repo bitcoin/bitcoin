@@ -18,6 +18,7 @@
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
+#include <tinyformat.h>
 #include <util/byte_units.h>
 #include <util/fs.h>
 #include <util/fs_helpers.h>
@@ -32,6 +33,7 @@
 #include <cstdio>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 static auto CharCast(const std::byte* data) { return reinterpret_cast<const char*>(data); }
@@ -251,7 +253,7 @@ struct LevelDBContext {
 };
 
 CDBWrapper::CDBWrapper(const DBParams& params)
-    : m_db_context{std::make_unique<LevelDBContext>()}, m_path{params.path}
+    : m_db_context{std::make_unique<LevelDBContext>()}, m_path{params.path}, m_on_read_error{params.on_read_error}
 {
     DBContext().readoptions.verify_checksums = true;
     DBContext().iteroptions.verify_checksums = true;
@@ -348,10 +350,20 @@ std::optional<std::string> CDBWrapper::ReadImpl(std::span<const std::byte> key) 
     if (!status.ok()) {
         if (status.IsNotFound())
             return std::nullopt;
-        LogError("LevelDB read failure: %s", status.ToString());
-        HandleError(status);
+        HandleReadError("LevelDB read failure", status.ToString());
     }
     return strValue;
+}
+
+void CDBWrapper::HandleReadError(std::string_view what, std::string_view detail) const
+{
+    const auto path{fs::PathToString(m_path)};
+    const auto message{strprintf("%s in %s: %s", what, path, detail)};
+    if (m_on_read_error) {
+        LogError("%s", message);
+        m_on_read_error(path);
+    }
+    throw dbwrapper_error{message};
 }
 
 size_t CDBWrapper::EstimateSizeImpl(std::span<const std::byte> key1, std::span<const std::byte> key2) const
