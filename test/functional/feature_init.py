@@ -166,7 +166,8 @@ class InitTest(BitcoinTestFramework):
             },
             {
                 'filepath_glob': 'chainstate/*.ldb',
-                'error_message': 'Error opening coins database.',  # TODO: A corrupt chainstate table must notify the owner before aborting
+                'error_message': 'Error reading from database, shutting down.',
+                'aborts': True,
                 'startup_args': [],
             },
             {
@@ -251,7 +252,11 @@ class InitTest(BitcoinTestFramework):
                     tf.seek(150)
                     tf.write(b"1" * 200)
 
-            start_expecting_error(err_fragment, startup_args)
+            if round_info.get('aborts'):
+                node.start(extra_args=startup_args)
+                node.wait_until_aborted(fatal_error=err_fragment)
+            else:
+                start_expecting_error(err_fragment, startup_args)
 
             for dir in dirs:
                 self.cleanup_folder(node.chain_path / dir)

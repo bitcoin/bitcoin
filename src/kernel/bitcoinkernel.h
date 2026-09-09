@@ -100,7 +100,8 @@ extern "C" {
  * The kernel notifications issue callbacks for errors. These are usually
  * indicative of a system error. If such an error is issued, it is recommended
  * to halt and tear down the existing kernel objects. Remediating the error may
- * require system intervention by the user.
+ * require system intervention by the user. A database point-read failure
+ * aborts the process, even when no fatal error callback is registered.
  *
  * @section pointer Pointer and argument conventions
  *
@@ -539,6 +540,9 @@ typedef struct {
     btck_NotifyWarningUnset warning_unset;  //!< A previous condition leading to the issuance of a warning is no longer given.
     btck_NotifyFlushError flush_error;      //!< An error encountered when flushing data to disk.
     btck_NotifyFatalError fatal_error;      //!< An unrecoverable system error encountered by the library.
+                                            //!< The library may abort the process after this callback returns.
+                                            //!< Calls can occur concurrently on internal threads with validation locks held.
+                                            //!< Return promptly and avoid waiting for validation or calling kernel APIs that take those locks.
 } btck_NotificationInterfaceCallbacks;
 
 /**
@@ -1361,7 +1365,8 @@ BITCOINKERNEL_API void btck_chainstate_manager_options_destroy(btck_ChainstateMa
 /**
  * @brief Create a chainstate manager. This is the main object for many
  * validation tasks as well as for retrieving data from the chain and
- * interacting with its chainstate and indexes.
+ * interacting with its chainstate and indexes. Database point-read failures
+ * during creation abort the process.
  *
  * @param[in] chainstate_manager_options Non-null, created by @ref btck_chainstate_manager_options_create.
  * @return                               The allocated chainstate manager, or null on error.
