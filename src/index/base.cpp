@@ -86,12 +86,7 @@ BaseIndex::DB::DB(const fs::path& path, size_t n_cache_size, kernel::Notificatio
 CBlockLocator BaseIndex::DB::ReadBestBlock() const
 {
     CBlockLocator locator;
-
-    bool success = Read(DB_BEST_BLOCK, locator);
-    if (!success) {
-        locator.SetNull();
-    }
-
+    (void)Read(DB_BEST_BLOCK, locator); // Absent on a fresh index
     return locator;
 }
 
