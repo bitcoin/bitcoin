@@ -89,10 +89,24 @@ class ToolBitcoinTest(BitcoinTestFramework):
             assert_equal(result.stdout, b"")
             assert_equal(result.stderr, b"")
 
+    def test_launch_failure(self):
+        self.log.info("Ensure bitcoin reports an error if bitcoind can't be started")
+        # The wrapper is run by path, so it doesn't fall back to searching PATH
+        # and should fail because there is no bitcoind next to it.
+        wrapper = self.copy_wrapper("launch_failure")
+        result = subprocess.run(
+            [str(wrapper), "-M", "node", "-version"],
+            capture_output=True, timeout=30 * self.options.timeout_factor,
+        )
+        assert_equal(result.returncode, 1)
+        assert_equal(result.stdout, b"")
+        assert b"execvp failed to execute" in result.stderr
+
     def run_test(self):
         node = self.nodes[0]
 
         self.test_exit_status()
+        self.test_launch_failure()
 
         self.log.info("Ensure bitcoin node command invokes bitcoind by default")
         self.test_args([], [], expect_exe="bitcoind")
