@@ -122,7 +122,7 @@ static size_t CountUniqueXpubs(const std::string& desc)
     return xpubs.size();
 }
 
-const std::set<std::vector<uint32_t>> ONLY_EMPTY{{}};
+const std::set<KeyPath> ONLY_EMPTY{{}};
 
 std::set<CPubKey> GetKeyData(const FlatSigningProvider& provider, int flags) {
     std::set<CPubKey> ret;
@@ -172,13 +172,14 @@ std::set<std::pair<CPubKey, KeyOriginInfo>> GetKeyOriginData(const FlatSigningPr
 
 void DoCheck(std::string prv, std::string pub, const std::string& norm_pub, int flags,
              const std::vector<std::vector<std::string>>& scripts, const std::optional<OutputType>& type, std::optional<uint256> op_compat_desc_hash = std::nullopt,
-             const std::set<std::vector<uint32_t>>& paths = ONLY_EMPTY, bool replace_apostrophe_with_h_in_prv=false,
+             const std::set<KeyPath>& paths = ONLY_EMPTY, bool replace_apostrophe_with_h_in_prv=false,
              bool replace_apostrophe_with_h_in_pub=false, uint32_t spender_nlocktime=0, uint32_t spender_nsequence=CTxIn::SEQUENCE_FINAL,
              std::map<std::vector<uint8_t>, std::vector<uint8_t>> preimages={},
              std::optional<std::string> expected_prv = std::nullopt, std::optional<std::string> expected_pub = std::nullopt, int desc_index = 0)
 {
+    std::set<KeyPath> left_paths = paths;
+
     FlatSigningProvider keys_priv, keys_pub;
-    std::set<std::vector<uint32_t>> left_paths = paths;
     std::string error;
 
     std::vector<std::unique_ptr<Descriptor>> parse_privs;
@@ -510,7 +511,7 @@ void DoCheck(std::string prv, std::string pub, const std::string& norm_pub, int 
 
 void Check(const std::string& prv, const std::string& pub, const std::string& norm_pub, int flags,
            const std::vector<std::vector<std::string>>& scripts, const std::optional<OutputType>& type, std::optional<uint256> op_compat_desc_hash = std::nullopt,
-           const std::set<std::vector<uint32_t>>& paths = ONLY_EMPTY, uint32_t spender_nlocktime=0,
+           const std::set<KeyPath>& paths = ONLY_EMPTY, uint32_t spender_nlocktime=0,
            uint32_t spender_nsequence=CTxIn::SEQUENCE_FINAL, std::map<std::vector<uint8_t>, std::vector<uint8_t>> preimages={},
            std::optional<std::string> expected_prv = std::nullopt, std::optional<std::string> expected_pub = std::nullopt, int desc_index = 0)
 {
@@ -537,7 +538,7 @@ void CheckMultipath(const std::string& prv,
         const std::vector<int>& flags,
         const std::vector<std::vector<std::vector<std::string>>>& scripts,
         const std::optional<OutputType>& type,
-        const std::vector<std::set<std::vector<uint32_t>>>& paths)
+        const std::vector<std::set<KeyPath>>& paths)
 {
     assert(expanded_prvs.size() == expanded_pubs.size());
     assert(expanded_prvs.size() == expanded_norm_pubs.size());
@@ -1425,7 +1426,7 @@ BOOST_AUTO_TEST_CASE(parse_pubkey_extended_keys)
     const auto info{with_origin.front()->GetOriginInfo()};
     BOOST_REQUIRE(info.has_value());
     BOOST_CHECK_EQUAL(HexStr(info->fingerprint), "deadbeef");
-    BOOST_CHECK(info->path == std::vector<uint32_t>({0x80000000, 0x80000000, 0}));
+    BOOST_CHECK(info->path == KeyPath({0x80000000, 0x80000000, 0}));
 
     const auto bare{ParsePubkey(xpub, keys, error)};
     BOOST_REQUIRE_MESSAGE(bare.size() == 1, error);
