@@ -1047,7 +1047,7 @@ RPCMethod derivehdkey()
 
             const std::string fingerprint{HexStr(child->second.fingerprint)};
 
-            res.pushKV("origin", strprintf("[%s%s]", fingerprint, FormatHDKeypath(child->second.path)));
+            res.pushKV("origin", strprintf("[%s%s]", fingerprint, FormatHDKeypath(child->second.path, BIP32_HARDENED_CHAR)));
             res.pushKV("xpub", EncodeExtPubKey(child->first.Neuter()));
             if (priv) {
                 res.pushKV("xprv", EncodeExtKey(child->first));

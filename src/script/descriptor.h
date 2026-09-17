@@ -165,7 +165,7 @@ public:
     virtual bool CanSelfExpand() const = 0;
 
 protected:
-    static bool DetermineApostropheUse(StringType type, bool normalized, bool public_apostrophe);
+    static std::optional<char> DetermineHardenedChar(StringType type, bool normalized);
 };
 
 /** Parse a key expression using P2TR key rules
