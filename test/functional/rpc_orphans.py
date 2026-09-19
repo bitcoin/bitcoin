@@ -150,7 +150,9 @@ class OrphanRPCsTest(BitcoinTestFramework):
         help_output = node.help()
         self.log.info("Check that getorphantxs is a hidden RPC")
         assert "getorphantxs" not in help_output
-        assert "unknown command: getorphantxs" not in node.help("getorphantxs")
+        help_output = node.help("getorphantxs")
+        for verbosity in range(3):
+            assert f"Result (for verbosity = {verbosity}):" in help_output
 
 
 if __name__ == '__main__':
