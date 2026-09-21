@@ -164,6 +164,10 @@ public:
     /** Whether this PubkeyProvider can always provide a public key without cache or private key arguments */
     virtual bool CanSelfExpand() const = 0;
 
+    virtual size_t GetMultipathLen() const { return 0; }
+
+    virtual void ChooseMultipath(size_t pos) {}
+
 protected:
     static std::optional<char> DetermineHardenedChar(StringType type, bool normalized);
 };
@@ -292,6 +296,9 @@ struct Descriptor {
 
     /** Semantic/safety warnings (includes subdescriptors). */
     virtual std::vector<std::string> Warnings() const = 0;
+
+    /** Get the multipath descriptor expansion for this descriptor */
+    virtual std::vector<std::unique_ptr<Descriptor>> GetMultipathExpansion() const = 0;
 
     /** Get the maximum key expression index. Used only for tests */
     virtual uint32_t GetMaxKeyExpr() const = 0;
