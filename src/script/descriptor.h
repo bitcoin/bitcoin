@@ -164,7 +164,7 @@ public:
     /** Whether this PubkeyProvider can always provide a public key without cache or private key arguments */
     virtual bool CanSelfExpand() const = 0;
 
-    virtual size_t GetMultipathLen() const { return 0; }
+    virtual size_t GetMultipathLen() const { return 1; }
 
     virtual void ChooseMultipath(size_t pos) {}
 
@@ -180,7 +180,7 @@ protected:
  *  Any private keys in the expression are added to `out`.
  *  If parsing fails, `error` is set and an empty vector is returned.
  */
-std::vector<std::unique_ptr<PubkeyProvider>> ParsePubkey(std::string_view key_expression, FlatSigningProvider& out, std::string& error);
+std::unique_ptr<PubkeyProvider> ParsePubkey(std::string_view key_expression, FlatSigningProvider& out, std::string& error);
 
 /** \brief Interface for parsed descriptor objects.
  *
