@@ -14,12 +14,23 @@
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <test/util/txmempool.h>
+#include <util/check.h>
 #include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
 
 BOOST_AUTO_TEST_SUITE(txvalidation_tests)
+
+BOOST_AUTO_TEST_CASE(invalid_requires_result_and_reason)
+{
+    test_only_CheckFailuresAreExceptionsNotAborts mock_checks{};
+    BOOST_CHECK_NO_THROW(TxValidationState{}.Invalid(TxValidationResult::TX_MISSING_INPUTS, "dummy-reason"));
+    if constexpr (G_ABORT_ON_FAILED_ASSUME) {
+        BOOST_CHECK_THROW(TxValidationState{}.Invalid(TxValidationResult::TX_RESULT_UNSET, "dummy-reason"), NonFatalCheckError);
+        BOOST_CHECK_THROW(TxValidationState{}.Invalid(TxValidationResult::TX_MISSING_INPUTS, ""), NonFatalCheckError);
+    }
+}
 
 /**
  * Ensure that the mempool won't accept coinbase transactions.
