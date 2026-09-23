@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 
@@ -95,10 +96,11 @@ private:
 
 public:
     bool Invalid(Result result,
-                 const std::string& reject_reason = "",
-                 const std::string& debug_message = "")
+                 std::string_view reject_reason,
+                 std::string_view debug_message = {})
     {
         Assume(result != Result{});
+        Assume(!reject_reason.empty());
         m_result = result;
         m_reject_reason = reject_reason;
         m_debug_message = debug_message;
