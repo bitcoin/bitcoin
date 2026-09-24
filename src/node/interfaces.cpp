@@ -83,6 +83,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -880,9 +881,11 @@ class BlockTemplateImpl : public BlockTemplate
 public:
     explicit BlockTemplateImpl(BlockCreateOptions create_options,
                                util::NotNullUniquePtr<CBlockTemplate> block_template,
-                               const NodeContext& node) : m_create_options(std::move(create_options)),
-                                                          m_block_template(std::move(block_template)),
-                                                          m_node(node)
+                               const NodeContext& node,
+                               bool external = false) : m_create_options(std::move(create_options)),
+                                                        m_block_template(std::move(block_template)),
+                                                        m_external(external),
+                                                        m_node(node)
     {
     }
 
@@ -898,16 +901,19 @@ public:
 
     std::vector<CAmount> getTxFees() override
     {
+        if (m_external) throw std::runtime_error("getTxFees is unavailable for externally generated templates");
         return m_block_template->vTxFees;
     }
 
     std::vector<int64_t> getTxSigops() override
     {
+        if (m_external) throw std::runtime_error("getTxSigops is unavailable for externally generated templates");
         return m_block_template->vTxSigOpsCost;
     }
 
     CoinbaseTx getCoinbaseTx() override
     {
+        if (m_external) throw std::runtime_error("getCoinbaseTx is unavailable for externally generated templates");
         return m_block_template->m_coinbase_tx;
     }
 
@@ -925,6 +931,7 @@ public:
 
     std::unique_ptr<BlockTemplate> waitNext(BlockWaitOptions options) override
     {
+        if (m_external) throw std::runtime_error("waitNext is unavailable for externally generated templates");
         auto new_template = block_template_manager().WaitAndCreateNewBlock(
             *m_block_template, options, m_create_options, m_interrupt_wait);
         if (new_template) return std::make_unique<BlockTemplateImpl>(m_create_options, util::NotNull{std::move(new_template)}, m_node);
@@ -933,6 +940,7 @@ public:
 
     void interruptWait() override
     {
+        if (m_external) throw std::runtime_error("interruptWait is unavailable for externally generated templates");
         block_template_manager().InterruptWait(m_interrupt_wait);
     }
 
@@ -940,6 +948,7 @@ public:
 
     const util::NotNullUniquePtr<CBlockTemplate> m_block_template;
 
+    const bool m_external;
     bool m_interrupt_wait{false};
     node::BlockTemplateManager& block_template_manager() { return *Assert(m_node.block_template_manager); }
     const NodeContext& m_node;
@@ -948,8 +957,9 @@ public:
 class TxCollectionImpl : public interfaces::TxCollection
 {
 public:
-    explicit TxCollectionImpl(std::unique_ptr<node::TxCollection> tx_collection)
-        : m_tx_collection(std::move(tx_collection))
+    TxCollectionImpl(std::unique_ptr<node::TxCollection> tx_collection, const NodeContext& node)
+        : m_tx_collection(std::move(tx_collection)),
+          m_node(node)
     {
     }
 
@@ -963,8 +973,18 @@ public:
         m_tx_collection->AddMissingTxs(txs);
     }
 
+    std::unique_ptr<BlockTemplate> makeTemplate(uint256 prevhash,
+                                                std::string& reason,
+                                                std::string& debug) override
+    {
+        auto block_template{m_tx_collection->MakeTemplate(prevhash, reason, debug)};
+        if (!block_template) return nullptr;
+        return std::make_unique<BlockTemplateImpl>(BlockCreateOptions{}, util::NotNull{std::move(block_template)}, m_node, /*external=*/true);
+    }
+
 private:
     std::unique_ptr<node::TxCollection> m_tx_collection;
+    const NodeContext& m_node;
 };
 
 class MinerImpl : public Mining
@@ -1064,7 +1084,7 @@ public:
 
     std::unique_ptr<interfaces::TxCollection> collectTxs(const std::vector<Wtxid>& wtxids) override
     {
-        return std::make_unique<TxCollectionImpl>(block_template_manager().CreateTxCollection(wtxids));
+        return std::make_unique<TxCollectionImpl>(block_template_manager().CreateTxCollection(wtxids), m_node);
     }
 
     const NodeContext* context() override { return &m_node; }
