@@ -161,9 +161,8 @@ typedef struct btck_TransactionOutput btck_TransactionOutput;
  * @ref btck_logging_set_min_level). It must outlive the context options and
  * contexts it is set on.
  *
- * Currently, while a connection is attached to at least one context, it may
- * also receive entries from other kernel operations in the process, including
- * operations of other contexts. This will be narrowed in the future.
+ * Entries logged by code that doesn't run on behalf of a context, such as
+ * some low-level utility code, are not delivered to any connection.
  */
 typedef struct btck_LoggingConnection btck_LoggingConnection;
 
@@ -413,8 +412,9 @@ typedef struct btck_LogEntry btck_LogEntry;
  * btck_LoggingConnection exists.
  *
  * The callback may be invoked from any thread, and from multiple threads at the
- * same time, so it must be thread-safe. Destroying a btck_LoggingConnection
- * waits for running invocations of its callback on other threads to return.
+ * same time, so it must be thread-safe. Because a btck_LoggingConnection must
+ * outlive the contexts using it, no invocation of its callback is running when
+ * it is destroyed.
  *
  * No logging lock is held while the callback runs, so it may call kernel API
  * functions, including the btck_log_entry_get_* functions on @p entry and
@@ -974,9 +974,7 @@ BITCOINKERNEL_API btck_LoggingConnection* BITCOINKERNEL_WARN_UNUSED_RESULT btck_
     btck_DestroyCallback user_data_destroy_callback) BITCOINKERNEL_ARG_NONNULL(1);
 
 /**
- * Stop logging and destroy the logging connection. Blocks until running
- * invocations of its callback on other threads return, then destroys the user
- * data.
+ * Stop logging and destroy the logging connection, and its user data.
  */
 BITCOINKERNEL_API void btck_logging_connection_destroy(btck_LoggingConnection* logging_connection);
 
@@ -1141,8 +1139,7 @@ BITCOINKERNEL_API void btck_context_options_set_chainparams(
  * @brief Set the logging connection for the context options. Log entries from
  * operations of the context created with the options are delivered to this
  * connection. Without a logging connection, the context's log entries are not
- * delivered to any connection (currently, other connections attached to other
- * contexts may still receive them).
+ * delivered to any connection.
  *
  * The logging connection must outlive the context options and every context
  * created with them. A context also stays alive while chainstate managers
