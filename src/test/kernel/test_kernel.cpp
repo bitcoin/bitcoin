@@ -16,19 +16,26 @@
 #include <test/util/common.h>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
+#include <chrono>
 #include <concepts>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <ranges>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 using namespace btck;
@@ -100,10 +107,14 @@ class TestLog
 public:
     void LogMessage(const LogEntry& entry)
     {
-        std::cout << "kernel: " << entry.Timestamp().time_since_epoch().count()
-                  << " [" << Name(entry.Category()) << ":"
-                  << Name(entry.Level()) << "] "
-                  << entry.Message() << "\n";
+        // LogMessage() can run on multiple threads at the same time. Format the full line first and
+        // write it at once, so that lines from different threads do not mix.
+        std::ostringstream line;
+        line << "kernel: " << entry.Timestamp().time_since_epoch().count()
+             << " [" << Name(entry.Category()) << ":"
+             << Name(entry.Level()) << "] "
+             << entry.Message() << "\n";
+        std::cout << line.str();
     }
 };
 
@@ -718,31 +729,63 @@ public:
 BOOST_AUTO_TEST_CASE(logging_connection_tests)
 {
     std::map<std::string, int> messages;
+    std::map<std::string, int> messages_2;
     int destroyed{0};
-    logging_set_min_level(LogLevel::INFO_LEVEL);
 
     {
-        // At the default minimum level (INFO), the DEBUG entries are not delivered.
+        // A connection that is not the logger of any context receives nothing, even though creating
+        // and destroying connections logs DEBUG entries.
         Logger logger{std::make_unique<CountingLog>(messages, destroyed)};
+        logger.SetMinLevel(LogLevel::DEBUG_LEVEL);
+        { Logger logger_2{std::make_unique<CountingLog>(messages_2, destroyed)}; }
     }
     BOOST_CHECK(messages.empty());
-    BOOST_CHECK_EQUAL(destroyed, 1);
+    BOOST_CHECK(messages_2.empty());
+    BOOST_CHECK_EQUAL(destroyed, 2);
     destroyed = 0;
 
-    logging_set_min_level(LogLevel::DEBUG_LEVEL);
     {
-        // Each connection logs "Logger connected." after registering, and the entry reaches every
-        // connection that exists at that moment: 1 + 2.
         Logger logger{std::make_unique<CountingLog>(messages, destroyed)};
-        Logger logger_2{std::make_unique<CountingLog>(messages, destroyed)};
-        BOOST_CHECK_EQUAL(messages["Logger connected."], 3);
-        BOOST_CHECK_EQUAL(destroyed, 0);
+        ContextOptions options{};
+        options.SetLogger(logger);
+        Context context{options};
+
+        // At the default minimum level (INFO), DEBUG entries are not delivered.
+        { Logger logger_2{std::make_unique<CountingLog>(messages_2, destroyed)}; }
+        BOOST_CHECK_EQUAL(messages.count("Logger connected."), 0);
+
+        // At DEBUG, the attached connection receives the entries. logger_2 is not attached to any
+        // context, so it receives nothing.
+        logger.SetMinLevel(LogLevel::DEBUG_LEVEL);
+        {
+            Logger logger_2{std::make_unique<CountingLog>(messages_2, destroyed)};
+            logger_2.SetMinLevel(LogLevel::DEBUG_LEVEL);
+            BOOST_CHECK_EQUAL(messages["Logger connected."], 1);
+        }
+        BOOST_CHECK_EQUAL(messages["Logger disconnecting."], 1);
+        BOOST_CHECK(messages_2.empty());
+        BOOST_CHECK_EQUAL(destroyed, 2);
     }
-    // "Logger disconnecting." is logged before unregistering, so it still reaches the connection
-    // being destroyed: 2 + 1. Each connection's user_data is destroyed exactly once.
-    BOOST_CHECK_EQUAL(messages["Logger disconnecting."], 3);
+    // The context is destroyed before logger, so logger is no longer attached when it logs its own
+    // "Logger disconnecting." entry. Each connection's user_data is destroyed exactly once.
+    BOOST_CHECK_EQUAL(messages["Logger disconnecting."], 1);
+    BOOST_CHECK_EQUAL(destroyed, 3);
+    destroyed = 0;
+
+    {
+        // Context options can be destroyed before the contexts created with them. The connection has
+        // to outlive both (destroying it earlier aborts, which is not tested here).
+        std::map<std::string, int> messages_3;
+        Logger logger{std::make_unique<CountingLog>(messages_3, destroyed)};
+        logger.SetMinLevel(LogLevel::DEBUG_LEVEL);
+        auto options{std::make_unique<ContextOptions>()};
+        options->SetLogger(logger);
+        Context context{*options};
+        options.reset();
+        { Logger logger_2{std::make_unique<CountingLog>(messages_2, destroyed)}; }
+        BOOST_CHECK_EQUAL(messages_3["Logger connected."], 1);
+    }
     BOOST_CHECK_EQUAL(destroyed, 2);
-    logging_set_min_level(LogLevel::INFO_LEVEL);
 }
 
 BOOST_AUTO_TEST_CASE(btck_chainparams_tests)
@@ -1196,6 +1239,181 @@ BOOST_AUTO_TEST_CASE(btck_chainman_in_memory_tests)
     BOOST_CHECK(!fs::exists(in_memory_test_directory.m_directory / "chainstate"));
 
     BOOST_CHECK(context.interrupt());
+}
+
+//! Records delivered entries, and runs an action once from inside the callback, when it receives
+//! an entry with the trigger message. Callbacks can run on several threads at once, so entries are
+//! recorded under a mutex, which is released before the action runs and can log again.
+class ReentrantLog
+{
+    std::mutex m_mutex;
+    std::vector<std::pair<LogLevel, std::string>>& m_entries;
+    std::string m_trigger;
+    std::function<void()> m_action;
+
+public:
+    ReentrantLog(std::vector<std::pair<LogLevel, std::string>>& entries, std::string trigger = {}, std::function<void()> action = {})
+        : m_entries{entries}, m_trigger{std::move(trigger)}, m_action{std::move(action)} {}
+
+    void LogMessage(const LogEntry& entry)
+    {
+        std::function<void()> action;
+        {
+            std::lock_guard lock{m_mutex};
+            m_entries.emplace_back(entry.Level(), entry.Message());
+            if (entry.Message() == m_trigger) action = std::exchange(m_action, nullptr);
+        }
+        if (action) action();
+    }
+};
+
+//! Make the context log REENTRY_ERROR, by creating chainstate manager options with an empty data
+//! directory.
+const std::string REENTRY_ERROR{"Failed to create chainstate manager options: dir must be non-null and non-empty"};
+void LogReentryError(const Context& context)
+{
+    BOOST_CHECK(!btck_chainstate_manager_options_create(context.get(), "", 0, "", 0));
+}
+
+//! A callback can log, and destroy kernel objects that log, from inside itself without deadlocking.
+//! This is what a garbage collector running finalizers inside a callback does.
+BOOST_AUTO_TEST_CASE(logging_callback_reentry_tests)
+{
+    auto test_directory{TestDirectory{"logging_reentry_test_bitcoin_kernel"}};
+    std::vector<std::pair<LogLevel, std::string>> entries;
+    std::optional<Context> context_2;
+    std::unique_ptr<ChainMan> chainman;
+    std::optional<Context> context_1;
+    std::vector<std::pair<LogLevel, std::string>> entries_other;
+    Logger logger{std::make_unique<ReentrantLog>(entries, REENTRY_ERROR, [&] {
+        // Log to the same connection from inside its callback.
+        LogReentryError(*context_1);
+        // Destroy a chainstate manager, which flushes and logs to the same connection, and its context.
+        chainman.reset();
+        context_2.reset();
+        // Create and destroy another connection.
+        { Logger other{std::make_unique<ReentrantLog>(entries_other)}; }
+    })};
+    logger.SetMinLevel(LogLevel::DEBUG_LEVEL);
+
+    ChainParams params{ChainType::REGTEST};
+    ContextOptions options{};
+    options.SetChainParams(params);
+    options.SetLogger(logger);
+    context_1.emplace(options);
+    context_2.emplace(options);
+    chainman = create_chainman(test_directory, /*reindex=*/false, /*wipe_chainstate=*/false,
+                               /*block_tree_db_in_memory=*/true, /*chainstate_db_in_memory=*/true, *context_2);
+
+    entries.clear();
+    LogReentryError(*context_1);
+    // The connection must outlive the contexts using it.
+    context_1.reset();
+    BOOST_CHECK(!chainman);
+    BOOST_CHECK(!context_2);
+    BOOST_CHECK(entries_other.empty());
+    // The entry logged from inside the callback was delivered recursively, before the callback
+    // returned, followed by the entries logged while destroying the chainstate manager.
+    BOOST_CHECK_GE(entries.size(), 3U);
+    if (entries.size() >= 2) {
+        BOOST_CHECK_EQUAL(entries[0].second, REENTRY_ERROR);
+        BOOST_CHECK_EQUAL(entries[1].second, REENTRY_ERROR);
+        BOOST_CHECK(std::ranges::none_of(entries | std::views::drop(2), [](const auto& entry) { return entry.second == REENTRY_ERROR; }));
+    }
+}
+
+//! Each connection applies its own minimum level.
+BOOST_AUTO_TEST_CASE(logging_connection_level_tests)
+{
+    auto test_directory_debug{TestDirectory{"logging_level_debug_test_bitcoin_kernel"}};
+    auto test_directory_info{TestDirectory{"logging_level_info_test_bitcoin_kernel"}};
+    std::vector<std::pair<LogLevel, std::string>> entries_debug;
+    std::vector<std::pair<LogLevel, std::string>> entries_info;
+    Logger logger_debug{std::make_unique<ReentrantLog>(entries_debug)};
+    Logger logger_info{std::make_unique<ReentrantLog>(entries_info)};
+    logger_debug.SetMinLevel(LogLevel::DEBUG_LEVEL);
+    logger_info.SetMinLevel(LogLevel::INFO_LEVEL);
+
+    ChainParams params{ChainType::REGTEST};
+    ContextOptions options_debug{};
+    options_debug.SetChainParams(params);
+    options_debug.SetLogger(logger_debug);
+    ContextOptions options_info{};
+    options_info.SetChainParams(params);
+    options_info.SetLogger(logger_info);
+    Context context_debug{options_debug};
+    Context context_info{options_info};
+
+    // Creating and destroying a chainstate manager logs DEBUG and INFO entries.
+    for (auto [test_directory, context] : {std::pair{&test_directory_debug, &context_debug}, std::pair{&test_directory_info, &context_info}}) {
+        auto chainman{create_chainman(*test_directory, /*reindex=*/false, /*wipe_chainstate=*/false,
+                                      /*block_tree_db_in_memory=*/true, /*chainstate_db_in_memory=*/true, *context)};
+    }
+    const auto below_info{[](const auto& entry) { return entry.first < LogLevel::INFO_LEVEL; }};
+    BOOST_CHECK(std::ranges::any_of(entries_debug, below_info));
+    BOOST_CHECK(!entries_info.empty());
+    BOOST_CHECK(std::ranges::none_of(entries_info, below_info));
+}
+
+//! Counts invocations of LogMessage(), and blocks each one until released, so that a test controls
+//! when invocations return.
+class BlockingLog
+{
+    std::atomic<int>& m_entered;
+    std::atomic<bool>& m_released;
+    std::atomic<bool>& m_destroyed;
+
+public:
+    BlockingLog(std::atomic<int>& entered, std::atomic<bool>& released, std::atomic<bool>& destroyed)
+        : m_entered{entered}, m_released{released}, m_destroyed{destroyed} {}
+    ~BlockingLog() { m_destroyed = true; }
+
+    void LogMessage(const LogEntry&)
+    {
+        ++m_entered;
+        m_entered.notify_all();
+        m_released.wait(false);
+    }
+};
+
+//! Invocations from different threads run at the same time, and destroying the connection waits for
+//! them to return before it destroys user_data.
+BOOST_AUTO_TEST_CASE(logging_callback_concurrency_tests)
+{
+    std::atomic<int> entered{0};
+    std::atomic<bool> released{false};
+    std::atomic<bool> destroyed{false};
+    // unique_ptr rather than std::optional: GCC reports a false -Wmaybe-uninitialized for
+    // std::optional<Context> here (i686 CI).
+    auto logger{std::make_unique<Logger<BlockingLog>>(std::make_unique<BlockingLog>(entered, released, destroyed))};
+    std::unique_ptr<Context> context;
+    {
+        ContextOptions options{};
+        options.SetLogger(*logger);
+        context = std::make_unique<Context>(options);
+    }
+
+    // Creating signet chain parameters with a challenge logs an INFO entry. While a connection is
+    // attached to a context, it also receives entries from other kernel operations.
+    const auto log_info{[] { ChainParams params{hex_string_to_byte_vec("51")}; }};
+    std::thread log_1{log_info};
+    std::thread log_2{log_info};
+    for (int n; (n = entered) < 2;) {
+        entered.wait(n);
+    }
+
+    // Destroying the context while invocations run is allowed. Destroying the connection waits.
+    context.reset();
+    std::thread destroyer{[&] { logger.reset(); }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    BOOST_CHECK(!destroyed);
+
+    released = true;
+    released.notify_all();
+    log_1.join();
+    log_2.join();
+    destroyer.join();
+    BOOST_CHECK(destroyed);
 }
 
 BOOST_AUTO_TEST_CASE(btck_chainman_regtest_tests)
