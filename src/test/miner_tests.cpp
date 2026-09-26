@@ -451,7 +451,7 @@ std::vector<CTransactionRef> CreateBigSigOpsCluster(const CTransactionRef& first
     return ret;
 }
 
-BOOST_AUTO_TEST_CASE(sigops_adjusted_weight_chunk_limit)
+BOOST_AUTO_TEST_CASE(chunk_limits)
 {
     const auto txFirst{MineBlockInfoChain(*MakeMining()).txFirst};
     LOCK(cs_main);
@@ -481,6 +481,12 @@ BOOST_AUTO_TEST_CASE(sigops_adjusted_weight_chunk_limit)
     options.block_max_weight = DEFAULT_BLOCK_RESERVED_WEIGHT + sigop_entry.GetTxWeight();
     BOOST_CHECK_EQUAL(mining->createNewBlock(options, /*cooldown=*/false)->getBlock().vtx.size(), 2);
     options.block_max_weight = DEFAULT_BLOCK_RESERVED_WEIGHT + sigop_entry.GetTxWeight() - 1;
+    BOOST_CHECK_EQUAL(mining->createNewBlock(options, /*cooldown=*/false)->getBlock().vtx.size(), 1);
+
+    options.block_max_weight = MAX_BLOCK_WEIGHT;
+    options.coinbase_output_max_additional_sigops = MAX_BLOCK_SIGOPS_COST - sigop_entry.GetSigOpCost();
+    BOOST_CHECK_EQUAL(mining->createNewBlock(options, /*cooldown=*/false)->getBlock().vtx.size(), 1); // TODO: A chunk that reaches the sigops limit should be mined
+    options.coinbase_output_max_additional_sigops = MAX_BLOCK_SIGOPS_COST - sigop_entry.GetSigOpCost() + 1;
     BOOST_CHECK_EQUAL(mining->createNewBlock(options, /*cooldown=*/false)->getBlock().vtx.size(), 1);
 }
 
