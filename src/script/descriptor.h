@@ -168,6 +168,9 @@ public:
 
     virtual void ChooseMultipath(size_t pos) {}
 
+    /** Given the multipath relatives, insert the multipath elements into this PubkeyProvider */
+    virtual bool ReconstructMultipath(const std::vector<const PubkeyProvider*>& relatives) = 0;
+
 protected:
     static std::optional<char> DetermineHardenedChar(StringType type, bool normalized);
 };
@@ -299,6 +302,9 @@ struct Descriptor {
 
     /** Get the multipath descriptor expansion for this descriptor */
     virtual std::vector<std::unique_ptr<Descriptor>> GetMultipathExpansion() const = 0;
+
+    /** Given the additional multipath expansion descriptors, reconstruct a multipath descriptor */
+    virtual std::unique_ptr<Descriptor> ReconstructMultipath(const std::vector<const Descriptor*>& relatives) const = 0;
 
     virtual bool IsMultipath() const = 0;
 
