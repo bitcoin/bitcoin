@@ -40,9 +40,14 @@ static bool g_rpc_whitelist_default = false;
 
 static UniValue JSONErrorReply(UniValue objError, const JSONRPCRequest& jreq, HTTPStatusCode& nStatus)
 {
-    // A request known to be JSON-RPC 2.0 gets the error in the reply with HTTP OK
-    // HTTP error statuses are only returned for 1.x requests and requests whose version is unknown.
+    // A request known to be JSON-RPC 2.0 gets the error in the reply with HTTP
+    // OK, or no reply if it is a notification. HTTP error statuses are only
+    // returned for 1.x requests and requests whose version is unknown.
     if (jreq.m_json_version == JSONRPCVersion::V2) {
+        if (jreq.IsNotification()) {
+            nStatus = HTTP_NO_CONTENT;
+            return {};
+        }
         nStatus = HTTP_OK;
         return JSONRPCReplyObj(NullUniValue, std::move(objError), jreq.id, jreq.m_json_version);
     }
@@ -55,6 +60,8 @@ static UniValue JSONErrorReply(UniValue objError, const JSONRPCRequest& jreq, HT
         nStatus = HTTP_BAD_REQUEST;
     else if (code == RPC_METHOD_NOT_FOUND)
         nStatus = HTTP_NOT_FOUND;
+    else if (code == RPC_METHOD_NOT_PERMITTED)
+        nStatus = HTTP_FORBIDDEN;
 
     return JSONRPCReplyObj(NullUniValue, std::move(objError), jreq.id, jreq.m_json_version);
 }
@@ -103,6 +110,25 @@ static bool RPCAuthorized(const std::string& strAuth, std::string& strAuthUserna
 }
 
 /**
+ * Check whether -rpcwhitelist lets `user` call `method`.
+ *
+ * Returns the reason the call is refused, after logging it, or std::nullopt if
+ * the call is allowed.
+ */
+static std::optional<std::string> CheckWhitelist(const std::string& user, const std::string& method)
+{
+    const auto whitelist{g_rpc_whitelist.find(user)};
+    if (whitelist == g_rpc_whitelist.end()) {
+        if (!g_rpc_whitelist_default) return std::nullopt;
+        LogWarning("RPC User %s not allowed to call any methods", user);
+        return "User is not permitted to call any methods";
+    }
+    if (whitelist->second.contains(method)) return std::nullopt;
+    LogWarning("RPC User %s not allowed to call method %s", user, method);
+    return strprintf("User is not permitted to call method '%s'", method);
+}
+
+/**
  * Handle a JSON-RPC batch: parse and execute each element, and collect the
  * replies, leaving out notifications.
  *
@@ -113,7 +139,7 @@ static bool RPCAuthorized(const std::string& strAuth, std::string& strAuthUserna
 static UniValue ExecuteBatch(const UniValue& batch, const JSONRPCClient& client, HTTPStatusCode& status)
 {
     // Check authorization for each request's method
-    if (g_rpc_whitelist.contains(client.authUser)) {
+    if (g_rpc_whitelist.contains(client.authUser) || g_rpc_whitelist_default) {
         for (unsigned int reqIdx = 0; reqIdx < batch.size(); reqIdx++) {
             if (!batch[reqIdx].isObject()) {
                 throw JSONRPCError(RPC_INVALID_REQUEST, "Invalid Request object");
@@ -121,8 +147,10 @@ static UniValue ExecuteBatch(const UniValue& batch, const JSONRPCClient& client,
                 const UniValue& request = batch[reqIdx].get_obj();
                 // Parse method
                 std::string strMethod = request.find_value("method").get_str();
-                if (!g_rpc_whitelist[client.authUser].contains(strMethod)) {
-                    LogWarning("RPC User %s not allowed to call method %s", client.authUser, strMethod);
+                if (CheckWhitelist(client.authUser, strMethod)) {
+                    // Reject the whole batch rather than running the
+                    // permitted requests and reporting an error for this one,
+                    // so a batch with a denied method has no partial effect.
                     status = HTTP_FORBIDDEN;
                     return {};
                 }
@@ -176,21 +204,16 @@ UniValue ExecuteHTTPRPC(const UniValue& valRequest, const JSONRPCClient& client,
     // legacy version) if the body is a batch or is not parsed.
     JSONRPCRequest jreq{client};
     try {
-        bool user_has_whitelist = g_rpc_whitelist.contains(client.authUser);
-        if (!user_has_whitelist && g_rpc_whitelist_default) {
-            LogWarning("RPC User %s not allowed to call any methods", client.authUser);
-            status = HTTP_FORBIDDEN;
-            return {};
-        }
-
         if (valRequest.isArray()) return ExecuteBatch(valRequest, client, status);
         if (!valRequest.isObject()) throw JSONRPCError(RPC_PARSE_ERROR, "Top-level object parse error");
 
         jreq.parse(valRequest);
-        if (user_has_whitelist && !g_rpc_whitelist[client.authUser].contains(jreq.strMethod)) {
-            LogWarning("RPC User %s not allowed to call method %s", client.authUser, jreq.strMethod);
-            status = HTTP_FORBIDDEN;
-            return {};
+        if (auto denial{CheckWhitelist(client.authUser, jreq.strMethod)}) {
+            // JSONErrorReply() in the catch below answers in the request's
+            // version: HTTP 403 with the error for a legacy request, HTTP OK
+            // with the error for a 2.0 request, and HTTP 204 with no reply
+            // for a 2.0 notification.
+            throw JSONRPCError(RPC_METHOD_NOT_PERMITTED, *denial);
         }
 
         // Legacy 1.0/1.1 behavior is for failed requests to throw
