@@ -150,7 +150,8 @@ RPC interface will be abused.
   not only the Bitcoin Core node, but also the machine it is running on. Bitcoin Core
   provides the `-rpcwhitelist` option to restrict which RPC commands specific users
   can access, and `-rpcwhitelistdefault` to control the default behavior for users
-  without explicit whitelists. However, when using multiple wallets or sharing access
+  without explicit whitelists. A refused request gets error `-38`
+  (`RPC_METHOD_NOT_PERMITTED`). However, when using multiple wallets or sharing access
   with different users, these should not be considered robust security boundaries, as
   users with access to certain commands may still be able to exploit functionality in
   unexpected ways. For security-sensitive operations, implement proper system-level
