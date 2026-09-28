@@ -25,8 +25,7 @@ util::Expected<std::vector<WalletDescInfo>, std::string> ExportDescriptors(const
         if (!desc_spk_man) {
             return util::Unexpected{"Unexpected ScriptPubKey manager type."};
         }
-        LOCK(desc_spk_man->cs_desc_man);
-        const auto& wallet_descriptor = desc_spk_man->GetWalletDescriptor();
+        const auto& wallet_descriptor = WITH_LOCK(desc_spk_man->cs_desc_man, return desc_spk_man->GetWalletDescriptor());
         std::string descriptor;
         if (!Assume(desc_spk_man->GetDescriptorString(descriptor, export_private))) {
             return util::Unexpected{"Can't get descriptor string."};
@@ -34,9 +33,11 @@ util::Expected<std::vector<WalletDescInfo>, std::string> ExportDescriptors(const
         const bool is_range = wallet_descriptor.descriptor->IsRange();
 
         const auto mp_rel_ids = wallet_descriptor.GetMultipathRelativesIDs();
+        std::optional<std::string> multipath = desc_spk_man->GetMultipathString(export_private);
 
         wallet_descriptors.emplace_back(
             descriptor,
+            multipath,
             wallet_descriptor.creation_time,
             wallet.IsActiveScriptPubKeyMan(*desc_spk_man),
             wallet.IsInternalScriptPubKeyMan(desc_spk_man),
