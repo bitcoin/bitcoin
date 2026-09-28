@@ -85,6 +85,12 @@ class TestBitcoinIpcCli(BitcoinTestFramework):
         self.test_cli(args,
                       error="error code: -38\nerror message:\nUser is not permitted to call method 'echo'",
                       returncode=38)
+        # -getinfo sends a batch, which bitcoin-cli could not read over IPC
+        # when the denial had no body ("Batch must be an array"). Its first
+        # request is getnetworkinfo.
+        self.test_cli(args, call=["-getinfo"],
+                      error="error code: -38\nerror message:\nUser is not permitted to call method 'getnetworkinfo'",
+                      returncode=38)
         self.restart_node(0)
 
     def run_test(self):

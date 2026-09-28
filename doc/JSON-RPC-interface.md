@@ -102,12 +102,10 @@ or fails gets an error in its place and does not affect the others. A batch
 of only notifications gets HTTP status `204` and no body.
 
 The exception is a batch containing a method the user is not permitted to call
-under `-rpcwhitelist`. It is refused as a whole: none of its requests run, and
-each gets an error.
-
-(Currently, a refused batch gets HTTP status `403` and an empty body instead of
-an error for each request, and for users listed in `-rpcwhitelist`, a
-malformed request makes the whole batch fail with an HTTP error.)
+under `-rpcwhitelist`. It is refused as a whole: none of its requests run.
+Requests calling a refused method get error `-38` (`RPC_METHOD_NOT_PERMITTED`),
+and the other requests get `-39` (`RPC_REQUEST_NOT_EXECUTED`). As in any batch,
+a malformed request gets its own error instead, and notifications get no reply.
 
 ## Security
 

@@ -24,6 +24,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 using util::SplitString;
@@ -112,51 +114,99 @@ static bool RPCAuthorized(const std::string& strAuth, std::string& strAuthUserna
 /**
  * Check whether -rpcwhitelist lets `user` call `method`.
  *
- * Returns the reason the call is refused, after logging it, or std::nullopt if
- * the call is allowed.
+ * Returns the reason the call is refused, or std::nullopt if the call is
+ * allowed. Logs a refusal if `log` is true.
  */
-static std::optional<std::string> CheckWhitelist(const std::string& user, const std::string& method)
+static std::optional<std::string> CheckWhitelist(const std::string& user, const std::string& method, bool log = true)
 {
     const auto whitelist{g_rpc_whitelist.find(user)};
     if (whitelist == g_rpc_whitelist.end()) {
         if (!g_rpc_whitelist_default) return std::nullopt;
-        LogWarning("RPC User %s not allowed to call any methods", user);
+        if (log) LogWarning("RPC User %s not allowed to call any methods", user);
         return "User is not permitted to call any methods";
     }
     if (whitelist->second.contains(method)) return std::nullopt;
-    LogWarning("RPC User %s not allowed to call method %s", user, method);
+    if (log) LogWarning("RPC User %s not allowed to call method %s", user, method);
     return strprintf("User is not permitted to call method '%s'", method);
+}
+
+/**
+ * Build the error message for the requests held back by a batch that
+ * -rpcwhitelist refused. `denied[i]` holds the reason request i was refused,
+ * or is empty if it was only held back by another one.
+ */
+static std::string NotExecutedMessage(const UniValue& batch, const std::vector<std::string>& denied)
+{
+    // Name the denied methods in the errors for the held-back requests too,
+    // because clients like bitcoin-cli -getinfo show only the first error in
+    // a batch. Name only a few short ones: the message is repeated in every
+    // held-back request's error, so listing every denied method, or a long
+    // method name, would let one batch ask for a reply that grows with the
+    // product of its denied and held-back requests.
+    constexpr size_t MAX_NAMED_DENIED_METHODS{3};
+    // Longest method name to include. RPC method names are much shorter.
+    constexpr size_t MAX_NAMED_METHOD_LENGTH{64};
+    std::vector<std::string> named;
+    std::unordered_set<std::string_view> seen;
+    for (size_t i{0}; i < batch.size(); ++i) {
+        if (denied[i].empty()) continue;
+        const std::string& method{batch[i].find_value("method").get_str()};
+        if (!seen.insert(method).second) continue;
+        if (named.size() < MAX_NAMED_DENIED_METHODS && method.size() <= MAX_NAMED_METHOD_LENGTH) named.push_back(strprintf("'%s'", method));
+    }
+    std::string methods{util::Join(named, ", ")};
+    const size_t unnamed{seen.size() - named.size()};
+    if (unnamed > 0) {
+        if (!named.empty()) {
+            methods += strprintf(" and %d more", unnamed);
+        } else {
+            methods = unnamed == 1 ? "1 method with a long name" : strprintf("%d methods with long names", unnamed);
+        }
+    }
+    return strprintf("Not executed because the batch includes methods the user is not permitted to call: %s", methods);
 }
 
 /**
  * Handle a JSON-RPC batch: parse and execute each element, and collect the
  * replies, leaving out notifications.
  *
- * Every error, including an element's parse error, goes in the reply array,
- * which is sent with HTTP OK. The exception is a batch refused by
- * -rpcwhitelist, which gets an HTTP error.
+ * A batch containing a method the caller may not use is refused as a whole,
+ * before any of its requests run, so that a refused batch has no partial
+ * effect. This is reported per request rather than as one error for the
+ * batch, so batch clients can read the reply in the shape they already expect
+ * and show a reason against each request.
+ *
+ * Batches never return HTTP errors. Every error, including an element's parse
+ * error, goes in the reply array, which is sent with HTTP OK.
  */
 static UniValue ExecuteBatch(const UniValue& batch, const JSONRPCClient& client, HTTPStatusCode& status)
 {
-    // Check authorization for each request's method
-    if (g_rpc_whitelist.contains(client.authUser) || g_rpc_whitelist_default) {
-        for (unsigned int reqIdx = 0; reqIdx < batch.size(); reqIdx++) {
-            if (!batch[reqIdx].isObject()) {
-                throw JSONRPCError(RPC_INVALID_REQUEST, "Invalid Request object");
-            } else {
-                const UniValue& request = batch[reqIdx].get_obj();
-                // Parse method
-                std::string strMethod = request.find_value("method").get_str();
-                if (CheckWhitelist(client.authUser, strMethod)) {
-                    // Reject the whole batch rather than running the
-                    // permitted requests and reporting an error for this one,
-                    // so a batch with a denied method has no partial effect.
-                    status = HTTP_FORBIDDEN;
-                    return {};
-                }
-            }
+    // Check authorization for every request's method before running any of
+    // them, so a batch holding a method the user may not call has no effect at
+    // all. Collect all the denials rather than stopping at the first, so one
+    // reply can name every method the user needs to remove.
+    std::vector<std::string> denied(batch.size());
+    bool any_denied{false};
+    for (size_t i{0}; i < batch.size(); ++i) {
+        // Leave a request that is not an object or has no string method to
+        // the loop below, which reports its parse error whether the batch runs
+        // or is refused. It cannot slip past this check, because parsing it
+        // fails before a method would run. A request with a denied method
+        // refuses the batch even if it is malformed in other ways, but then
+        // gets its parse error in the reply, as a single request does, since
+        // parse() runs before the whitelist check.
+        const UniValue& request{batch[i]};
+        if (!request.isObject()) continue;
+        const UniValue& method{request.find_value("method")};
+        if (!method.isStr()) continue;
+        // Log only the first denial, so a batch with many denied requests
+        // writes one warning rather than one per request.
+        if (auto denial{CheckWhitelist(client.authUser, method.get_str(), /*log=*/!any_denied)}) {
+            denied[i] = std::move(*denial);
+            any_denied = true;
         }
     }
+    const std::string not_executed{any_denied ? NotExecutedMessage(batch, denied) : ""};
 
     // Execute each request
     status = HTTP_OK;
@@ -172,6 +222,12 @@ static UniValue ExecuteBatch(const UniValue& batch, const JSONRPCClient& client,
             error = std::move(e);
         } catch (const std::exception& e) {
             error = JSONRPCError(RPC_PARSE_ERROR, e.what());
+        }
+        if (!error && any_denied) {
+            // In a refused batch, answer each request that parses with an
+            // error instead of running it.
+            error = denied[i].empty() ? JSONRPCError(RPC_REQUEST_NOT_EXECUTED, not_executed) :
+                                        JSONRPCError(RPC_METHOD_NOT_PERMITTED, denied[i]);
         }
         // A notification runs too; only its reply is left out below.
         UniValue response{error ? JSONRPCReplyObj(NullUniValue, std::move(*error), req.id, req.m_json_version) :
@@ -198,13 +254,16 @@ static UniValue ExecuteBatch(const UniValue& batch, const JSONRPCClient& client,
 
 UniValue ExecuteHTTPRPC(const UniValue& valRequest, const JSONRPCClient& client, HTTPStatusCode& status)
 {
+    // A batch reports every error in its reply array, so it needs none of the
+    // single-request error handling below.
+    if (valRequest.isArray()) return ExecuteBatch(valRequest, client, status);
+
     status = HTTP_OK;
-    // Request parsed from the body when it is a single request object. Error
-    // replies use its id and version, which keep their defaults (null id,
-    // legacy version) if the body is a batch or is not parsed.
+    // Request parsed from the body. Error replies use its id and version,
+    // which keep their defaults (null id, legacy version) if the body is not
+    // parsed.
     JSONRPCRequest jreq{client};
     try {
-        if (valRequest.isArray()) return ExecuteBatch(valRequest, client, status);
         if (!valRequest.isObject()) throw JSONRPCError(RPC_PARSE_ERROR, "Top-level object parse error");
 
         jreq.parse(valRequest);
