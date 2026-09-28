@@ -235,6 +235,7 @@ if [[ "${RUN_IWYU}" == true ]]; then
     chain.cpp
     clientversion.cpp
     core_io.cpp
+    external_signer.cpp
     headerssync.cpp
     init.cpp
     key_io.cpp
