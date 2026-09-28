@@ -132,6 +132,11 @@ bool ExternalSigner::SignTransaction(PartiallySignedTransaction& psbtx, std::str
         return false;
     }
 
+    if (std::ranges::any_of(signer_psbtx->inputs, PSBTInputSigned)) {
+        error = "Signer returned a PSBT with finalized inputs";
+        return false;
+    }
+
     // PSBTv2 merging ignores input sequences when identifying the transaction
     // and fills in fields missing from the original, such as a sequence.
     PartiallySignedTransaction merged{psbtx};
