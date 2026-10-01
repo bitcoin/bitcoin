@@ -1540,6 +1540,83 @@ void DescriptorScriptPubKeyMan::Load()
     m_storage.TopUpCallback(new_spks, this);
 }
 
+std::optional<SilentPaymentsKey> DescriptorScriptPubKeyMan::GetPrivKeyForSilentPayments(const CScript& scriptPubKey) const
+{
+    std::vector<std::vector<unsigned char>> solutions;
+    const TxoutType type{Solver(scriptPubKey, solutions)};
+    std::unique_ptr<FlatSigningProvider> coin_keys = GetSigningProvider(scriptPubKey, true);
+    if (!coin_keys) return std::nullopt;
+
+    if (type == TxoutType::WITNESS_V1_TAPROOT) {
+        // The sender uses the private key of the output key
+        const XOnlyPubKey output_key{solutions[0]};
+        for (const auto& [_, key] : coin_keys->keys) {
+            // this means it is a "rawtr" output
+            if (XOnlyPubKey{key.GetPubKey()} == output_key) return key.ComputeKeyPair(nullptr);
+        }
+        // Otherwise, tweak the private key of the internal key with the merkle root
+        TaprootSpendData spenddata;
+        if (!coin_keys->GetTaprootSpendData(output_key, spenddata)) return std::nullopt;
+        for (const auto& [_, key] : coin_keys->keys) {
+            if (XOnlyPubKey{key.GetPubKey()} == spenddata.internal_key) return key.ComputeKeyPair(&spenddata.merkle_root);
+        }
+        return std::nullopt;
+    }
+
+    CKeyID keyid;
+    if (type == TxoutType::PUBKEYHASH || type == TxoutType::WITNESS_V0_KEYHASH) {
+        keyid = CKeyID{uint160{solutions[0]}};
+    } else if (type == TxoutType::SCRIPTHASH) {
+        // Only P2SH-P2WPKH is eligible
+        CScript redeem_script;
+        if (!coin_keys->GetCScript(CScriptID{uint160{solutions[0]}}, redeem_script)) return std::nullopt;
+        if (Solver(redeem_script, solutions) != TxoutType::WITNESS_V0_KEYHASH) return std::nullopt;
+        keyid = CKeyID{uint160{solutions[0]}};
+    } else {
+        return std::nullopt;
+    }
+    CKey key;
+    // BIP352 only uses compressed public keys
+    if (!coin_keys->GetKey(keyid, key) || !key.IsCompressed()) return std::nullopt;
+    return key;
+}
+
+namespace {
+/**
+ * Creates dummy signatures, but only for keys whose private key the signing provider has. With it,
+ * ProduceSignature tells whether the private keys are enough to satisfy a script, without signing.
+ * Timelocks are not checked, as the dummy checker accepts them.
+ */
+class PrivateKeyDummySignatureCreator final : public BaseSignatureCreator
+{
+public:
+    const BaseSignatureChecker& Checker() const override { return DUMMY_SIGNATURE_CREATOR.Checker(); }
+    bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& sig, const CKeyID& keyid, const CScript& script_code, SigVersion sigversion) const override
+    {
+        if (!provider.HaveKey(keyid)) return false;
+        return DUMMY_SIGNATURE_CREATOR.CreateSig(provider, sig, keyid, script_code, sigversion);
+    }
+    bool CreateSchnorrSig(const SigningProvider& provider, std::vector<unsigned char>& sig, const XOnlyPubKey& pubkey, const uint256* leaf_hash, const uint256* merkle_root, SigVersion sigversion) const override
+    {
+        CKey key;
+        if (!provider.GetKeyByXOnly(pubkey, key)) return false;
+        return DUMMY_SIGNATURE_CREATOR.CreateSchnorrSig(provider, sig, pubkey, leaf_hash, merkle_root, sigversion);
+    }
+    // MuSig2 needs several signing rounds, so it never completes in a single one
+    std::vector<uint8_t> CreateMuSig2Nonce(const SigningProvider&, const CPubKey&, const CPubKey&, const CPubKey&, const uint256*, SigVersion, const SignatureData&) const override { return {}; }
+    bool CreateMuSig2PartialSig(const SigningProvider&, uint256&, const CPubKey&, const CPubKey&, const CPubKey&, const uint256*, const std::vector<std::pair<uint256, bool>>&, SigVersion, const SignatureData&) const override { return false; }
+    bool CreateMuSig2AggregateSig(const std::vector<CPubKey>&, std::vector<uint8_t>&, const CPubKey&, const CPubKey&, const uint256*, const std::vector<std::pair<uint256, bool>>&, SigVersion, const SignatureData&) const override { return false; }
+};
+} // namespace
+
+bool DescriptorScriptPubKeyMan::CanFullySign(const CScript& scriptPubKey) const
+{
+    const std::unique_ptr<FlatSigningProvider> keys{GetSigningProvider(scriptPubKey, /*include_private=*/true)};
+    if (!keys) return false;
+    SignatureData sigdata;
+    return ProduceSignature(*keys, PrivateKeyDummySignatureCreator{}, scriptPubKey, sigdata);
+}
+
 bool DescriptorScriptPubKeyMan::HasWalletDescriptor(const WalletDescriptor& desc) const
 {
     LOCK(cs_desc_man);

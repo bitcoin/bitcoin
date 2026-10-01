@@ -5,11 +5,14 @@
 #include <consensus/amount.h>
 #include <interfaces/chain.h>
 #include <key.h>
+#include <key_io.h>
 #include <primitives/transaction.h>
 #include <random.h>
+#include <script/signingprovider.h>
 #include <script/solver.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
+#include <util/strencodings.h>
 #include <util/time.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
@@ -213,6 +216,67 @@ BOOST_FIXTURE_TEST_CASE(discourage_fee_sniping_stale_tip, TestChain100Setup)
     // should set the locktime to 0
     DiscourageFeeSniping(mtx, rng_fast, chain, block_hash, block_height, block_height + 1);
     BOOST_CHECK_EQUAL(mtx.nLockTime, 0);
+}
+
+BOOST_AUTO_TEST_CASE(check_silent_payments_input)
+{
+    const COutPoint outpoint{Txid::FromUint256(uint256::ONE), 0};
+    // Checks the coin of a wallet holding the descriptor
+    const auto check{[&](const std::string& desc) {
+        CWallet wallet{m_node.chain.get(), "", CreateMockableWalletDatabase()};
+        const auto spks{CreateDescriptor(wallet, desc, /*success=*/true)->GetScriptPubKeys()};
+        BOOST_REQUIRE_EQUAL(spks.size(), 1U);
+        return bool{CheckSilentPaymentsInput(wallet, outpoint, CTxOut{COIN, *spks.begin()})};
+    }};
+    const auto check_external{[&](const CScript& spk) {
+        return bool{CheckSilentPaymentsInput(m_wallet, outpoint, CTxOut{COIN, spk})};
+    }};
+    const CKey key{GenerateRandomKey()};
+    const std::string priv{EncodeSecret(key)};
+    const std::string pub{HexStr(GenerateRandomKey().GetPubKey())};
+    const std::string xonly_pub{HexStr(XOnlyPubKey{GenerateRandomKey().GetPubKey()})};
+    const std::string uncompressed_priv{EncodeSecret(GenerateRandomKey(/*compressed=*/false))};
+    const std::string uncompressed_pub{HexStr(GenerateRandomKey(/*compressed=*/false).GetPubKey())};
+
+    // Eligible coins require their private key, which the wallet does not have for external ones
+    BOOST_CHECK(check("wpkh(" + priv + ")"));
+    BOOST_CHECK(!check("wpkh(" + pub + ")"));
+    BOOST_CHECK(check("pkh(" + priv + ")"));
+    BOOST_CHECK(!check("pkh(" + pub + ")"));
+    BOOST_CHECK(check("sh(wpkh(" + priv + "))"));
+    BOOST_CHECK(!check("sh(wpkh(" + pub + "))"));
+    BOOST_CHECK(!check_external(GetScriptForDestination(WitnessV0KeyHash{key.GetPubKey()})));
+
+    // Coins that are not eligible require the private keys to fully sign them
+    const std::string priv2{EncodeSecret(GenerateRandomKey())};
+    BOOST_CHECK(check("wsh(pk(" + priv + "))"));
+    BOOST_CHECK(!check("wsh(pk(" + pub + "))"));
+    BOOST_CHECK(check("wsh(multi(1," + priv + "," + pub + "))"));
+    BOOST_CHECK(!check("wsh(multi(2," + priv + "," + pub + "))"));
+    BOOST_CHECK(check("wsh(multi(2," + priv + "," + priv2 + "))"));
+    // A hash preimage the wallet does not know cannot be satisfied
+    BOOST_CHECK(!check("wsh(and_v(v:pk(" + priv + "),sha256(" + HexStr(uint256::ONE) + ")))"));
+    // P2PKH with an uncompressed key is not eligible
+    BOOST_CHECK(check("pkh(" + uncompressed_priv + ")"));
+    BOOST_CHECK(!check("pkh(" + uncompressed_pub + ")"));
+    // The wallet cannot sign external coins
+    BOOST_CHECK(!check_external(GetScriptForDestination(WitnessV0ScriptHash{CScript{} << OP_TRUE})));
+
+    // Unknown witness versions are not allowed
+    const CScript witness_v2{CScript{} << OP_2 << std::vector<unsigned char>(32, 0x01)};
+    BOOST_CHECK(!check("raw(" + HexStr(witness_v2) + ")"));
+    BOOST_CHECK(!check_external(witness_v2));
+    // Without the redeemScript, the wallet cannot sign the coin
+    BOOST_CHECK(!check("raw(" + HexStr(GetScriptForDestination(ScriptHash{witness_v2})) + ")"));
+
+    // Taproot coins require the private key of the output key, which is derived from the internal key
+    BOOST_CHECK(check("tr(" + priv + ")"));
+    BOOST_CHECK(!check("tr(" + xonly_pub + ")"));
+    BOOST_CHECK(check("tr(" + priv + ",pk(" + xonly_pub + "))"));
+    BOOST_CHECK(!check("tr(" + xonly_pub + ",pk(" + priv + "))"));
+    // Script path only coins, with the NUMS point as internal key, are not eligible, but must be signed
+    BOOST_CHECK(check("tr(" + HexStr(XOnlyPubKey::NUMS_H) + ",pk(" + priv + "))"));
+    BOOST_CHECK(!check("tr(" + HexStr(XOnlyPubKey::NUMS_H) + ",pk(" + xonly_pub + "))"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
