@@ -4,7 +4,6 @@
 
 #include <node/mining_args.h>
 
-#include <common/args.h>
 #include <common/messages.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
@@ -18,7 +17,6 @@
 #include <util/result.h>
 #include <util/translation.h>
 
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>

@@ -4,7 +4,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
-#include <bitcoin-cli_settings.h>
 
 #include <bitcoin-cli_settings.h>
 #include <chainparamsbase.h>
