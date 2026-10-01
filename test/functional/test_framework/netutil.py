@@ -287,6 +287,23 @@ class HTTPConnection(http.client.HTTPConnection):
         self._create_connection = _create_connection
 
 
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, hostname, socket_path, timeout=60):
+        # unix socket connections can have any dummy host name
+        super().__init__(hostname)
+        self.socket_path = socket_path
+        self.timeout = timeout
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        # Increase the socket buffer to ~128 kB, more like a TCP socket.
+        # On macos the default unix socket buffer size is only ~8 kB.
+        # NetBSD will reject a socket buffer >= 256kB which is its default KERN_SBMAX.
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 17)
+        self.sock.connect(self.socket_path)
+
+
 class TestHTTPConnection(unittest.TestCase):
     def test_bsd_port_range_before_connect(self):
         for platform in ("freebsd15", "openbsd7"):
