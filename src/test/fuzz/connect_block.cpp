@@ -323,11 +323,13 @@ CTransactionRef ConsumeTransaction(FuzzedDataProvider& fuzzed_data_provider,
                 tx.vin[i].scriptSig = ConsumeScript(fuzzed_data_provider);
             }
             if (fuzzed_data_provider.ConsumeBool()) {
-                tx.vin[i].scriptWitness = {};
+                std::vector<std::vector<unsigned char>> stack;
                 int num_wit = fuzzed_data_provider.ConsumeIntegralInRange<int>(0, 10);
+                stack.reserve(num_wit);
                 for (int j = 0; j < num_wit; j++) {
-                    tx.vin[i].scriptWitness.stack.push_back(ConsumeRandomLengthByteVector<unsigned char>(fuzzed_data_provider, 100));
+                    stack.push_back(ConsumeRandomLengthByteVector<unsigned char>(fuzzed_data_provider, 100));
                 }
+                tx.vin[i].scriptWitness = CScriptWitness{stack};
             }
         }
     }
