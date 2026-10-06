@@ -1609,12 +1609,31 @@ BOOST_AUTO_TEST_CASE(unused_descriptor_test)
     CheckUnused("unused(xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc/0h/0h/1)", "unused(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL/0h/0h/1)");
 }
 
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_canonical)
+{
+    // Check that same keys in any order give the same descriptor and checksum.
+    for (const OutputType type : {OutputType::BECH32, OutputType::BECH32M}) {
+        std::vector<std::string> keys{MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C};
+        std::sort(keys.begin(), keys.end());
+        const auto first{CreateMultisigDescriptor(2, keys, type)};
+        BOOST_REQUIRE(first);
+        size_t orders{0};
+        do {
+            const auto res{CreateMultisigDescriptor(2, keys, type)};
+            BOOST_REQUIRE(res);
+            BOOST_CHECK_EQUAL(*res, *first);
+            ++orders;
+        } while (std::next_permutation(keys.begin(), keys.end()));
+        BOOST_CHECK_EQUAL(orders, 6U);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid)
 {
     const std::string keys{
         MULTISIG_KEY_A + "/<0;1>/*,"
-        + MULTISIG_KEY_B + "/<0;1>/*,"
-        + MULTISIG_KEY_C + "/<0;1>/*"};
+        + MULTISIG_KEY_C + "/<0;1>/*,"
+        + MULTISIG_KEY_B + "/<0;1>/*"};
     const auto expected{[&](int k) {
         const std::string inner{strprintf("wsh(sortedmulti(%d,%s))", k, keys)};
         return inner + "#" + GetDescriptorChecksum(inner);
@@ -1641,9 +1660,26 @@ BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid)
     }
 }
 
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid_p2tr)
+{
+    const std::string keys{MULTISIG_KEY_A + "," + MULTISIG_KEY_C + "," + MULTISIG_KEY_B};
+    const std::string leaf{"sortedmulti_a(2,"
+        + MULTISIG_KEY_A + "/<0;1>/*,"
+        + MULTISIG_KEY_C + "/<0;1>/*,"
+        + MULTISIG_KEY_B + "/<0;1>/*)"};
+    const std::string inner{"tr(musig(" + keys + ")/<0;1>/*," + leaf + ")"};
+
+    const auto res{CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32M)};
+    BOOST_REQUIRE(res);
+    BOOST_CHECK_EQUAL(*res, inner + "#" + GetDescriptorChecksum(inner));
+
+    FlatSigningProvider provider;
+    std::string error;
+    BOOST_CHECK_EQUAL(Parse(*res, provider, error).size(), 2U);
+}
+
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_invalid_policy)
 {
-    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32M), "Taproot");
     CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::LEGACY), "Unsupported address type");
     CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::P2SH_SEGWIT), "Unsupported address type");
     CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::UNKNOWN), "Unsupported address type");
@@ -1657,8 +1693,14 @@ BOOST_AUTO_TEST_CASE(descriptor_create_multisig_invalid_policy)
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_invalid_keys)
 {
     CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_A}, OutputType::BECH32), "Duplicate");
-    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0", MULTISIG_KEY_B}, OutputType::BECH32), "derivation path");
-    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/<0;1>/*", MULTISIG_KEY_B}, OutputType::BECH32), "multipath");
+
+    // Keys carry no derivation or multipath of their own, for either output type
+    for (const OutputType type : {OutputType::BECH32, OutputType::BECH32M}) {
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0", MULTISIG_KEY_B}, type), "derivation path");
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0/*", MULTISIG_KEY_B}, type), "derivation path");
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/<0;1>/*", MULTISIG_KEY_B}, type), "multipath");
+    }
+
     CheckMultisigError(CreateMultisigDescriptor(1, {"L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1", MULTISIG_KEY_B}, OutputType::BECH32), "must be public keys");
     CheckMultisigError(CreateMultisigDescriptor(1, {"[6738736c/48h/0h/0h/2h]xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi", MULTISIG_KEY_B}, OutputType::BECH32), "must be public keys");
 }
