@@ -6,9 +6,8 @@
 import time
 
 from test_framework.address import address_to_scriptpubkey
-from test_framework.messages import DEFAULT_MEMPOOL_EXPIRY_HOURS
+from test_framework.messages import COIN, DEFAULT_MEMPOOL_EXPIRY_HOURS
 from test_framework.p2p import (
-    P2PDataStore,
     P2PTxInvStore,
 )
 from test_framework.test_framework import BitcoinTestFramework
@@ -53,6 +52,29 @@ class ResendWalletTransactionsTest(BitcoinTestFramework):
             wallet.rebroadcastwallettx(txid2)
             peer.wait_for_broadcast([wtxid1, wtxid2])
 
+    def evict_mempool_transaction(self, conflict_utxo, wallet):
+        # Evict a transaction spending conflict_utxo by creating a conflict with it that pays a higher feerate
+        node = self.nodes[0]
+        evict_txid = node.gettxspendingprevout([{"txid": conflict_utxo["txid"], "vout": conflict_utxo["vout"]}])[0]["spendingtxid"]
+        assert evict_txid in node.getrawmempool()
+        evict_tx_mempool_entry = node.getmempoolentry(evict_txid)
+        evict_tx_feerate = evict_tx_mempool_entry["fees"]["base"] * COIN / evict_tx_mempool_entry["vsize"]
+
+        indep_utxo = self.default_wallet.listunspent()[0]
+        tx1_feerate = evict_tx_feerate * 2
+        print(tx1_feerate)
+        psbt = self.default_wallet.send(outputs=[{self.default_wallet.getnewaddress(): 0.00001}], psbt=True, fee_rate=tx1_feerate, inputs=[conflict_utxo, indep_utxo], solving_data={"descriptors":[conflict_utxo["desc"]]})["psbt"]
+        psbt = wallet.walletprocesspsbt(psbt)["psbt"]
+        txid1 = node.sendrawtransaction(node.finalizepsbt(psbt)["hex"])
+        # Create a conflict with just indep_utxo to evict the previous transaction so that the original can be rebroadcast
+        tx2_feerate = tx1_feerate * 2
+        r = self.default_wallet.send(outputs=[{self.default_wallet.getnewaddress(): 0.00001}], fee_rate=tx2_feerate, inputs=[indep_utxo], add_to_wallet=False)
+        txid2 = node.sendrawtransaction(r["hex"])
+        mempool = node.getrawmempool()
+        assert evict_txid not in node.getrawmempool()
+        assert txid1 not in mempool
+        assert txid2 in mempool
+
     def test_resubmit_timer(self):
         self.log.info("Test periodic rebroadcast of sent transaction")
 
@@ -82,9 +104,13 @@ class ResendWalletTransactionsTest(BitcoinTestFramework):
         # after the last time we tried to broadcast. Use mocktime and give an extra minute to be sure.
         node.bumpmocktime(6 * 60)
         self.generateblock(node, output="raw(55)", transactions=[])
+        self.evict_mempool_transaction(parent_utxo, wallet)
 
         # Set correct m_best_block_time, which is used in ResubmitWalletTransactions
         node.syncwithvalidationinterfacequeue()
+
+        # Add a second peer since txs aren't rebroadcast to the same peer (see m_tx_inventory_known_filter)
+        peer_second = node.add_p2p_connection(P2PTxInvStore())
 
         # Transaction should not be rebroadcast within first 12 hours
         # Leave 2 mins for buffer
@@ -156,21 +182,18 @@ class ResendWalletTransactionsTest(BitcoinTestFramework):
 
         # clear mempool
         self.generate(node, 1)
-        self.log.debug("A MiniWallet sends a tx to the node over P2P")
-        mini_wallet = MiniWallet(node)
-        recv_tx = mini_wallet.create_self_transfer()["tx"]
-        recv_tx.vout[0].scriptPubKey = address_to_scriptpubkey(wallet.getnewaddress())
-        recv_wtxid = recv_tx.wtxid_hex
-        sender_peer = node.add_p2p_connection(P2PDataStore())
-        sender_peer.send_txs_and_test([recv_tx], node)
-        node.syncwithvalidationinterfacequeue()
 
-        wallet_tx = wallet.gettransaction(recv_tx.txid_hex)
+        utxo = self.default_wallet.listunspent()[0]
+        recv_txid = self.default_wallet.send(outputs=[{wallet.getnewaddress(): 1}], inputs=[utxo])["txid"]
+
+        wallet_tx = wallet.gettransaction(recv_txid)
+        recv_wtxid = wallet_tx["wtxid"]
         assert_equal(wallet_tx["confirmations"], 0)
 
         self.log.debug("Create a block without the transaction")
         node.bumpmocktime(6 * 60)
         self.generateblock(node, output="raw(55)", transactions=[])
+        self.evict_mempool_transaction(utxo, self.default_wallet)
         node.syncwithvalidationinterfacequeue()
 
         self.log.info("Connect p2p who hasn't seen the tx")
