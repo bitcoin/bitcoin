@@ -53,108 +53,122 @@ class ResendWalletTransactionsTest(BitcoinTestFramework):
             wallet.rebroadcastwallettx(txid2)
             peer.wait_for_broadcast([wtxid1, wtxid2])
 
-    def run_test(self):
+    def test_resubmit_timer(self):
+        self.log.info("Test periodic rebroadcast of sent transaction")
+
         node = self.nodes[0]  # alias
+        node.createwallet("resubmit")
+        wallet = node.get_wallet_rpc("resubmit")
+
+        self.default_wallet.sendtoaddress(wallet.getnewaddress(), 5)
+        self.generate(node, 1, sync_fun=self.no_op)
+        parent_utxo = wallet.listunspent()[0]
 
         peer_first = node.add_p2p_connection(P2PTxInvStore())
 
-        self.log.info("Create a new transaction and wait until it's broadcast")
-        parent_utxo, indep_utxo = node.listunspent()[:2]
-        addr = node.getnewaddress()
-        txid = node.send(outputs=[{addr: 1}], inputs=[parent_utxo])["txid"]
+        self.log.debug("Create a new transaction and wait until it's broadcast")
+        txid = wallet.send(outputs=[{self.default_wallet.getnewaddress(): 1}], inputs=[parent_utxo])["txid"]
+        wtxid = wallet.gettransaction(txid)["wtxid"]
 
         # Can take a few seconds due to transaction trickling
-        peer_first.wait_for_broadcast([txid])
+        peer_first.wait_for_broadcast([wtxid])
 
         # Add a second peer since txs aren't rebroadcast to the same peer (see m_tx_inventory_known_filter)
         peer_second = node.add_p2p_connection(P2PTxInvStore())
 
-        self.log.info("Create a block")
+        self.log.debug("Create a block")
         # Create and submit a block without the transaction.
         # Transactions are only rebroadcast if there has been a block at least five minutes
         # after the last time we tried to broadcast. Use mocktime and give an extra minute to be sure.
-        block_time = int(time.time()) + 6 * 60
-        node.setmocktime(block_time)
+        node.bumpmocktime(6 * 60)
         self.generateblock(node, output="raw(55)", transactions=[])
 
         # Set correct m_best_block_time, which is used in ResubmitWalletTransactions
         node.syncwithvalidationinterfacequeue()
-        now = int(time.time())
 
         # Transaction should not be rebroadcast within first 12 hours
         # Leave 2 mins for buffer
-        twelve_hrs = 12 * 60 * 60
-        two_min = 2 * 60
-        node.setmocktime(now + twelve_hrs - two_min)
-        node.mockscheduler(60)  # Tell scheduler to call MaybeResendWalletTxs now
-        assert_equal(int(txid, 16) in peer_second.get_invs(), False)
+        with node.assert_debug_log(expected_msgs=[], unexpected_msgs=["resubmit 1 unconfirmed transactions"]):
+            twelve_hrs = 12 * 60 * 60
+            two_min = 2 * 60
+            node.bumpmocktime(twelve_hrs - two_min)
+            node.mockscheduler(60)  # Tell scheduler to call MaybeResendWalletTxs now
+            assert_equal(int(wtxid, 16) in peer_second.get_invs(), False)
+            assert_equal(int(txid, 16) in peer_second.get_invs(), False)
 
-        self.log.info("Bump time & check that transaction is rebroadcast")
+        self.log.debug("Bump time & check that transaction is rebroadcast")
         # Transaction should be rebroadcast approximately 24 hours in the future,
         # but can range from 12-36. So bump 36 hours to be sure.
         with node.assert_debug_log(['resubmit 1 unconfirmed transactions']):
-            node.setmocktime(now + RESEND_TIMER_LIMIT)
+            node.bumpmocktime(RESEND_TIMER_LIMIT)
             # Tell scheduler to call MaybeResendWalletTxs now.
             node.mockscheduler(60)
-            peer_second.wait_for_broadcast([txid])
+            peer_second.wait_for_broadcast([wtxid])
 
-        self.log.info("Chain of unconfirmed not-in-mempool txs are rebroadcast")
+        self.generate(node, 1)
+
+    def test_chained_tx_resubmission(self):
+        self.log.info("Test that chain of unconfirmed not-in-mempool txs are rebroadcast")
+        node = self.nodes[0]  # alias
+        node.createwallet("chained")
+        wallet = node.get_wallet_rpc("chained")
+
         # We cannot predict the ordering in mapWallet of parent and child, so
         # try a few times to get both.
-        evict_time = 0
         for _ in range(10):
-            child_inputs = [{"txid": txid, "vout": 0}]
-            child_txid = node.sendall(recipients=[addr], inputs=child_inputs)["txid"]
-            # Get the child tx's info for manual bumping
-            entry_time = node.getmempoolentry(child_txid)["time"]
+            self.default_wallet.sendtoaddress(wallet.getnewaddress(), 1)
+            self.generate(node, 1, sync_fun=self.no_op)
+            parent_txid = wallet.sendall(recipients=[wallet.getnewaddress()])["txid"]
+            parent_utxo = {"txid": parent_txid, "vout": 0}
+
+            child_txid = wallet.sendall(recipients=[wallet.getnewaddress()], inputs=[parent_utxo])["txid"]
 
             # tx must be at least 5 minutes older than the last block to be rebroadcast
-            block_time = entry_time + 5 * 60 + 1
-            node.setmocktime(block_time)
+            node.bumpmocktime(5 * 60 + 1)
             self.generateblock(node, output="raw(55)", transactions=[])
             # Set correct m_best_block_time, which is used in ResubmitWalletTransactions
             node.syncwithvalidationinterfacequeue()
 
-            evict_time = block_time + 60 * 60 * DEFAULT_MEMPOOL_EXPIRY_HOURS + 5
+            evict_time = node.mocktime + 60 * 60 * DEFAULT_MEMPOOL_EXPIRY_HOURS + 5
             # Flush out currently scheduled resubmit attempt now so that there can't be one right between eviction and check.
             with node.assert_debug_log(['resubmit 2 unconfirmed transactions'], timeout=2):
                 node.setmocktime(evict_time)
                 node.mockscheduler(60)
 
             # Evict these txs from the mempool
-            indep_send = node.send(outputs=[{node.getnewaddress(): 1}], inputs=[indep_utxo])
+            indep_send = self.default_wallet.send(outputs=[{self.default_wallet.getnewaddress(): 1}])
             node.getmempoolentry(indep_send["txid"])
-            assert_raises_rpc_error(-5, "Transaction not in mempool", node.getmempoolentry, txid)
+            assert_raises_rpc_error(-5, "Transaction not in mempool", node.getmempoolentry, parent_txid)
             assert_raises_rpc_error(-5, "Transaction not in mempool", node.getmempoolentry, child_txid)
 
             # Rebroadcast and check that parent and child are both in the mempool
             with node.assert_debug_log(['resubmit 2 unconfirmed transactions'], timeout=2):
                 node.setmocktime(evict_time + RESEND_TIMER_LIMIT)
                 node.mockscheduler(60)
-            node.getmempoolentry(txid)
+            node.getmempoolentry(parent_txid)
             node.getmempoolentry(child_txid)
 
-            # clear mempool
-            self.generate(node, 1)
-            parent_utxo, indep_utxo = node.listunspent()[:2]
-            txid = node.send(outputs=[{addr: 1}], inputs=[parent_utxo])["txid"]
-
+    def test_received_rebroadcast(self):
         self.log.info("Test rebroadcast of transactions received by others")
+        node = self.nodes[0]
+        node.createwallet("otherrecv")
+        wallet = node.get_wallet_rpc("otherrecv")
+
         # clear mempool
         self.generate(node, 1)
-        self.log.info("A MiniWallet sends a tx to the node over P2P")
+        self.log.debug("A MiniWallet sends a tx to the node over P2P")
         mini_wallet = MiniWallet(node)
         recv_tx = mini_wallet.create_self_transfer()["tx"]
-        recv_tx.vout[0].scriptPubKey = address_to_scriptpubkey(node.getnewaddress())
+        recv_tx.vout[0].scriptPubKey = address_to_scriptpubkey(wallet.getnewaddress())
         recv_wtxid = recv_tx.wtxid_hex
         sender_peer = node.add_p2p_connection(P2PDataStore())
         sender_peer.send_txs_and_test([recv_tx], node)
         node.syncwithvalidationinterfacequeue()
 
-        wallet_tx = node.gettransaction(recv_tx.txid_hex)
+        wallet_tx = wallet.gettransaction(recv_tx.txid_hex)
         assert_equal(wallet_tx["confirmations"], 0)
 
-        self.log.info("Create a block without the transaction")
+        self.log.debug("Create a block without the transaction")
         node.bumpmocktime(6 * 60)
         self.generateblock(node, output="raw(55)", transactions=[])
         node.syncwithvalidationinterfacequeue()
@@ -168,6 +182,13 @@ class ResendWalletTransactionsTest(BitcoinTestFramework):
             node.mockscheduler(60)
             peer.wait_for_broadcast([recv_wtxid])
 
+    def run_test(self):
+        self.default_wallet = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
+        self.nodes[0].setmocktime(int(time.time()))
+
+        self.test_resubmit_timer()
+        self.test_chained_tx_resubmission()
+        self.test_received_rebroadcast()
         self.test_manual_rebroadcast()
 
 if __name__ == '__main__':
