@@ -104,13 +104,30 @@ class ResendWalletTransactionsTest(BitcoinTestFramework):
         # after the last time we tried to broadcast. Use mocktime and give an extra minute to be sure.
         node.bumpmocktime(6 * 60)
         self.generateblock(node, output="raw(55)", transactions=[])
-        self.evict_mempool_transaction(parent_utxo, wallet)
 
         # Set correct m_best_block_time, which is used in ResubmitWalletTransactions
         node.syncwithvalidationinterfacequeue()
 
         # Add a second peer since txs aren't rebroadcast to the same peer (see m_tx_inventory_known_filter)
         peer_second = node.add_p2p_connection(P2PTxInvStore())
+
+        # Transaction should be scheduled for rebroadcast approximately 24 hours in the future,
+        # but can range from 12-36. So bump 36 hours to be sure.
+        # Since it is still in the mempool, it will not actually be rebroadcast
+        with node.assert_debug_log(['resubmit 1 unconfirmed transactions']):
+            node.setmocktime(int(time.time()) + RESEND_TIMER_LIMIT)
+            # Tell scheduler to call MaybeResendWalletTxs now.
+            node.mockscheduler(60)
+            unrelated_txid = self.default_wallet.sendtoaddress(self.default_wallet.getnewaddress(), 1)
+            unrelated_wtxid = self.default_wallet.gettransaction(unrelated_txid)["wtxid"]
+            assert unrelated_txid in node.getrawmempool()
+            peer_second.wait_for_broadcast([unrelated_wtxid])
+        assert int(wtxid, 16) not in peer_second.get_invs()
+        assert txid in node.getrawmempool()
+
+        # Evict the transaction so that it is actually rebroadcast
+        self.evict_mempool_transaction(parent_utxo, wallet)
+        assert txid not in node.getrawmempool()
 
         # Transaction should not be rebroadcast within first 12 hours
         # Leave 2 mins for buffer
@@ -123,13 +140,11 @@ class ResendWalletTransactionsTest(BitcoinTestFramework):
             assert_equal(int(txid, 16) in peer_second.get_invs(), False)
 
         self.log.debug("Bump time & check that transaction is rebroadcast")
-        # Transaction should be rebroadcast approximately 24 hours in the future,
-        # but can range from 12-36. So bump 36 hours to be sure.
         with node.assert_debug_log(['resubmit 1 unconfirmed transactions']):
             node.bumpmocktime(RESEND_TIMER_LIMIT)
             # Tell scheduler to call MaybeResendWalletTxs now.
             node.mockscheduler(60)
-            peer_second.wait_for_broadcast([wtxid])
+            peer_second.wait_for_broadcast([wtxid], allow_other_txs=True)
 
         self.generate(node, 1)
 
