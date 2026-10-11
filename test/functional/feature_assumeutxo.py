@@ -37,6 +37,7 @@ from test_framework.wallet import (
 
 START_HEIGHT = 199
 SNAPSHOT_BASE_HEIGHT = 299
+SNAPSHOT_HASH = "106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac"
 FINAL_HEIGHT = 399
 
 
@@ -106,7 +107,7 @@ class AssumeutxoTest(BitcoinTestFramework):
             with open(bad_snapshot_path, 'wb') as f:
                 f.write(valid_snapshot_contents[:11] + bytes.fromhex(bad_block_hash)[::-1] + valid_snapshot_contents[43:])
 
-            msg = f"Unable to load UTXO snapshot: assumeutxo block hash in snapshot metadata not recognized (hash: {bad_block_hash}). The following snapshot heights are available: 110, 200, 299."
+            msg = f"Unable to load UTXO snapshot: assumeutxo block hash in snapshot metadata not recognized (hash: {bad_block_hash}). The supported snapshot height is {SNAPSHOT_BASE_HEIGHT}."
             assert_raises_rpc_error(-32603, msg, node.loadtxoutset, bad_snapshot_path)
 
         self.log.info("  - snapshot file with wrong number of coins")
@@ -145,7 +146,7 @@ class AssumeutxoTest(BitcoinTestFramework):
                 f.write(content)
                 f.write(valid_snapshot_contents[(5 + 2 + 4 + 32 + 8 + offset + len(content)):])
 
-            msg = custom_message if custom_message is not None else f"Bad snapshot content hash: expected 106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac, got {wrong_hash}."
+            msg = custom_message if custom_message is not None else f"Bad snapshot content hash: expected {SNAPSHOT_HASH}, got {wrong_hash}."
             expected_error(msg)
 
     def test_headers_not_synced(self, valid_snapshot_path):
@@ -264,7 +265,7 @@ class AssumeutxoTest(BitcoinTestFramework):
 
         snapshot = source.dumptxoutset("utxos.dat", "latest")
         rollback = source.dumptxoutset("rollback.dat", "rollback")
-        assert_equal(snapshot['txoutset_hash'], "106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac")
+        assert_equal(snapshot['txoutset_hash'], SNAPSHOT_HASH)
         assert_equal(sha256sum_file(snapshot['path']), sha256sum_file(rollback['path']))
 
         previous_height = SNAPSHOT_BASE_HEIGHT - 1
