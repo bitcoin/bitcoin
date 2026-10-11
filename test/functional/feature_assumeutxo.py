@@ -54,8 +54,10 @@ from test_framework.blocktools import (
 
 START_HEIGHT = 199
 SNAPSHOT_BASE_HEIGHT = 299
+SNAPSHOT_HASH = "106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac"
 FINAL_HEIGHT = 399
 COMPLETE_IDX = {'synced': True, 'best_block_height': FINAL_HEIGHT}
+COMMITMENT_VERIFIED = [f"verified UTXO commitment at height {SNAPSHOT_BASE_HEIGHT}: {SNAPSHOT_HASH}"]
 
 
 class AssumeutxoTest(BitcoinTestFramework):
@@ -163,7 +165,7 @@ class AssumeutxoTest(BitcoinTestFramework):
                 f.write(content)
                 f.write(valid_snapshot_contents[(5 + 2 + 4 + 32 + 8 + offset + len(content)):])
 
-            msg = custom_message if custom_message is not None else f"Bad snapshot content hash: expected 106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac, got {wrong_hash}."
+            msg = custom_message if custom_message is not None else f"Bad snapshot content hash: expected {SNAPSHOT_HASH}, got {wrong_hash}."
             expected_error(msg)
 
     def test_headers_not_synced(self, valid_snapshot_path):
@@ -343,9 +345,10 @@ class AssumeutxoTest(BitcoinTestFramework):
         self.wait_until(lambda: 'NETWORK' in snapshot_node.getnetworkinfo()['localservicesnames'])
 
         # Now that the snapshot_node is synced, verify the ibd_node can sync from it
-        self.connect_nodes(snapshot_node.index, ibd_node.index)
-        assert 'NETWORK' in ibd_node.getpeerinfo()[0]['servicesnames']
-        self.sync_blocks(nodes=(ibd_node, snapshot_node))
+        with ibd_node.assert_debug_log([], unexpected_msgs=COMMITMENT_VERIFIED):  # TODO: verify the commitment during ordinary block connection.
+            self.connect_nodes(snapshot_node.index, ibd_node.index)
+            assert 'NETWORK' in ibd_node.getpeerinfo()[0]['servicesnames']
+            self.sync_blocks(nodes=(ibd_node, snapshot_node))
 
     def test_sync_to_most_work_chain_after_background_validation(self):
         """
@@ -362,9 +365,11 @@ class AssumeutxoTest(BitcoinTestFramework):
         forking_node_old_height = forking_node.getblockcount()
         forking_node_old_chainwork = int(forking_node.getblockchaininfo()['chainwork'], 16)
         forking_node.invalidateblock(forking_node.getblockhash(fork_point + 1))
+        assert_equal(forking_node.getblockcount(), fork_point)
 
         self.log.info("Mine one more block than original chain to make the new chain have most work")
-        self.generate(forking_node, nblocks=(forking_node_old_height - fork_point) + 1, sync_fun=self.no_op)
+        with forking_node.assert_debug_log([], unexpected_msgs=["computing UTXO stats"]):
+            self.generate(forking_node, nblocks=(forking_node_old_height - fork_point) + 1, sync_fun=self.no_op)
         assert int(forking_node.getblockchaininfo()['chainwork'], 16) > forking_node_old_chainwork
 
         self.log.info("Snapshot node should reorg to the most-work chain without the snapshot block")
@@ -467,9 +472,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         assert_equal(n0.getblockchaininfo()["blocks"], SNAPSHOT_BASE_HEIGHT)
 
         def check_dump_output(output):
-            assert_equal(
-                output['txoutset_hash'],
-                "106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac")
+            assert_equal(output['txoutset_hash'], SNAPSHOT_HASH)
             assert_equal(output["nchaintx"], blocks[SNAPSHOT_BASE_HEIGHT].chain_tx)
 
         check_dump_output(dump_output)
@@ -794,10 +797,11 @@ class AssumeutxoTest(BitcoinTestFramework):
                 self.wait_until(lambda: n.getindexinfo() == completed_idx_state)
 
         self.log.info("Test -reindex-chainstate of an assumeutxo-synced node")
-        self.restart_node(2, extra_args=[
-            '-reindex-chainstate=1', *self.extra_args[2]])
-        assert_equal(n2.getblockchaininfo()["blocks"], FINAL_HEIGHT)
-        self.wait_until(lambda: n2.getblockcount() == FINAL_HEIGHT)
+        with n2.assert_debug_log([], unexpected_msgs=COMMITMENT_VERIFIED):  # TODO: verify the commitment when rebuilding the chainstate.
+            self.restart_node(2, extra_args=[
+                '-reindex-chainstate=1', *self.extra_args[2]])
+            assert_equal(n2.getblockchaininfo()["blocks"], FINAL_HEIGHT)
+            self.wait_until(lambda: n2.getblockcount() == FINAL_HEIGHT)
 
         self.log.info("Test -reindex of an assumeutxo-synced node")
         self.restart_node(2, extra_args=['-reindex=1', *self.extra_args[2]])

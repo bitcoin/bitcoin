@@ -141,6 +141,11 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo)
         BOOST_CHECK(!out);
     }
 
+    const auto snapshot{params->AssumeutxoForHeight(299).value()};
+    BOOST_CHECK_EQUAL(snapshot.height, 299);
+    BOOST_CHECK_EQUAL(snapshot.hash_serialized.ToString(), "106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac");
+    BOOST_CHECK_EQUAL(snapshot.m_chain_tx_count, 334U);
+
     const auto out110 = *params->AssumeutxoForHeight(110);
     BOOST_CHECK_EQUAL(out110.hash_serialized.ToString(), "86e9a1205b418b16dde3a18a78c730e30137e28466bda5dbf6b33ab8fc05447c");
     BOOST_CHECK_EQUAL(out110.m_chain_tx_count, 111U);
