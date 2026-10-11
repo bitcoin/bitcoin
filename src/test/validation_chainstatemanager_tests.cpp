@@ -985,13 +985,13 @@ struct AssumeutxoMismatchSetup : TestChain100Setup {
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_assumeutxo_mismatch, AssumeutxoMismatchSetup)
 {
     {
-        DebugLogHelper no_check{"UTXO commitment mismatch at height 110", [](const std::string* line) { BOOST_CHECK(!line); return false; }}; // TODO: report a mismatch during ordinary validation.
+        ASSERT_DEBUG_LOG("UTXO commitment mismatch at height 110");
         mineBlocks(11);
     }
     BOOST_CHECK(!m_interrupt);
     BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
     BOOST_CHECK_EQUAL(WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveHeight()), 111);
-    BOOST_CHECK_EQUAL(std::ranges::count(m_node.warnings->GetMessages(), "Failed to verify the AssumeUTXO commitment at height 110. Please report this problem.", &bilingual_str::original), 0); // TODO: warn GUI and RPC users about the mismatch.
+    BOOST_CHECK_EQUAL(std::ranges::count(m_node.warnings->GetMessages(), "Failed to verify the AssumeUTXO commitment at height 110. Please report this problem.", &bilingual_str::original), 1);
 }
 
 /** Helper function to parse args into args_man and return the result of applying them to opts */

@@ -3154,6 +3154,16 @@ bool Chainstate::ConnectTip(
     if (!FlushStateToDisk(state, FlushStateMode::IF_NEEDED)) {
         return false;
     }
+    // Snapshot import and background validation verify their own commitments.
+    const auto& data{m_chainman.GetParams().Assumeutxo()};
+    if (data.height == pindexNew->nHeight && data.blockhash == pindexNew->GetBlockHash() &&
+        !m_from_snapshot_blockhash && TargetBlockHash() != data.blockhash) {
+        if (!FlushStateToDisk(state, FlushStateMode::FORCE_SYNC)) return false;
+        const auto result{m_chainman.VerifyAssumeutxoData(CoinsDB(), data.hash_serialized)};
+        if (result != SUCCESS && result != INTERRUPTED) {
+            m_chainman.GetNotifications().warningSet(kernel::Warning::ASSUMEUTXO_CHECK_FAILED, strprintf(_("Failed to verify the AssumeUTXO commitment at height %d. Please report this problem."), data.height));
+        }
+    }
     const auto time_5{SteadyClock::now()};
     m_chainman.time_chainstate += time_5 - time_4;
     LogDebug(BCLog::BENCH, "  - Writing chainstate: %.2fms [%.2fs (%.2fms/blk)]\n",

@@ -345,7 +345,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         self.wait_until(lambda: 'NETWORK' in snapshot_node.getnetworkinfo()['localservicesnames'])
 
         # Now that the snapshot_node is synced, verify the ibd_node can sync from it
-        with ibd_node.assert_debug_log([], unexpected_msgs=COMMITMENT_VERIFIED):  # TODO: verify the commitment during ordinary block connection.
+        with ibd_node.assert_debug_log(COMMITMENT_VERIFIED):
             self.connect_nodes(snapshot_node.index, ibd_node.index)
             assert 'NETWORK' in ibd_node.getpeerinfo()[0]['servicesnames']
             self.sync_blocks(nodes=(ibd_node, snapshot_node))
@@ -797,7 +797,7 @@ class AssumeutxoTest(BitcoinTestFramework):
                 self.wait_until(lambda: n.getindexinfo() == completed_idx_state)
 
         self.log.info("Test -reindex-chainstate of an assumeutxo-synced node")
-        with n2.assert_debug_log([], unexpected_msgs=COMMITMENT_VERIFIED):  # TODO: verify the commitment when rebuilding the chainstate.
+        with n2.assert_debug_log(COMMITMENT_VERIFIED):
             self.restart_node(2, extra_args=[
                 '-reindex-chainstate=1', *self.extra_args[2]])
             assert_equal(n2.getblockchaininfo()["blocks"], FINAL_HEIGHT)
