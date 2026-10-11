@@ -250,17 +250,19 @@ class AssumeutxoTest(BitcoinTestFramework):
         for node in self.nodes:
             node.setmocktime(node.getblockheader(node.getbestblockhash())['time'])
 
-        for i in range(SNAPSHOT_BASE_HEIGHT - START_HEIGHT):
-            if i % 3 == 0:
-                wallet.send_self_transfer(from_node=source)
-            self.generate(source, 1, sync_fun=self.no_op)
-            if i == 4:
-                active_hash = source.getbestblockhash()
-                source.invalidateblock(active_hash)
-                stale_hash = self.generateblock(source, output="raw(aaaa)", transactions=[], sync_fun=self.no_op)["hash"]
-                source.invalidateblock(stale_hash)
-                source.reconsiderblock(active_hash)
-                stale_block = source.getblock(stale_hash, 0)
+        expected = [f"verified UTXO commitment at height {SNAPSHOT_BASE_HEIGHT}: 106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac"]
+        with source.assert_debug_log(expected):
+            for i in range(SNAPSHOT_BASE_HEIGHT - START_HEIGHT):
+                if i % 3 == 0:
+                    wallet.send_self_transfer(from_node=source)
+                self.generate(source, 1, sync_fun=self.no_op)
+                if i == 4:
+                    active_hash = source.getbestblockhash()
+                    source.invalidateblock(active_hash)
+                    stale_hash = self.generateblock(source, output="raw(aaaa)", transactions=[], sync_fun=self.no_op)["hash"]
+                    source.invalidateblock(stale_hash)
+                    source.reconsiderblock(active_hash)
+                    stale_block = source.getblock(stale_hash, 0)
 
         snapshot = source.dumptxoutset("utxos.dat", "latest")
         rollback = source.dumptxoutset("rollback.dat", "rollback")

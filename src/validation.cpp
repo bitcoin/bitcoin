@@ -3077,6 +3077,18 @@ struct ConnectedBlock {
     std::shared_ptr<const CBlock> pblock;
 };
 
+enum class AssumeutxoVerificationResult {
+    SUCCESS,
+    FAILED,
+    INTERRUPTED,
+};
+
+static AssumeutxoVerificationResult VerifyAssumeutxoData(
+    const CCoinsViewDB& coins_db,
+    BlockManager& blockman,
+    const util::SignalInterrupt& interrupt,
+    const AssumeutxoHash& expected_hash);
+
 /**
  * Connect a new block to m_chain. block_to_connect is either nullptr or a pointer to a CBlock
  * corresponding to pindexNew, to bypass loading it again from disk.
@@ -3143,6 +3155,16 @@ bool Chainstate::ConnectTip(
     // Write the chain state to disk, if necessary.
     if (!FlushStateToDisk(state, FlushStateMode::IF_NEEDED)) {
         return false;
+    }
+    if (!m_from_snapshot_blockhash) {
+        const auto& data{m_chainman.GetParams().Assumeutxo()};
+        if (data.height == pindexNew->nHeight && data.blockhash == pindexNew->GetBlockHash()) {
+            if (!FlushStateToDisk(state, FlushStateMode::FORCE_SYNC)) return false;
+            const auto result{VerifyAssumeutxoData(CoinsDB(), m_blockman, m_chainman.m_interrupt, data.hash_serialized)};
+            if (result == AssumeutxoVerificationResult::FAILED) {
+                m_chainman.GetNotifications().warningSet(kernel::Warning::ASSUMEUTXO_CHECK_FAILED, strprintf(_("Failed to verify the AssumeUTXO commitment at height %d. Please report this problem."), data.height));
+            }
+        }
     }
     const auto time_5{SteadyClock::now()};
     m_chainman.time_chainstate += time_5 - time_4;
@@ -5747,9 +5769,34 @@ struct StopHashingException : public std::exception
     }
 };
 
-static void SnapshotUTXOHashBreakpoint(const util::SignalInterrupt& interrupt)
+static void UTXOHashBreakpoint(const util::SignalInterrupt& interrupt)
 {
     if (interrupt) throw StopHashingException();
+}
+
+static AssumeutxoVerificationResult VerifyAssumeutxoData(
+    const CCoinsViewDB& coins_db,
+    BlockManager& blockman,
+    const util::SignalInterrupt& interrupt,
+    const AssumeutxoHash& expected_hash)
+{
+    LogInfo("[snapshot] computing UTXO stats to verify snapshot commitment - this could take a few minutes");
+    try {
+        const auto stats{ComputeUTXOStats(CoinStatsHashType::HASH_SERIALIZED, coins_db, blockman, [&interrupt] { UTXOHashBreakpoint(interrupt); })};
+        if (!stats) {
+            LogWarning("[snapshot] failed to generate UTXO stats");
+            return AssumeutxoVerificationResult::FAILED;
+        }
+        if (AssumeutxoHash{stats->hashSerialized} != expected_hash) {
+            LogWarning("[snapshot] UTXO commitment mismatch at height %d: expected %s, got %s", stats->nHeight, expected_hash.ToString(), stats->hashSerialized.ToString());
+            return AssumeutxoVerificationResult::FAILED;
+        }
+        LogInfo("[snapshot] verified UTXO commitment at height %d: %s", stats->nHeight, stats->hashSerialized.ToString());
+        return AssumeutxoVerificationResult::SUCCESS;
+    } catch (StopHashingException const&) {
+        LogInfo("[snapshot] UTXO commitment check interrupted");
+        return AssumeutxoVerificationResult::INTERRUPTED;
+    }
 }
 
 util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
@@ -5899,7 +5946,7 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
 
     try {
         maybe_stats = ComputeUTXOStats(
-            CoinStatsHashType::HASH_SERIALIZED, snapshot_coinsdb, m_blockman, [&interrupt = m_interrupt] { SnapshotUTXOHashBreakpoint(interrupt); });
+            CoinStatsHashType::HASH_SERIALIZED, snapshot_coinsdb, m_blockman, [&interrupt = m_interrupt] { UTXOHashBreakpoint(interrupt); });
     } catch (StopHashingException const&) {
         return util::Error{Untranslated("Aborting after an interrupt was requested")};
     }
