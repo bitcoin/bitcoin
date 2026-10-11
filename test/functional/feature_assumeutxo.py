@@ -251,17 +251,19 @@ class AssumeutxoTest(BitcoinTestFramework):
         for node in self.nodes:
             node.setmocktime(node.getblockheader(node.getbestblockhash())['time'])
 
-        for i in range(SNAPSHOT_BASE_HEIGHT - START_HEIGHT):
-            if i % 3 == 0:
-                wallet.send_self_transfer(from_node=source)
-            self.generate(source, 1, sync_fun=self.no_op)
-            if i == 4:
-                active_hash = source.getbestblockhash()
-                source.invalidateblock(active_hash)
-                stale_hash = self.generateblock(source, output="raw(aaaa)", transactions=[], sync_fun=self.no_op)["hash"]
-                source.invalidateblock(stale_hash)
-                source.reconsiderblock(active_hash)
-                stale_block = source.getblock(stale_hash, 0)
+        expected = [f"verified UTXO commitment at height {SNAPSHOT_BASE_HEIGHT}: {SNAPSHOT_HASH}"]
+        with source.assert_debug_log(expected):
+            for i in range(SNAPSHOT_BASE_HEIGHT - START_HEIGHT):
+                if i % 3 == 0:
+                    wallet.send_self_transfer(from_node=source)
+                self.generate(source, 1, sync_fun=self.no_op)
+                if i == 4:
+                    active_hash = source.getbestblockhash()
+                    source.invalidateblock(active_hash)
+                    stale_hash = self.generateblock(source, output="raw(aaaa)", transactions=[], sync_fun=self.no_op)["hash"]
+                    source.invalidateblock(stale_hash)
+                    source.reconsiderblock(active_hash)
+                    stale_block = source.getblock(stale_hash, 0)
 
         snapshot = source.dumptxoutset("utxos.dat", "latest")
         rollback = source.dumptxoutset("rollback.dat", "rollback")
@@ -281,6 +283,9 @@ class AssumeutxoTest(BitcoinTestFramework):
                 node.submitheader(header)
 
         self.generate(source, FINAL_HEIGHT - SNAPSHOT_BASE_HEIGHT, sync_fun=self.no_op)
+        with source.assert_debug_log(expected):
+            self.restart_node(0, extra_args=["-reindex-chainstate"])
+            assert_equal(source.getblockcount(), FINAL_HEIGHT)
         self.test_invalid_snapshot_scenarios(snapshot['path'])
         self.test_invalid_chainstate_scenarios()
         self.test_invalid_mempool_state(snapshot['path'])
