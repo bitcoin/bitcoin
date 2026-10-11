@@ -453,139 +453,61 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_activate_snapshot, SnapshotTestSetup)
     this->SetupSnapshot();
 }
 
-//! Test LoadBlockIndex behavior when multiple chainstates are in use.
-//!
-//! - First, verify that setBlockIndexCandidates is as expected when using a single,
-//!   fully-validating chainstate.
-//!
-//! - Then mark a region of the chain as missing data and introduce a second chainstate
-//!   that will tolerate assumed-valid blocks. Run LoadBlockIndex() and ensure that the first
-//!   chainstate only contains fully validated blocks and the other chainstate contains all blocks,
-//!   except those marked assume-valid, because those entries don't HAVE_DATA.
-//!
+//! Check which blocks are candidates after reloading a block index with a gap before the snapshot base.
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_loadblockindex, TestChain100Setup)
 {
-    ChainstateManager& chainman = *Assert(m_node.chainman);
-    Chainstate& cs1 = chainman.ActiveChainstate();
-
-    int num_indexes{0};
-    // Blocks in range [assumed_valid_start_idx, last_assumed_valid_idx) will be
-    // marked as assumed-valid and not having data.
-    const int expected_assumed_valid{20};
-    const int last_assumed_valid_idx{111};
-    const int assumed_valid_start_idx = last_assumed_valid_idx - expected_assumed_valid;
-
-    // Mine to height 120, past the TestChain100Setup assumeutxo snapshot at
-    // height 110
     mineBlocks(20);
+    LOCK(::cs_main);
+    ChainstateManager& chainman{*Assert(m_node.chainman)};
+    Chainstate& chainstate{chainman.CurrentChainstate()};
+    CBlockIndex* tip{chainstate.m_chain.Tip()};
+    BOOST_REQUIRE_EQUAL(tip->nHeight, 120);
 
-    CBlockIndex* validated_tip{nullptr};
-    CBlockIndex* assumed_base{nullptr};
-    CBlockIndex* assumed_tip{WITH_LOCK(chainman.GetMutex(), return chainman.ActiveChain().Tip())};
-    BOOST_CHECK_EQUAL(assumed_tip->nHeight, 120);
-
-    auto reload_all_block_indexes = [&]() {
-        LOCK(chainman.GetMutex());
-        // For completeness, we also reset the block sequence counters to
-        // ensure that no state which affects the ranking of tip-candidates is
-        // retained (even though this isn't strictly necessary).
+    auto reload_all_block_indexes = [&]() EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         chainman.ResetBlockSequenceCounters();
         for (const auto& cs : chainman.m_chainstates) {
             cs->ClearBlockIndexCandidates();
             BOOST_CHECK(cs->setBlockIndexCandidates.empty());
         }
-        chainman.LoadBlockIndex();
+        BOOST_REQUIRE(chainman.LoadBlockIndex());
         for (const auto& cs : chainman.m_chainstates) {
             cs->PopulateBlockIndexCandidates();
         }
     };
 
-    // Ensure that without any assumed-valid BlockIndex entries, only the current tip is
-    // considered as a candidate.
+    // With all blocks validated, only the tip is a candidate.
+    chainman.m_blockman.WriteBlockIndexDB();
     reload_all_block_indexes();
-    BOOST_CHECK_EQUAL(cs1.setBlockIndexCandidates.size(), 1);
-    BOOST_CHECK(cs1.setBlockIndexCandidates.contains(assumed_tip));
+    BOOST_CHECK_EQUAL(chainstate.setBlockIndexCandidates.size(), 1);
+    BOOST_CHECK(chainstate.setBlockIndexCandidates.contains(tip));
 
-    // Reset some region of the chain's nStatus, removing the HAVE_DATA flag.
-    for (int i = 0; i <= cs1.m_chain.Height(); ++i) {
-        LOCK(::cs_main);
-        auto index = cs1.m_chain[i];
-
-        // Blocks with heights in range [91, 110] are marked as missing data.
-        if (i < last_assumed_valid_idx && i >= assumed_valid_start_idx) {
-            index->nStatus = BlockStatus::BLOCK_VALID_TREE;
-            index->nTx = 0;
-            index->m_chain_tx_count = 0;
-        }
-
-        ++num_indexes;
-
-        // Note the last fully-validated block as the expected validated tip.
-        if (i == (assumed_valid_start_idx - 1)) {
-            validated_tip = index;
-        }
-        // Note the last assumed valid block as the snapshot base
-        if (i == last_assumed_valid_idx - 1) {
-            assumed_base = index;
-        }
+    // Persist the gap even if validation already flushed these blocks to disk.
+    CBlockIndex* validated_tip{chainstate.m_chain[90]};
+    CBlockIndex* base{chainstate.m_chain[SNAPSHOT_DATA.height]};
+    BOOST_REQUIRE_EQUAL(base->nHeight, 110);
+    std::vector<const CBlockIndex*> missing;
+    for (int height = validated_tip->nHeight + 1; height <= base->nHeight; ++height) {
+        auto* index{chainstate.m_chain[height]};
+        index->nStatus = BlockStatus::BLOCK_VALID_TREE;
+        index->nTx = 0;
+        index->m_chain_tx_count = 0;
+        missing.push_back(index);
     }
+    chainman.m_blockman.m_block_tree_db->WriteBatchSync({}, tip->nFile, missing);
 
-    // Note: cs2's tip is not set when ActivateExistingSnapshot is called.
-    Chainstate& cs2{WITH_LOCK(::cs_main, return chainman.AddChainstate(std::make_unique<Chainstate>(nullptr, chainman.m_blockman, chainman, *assumed_base->phashBlock)))};
-
-    // Set tip of the fully validated chain to be the validated tip
-    cs1.m_chain.SetTip(*validated_tip);
-
-    // Set tip of the assume-valid-based chain to the assume-valid block
-    cs2.m_chain.SetTip(*assumed_base);
-
-    // Sanity check test variables.
-    BOOST_CHECK_EQUAL(num_indexes, 121); // 121 total blocks, including genesis
-    BOOST_CHECK_EQUAL(assumed_tip->nHeight, 120);  // original chain has height 120
-    BOOST_CHECK_EQUAL(validated_tip->nHeight, 90); // current cs1 chain has height 90
-    BOOST_CHECK_EQUAL(assumed_base->nHeight, 110); // current cs2 chain has height 110
-
-    // Regenerate cs1.setBlockIndexCandidates and cs2.setBlockIndexCandidate and
-    // check contents below.
+    Chainstate& snapshot{chainman.AddChainstate(std::make_unique<Chainstate>(nullptr, chainman.m_blockman, chainman, base->GetBlockHash()))};
+    chainstate.m_chain.SetTip(*validated_tip);
+    snapshot.m_chain.SetTip(*base);
     reload_all_block_indexes();
 
-    // The inactive chain should only have its current tip as a candidate. Specifically:
-    //
-    // - It does not have blocks 0-89 because they contain less work than the
-    //   chain tip.
-    //
-    // - It has block 90 because it has data and equal work to the chain tip,
-    //   (since it is the chain tip).
-    //
-    // - It does not have blocks 91-110 because they do not contain data.
-    //
-    // - It does not have blocks after height 110 because they are not ancestors of its target block.
-    BOOST_CHECK_EQUAL(cs1.setBlockIndexCandidates.size(), 1);
-    BOOST_CHECK_EQUAL(cs1.setBlockIndexCandidates.count(validated_tip), 1);
+    BOOST_CHECK_EQUAL(chainstate.setBlockIndexCandidates.size(), 1);
+    BOOST_CHECK(chainstate.setBlockIndexCandidates.contains(validated_tip));
 
-    // The assumed-valid tolerant chain has the assumed valid base as a
-    // candidate, but otherwise has none of the assumed-valid (which do not
-    // HAVE_DATA) blocks as candidates.
-    //
-    // Specifically:
-    // - All blocks below height 110 are not candidates, because cs2 chain tip
-    //   has height 110 and they have less work than it does.
-    //
-    // - Block 110 is a candidate even though it does not have data, because it
-    //   is the snapshot block, which is assumed valid.
-    //
-    // - Blocks 111-120 are added because they have data.
-
-    // Check that block 90 is absent
-    BOOST_CHECK_EQUAL(cs2.setBlockIndexCandidates.count(validated_tip), 0);
-    // Check that block 109 is absent
-    BOOST_CHECK_EQUAL(cs2.setBlockIndexCandidates.count(assumed_base->pprev), 0);
-    // Check that block 110 is present
-    BOOST_CHECK_EQUAL(cs2.setBlockIndexCandidates.count(assumed_base), 1);
-    // Check that block 120 is present
-    BOOST_CHECK_EQUAL(cs2.setBlockIndexCandidates.count(assumed_tip), 1);
-    // Check that 11 blocks total are present.
-    BOOST_CHECK_EQUAL(cs2.setBlockIndexCandidates.size(), num_indexes - last_assumed_valid_idx + 1);
+    // The snapshot base is a candidate even without block data, as are all its descendants.
+    BOOST_CHECK_EQUAL(snapshot.setBlockIndexCandidates.size(), 11);
+    for (auto* index{tip}; index; index = index->pprev) {
+        BOOST_CHECK_EQUAL(snapshot.setBlockIndexCandidates.contains(index), index->nHeight >= base->nHeight);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(loadblockindex_invalid_descendants, TestChain100Setup)
