@@ -14,7 +14,6 @@
 #include <consensus/amount.h>
 #include <cuckoocache.h>
 #include <deploymentstatus.h>
-#include <kernel/chain.h>
 #include <kernel/chainparams.h>
 #include <kernel/chainstatemanager_opts.h>
 #include <kernel/cs_main.h> // IWYU pragma: export
@@ -59,9 +58,6 @@ class DisconnectedBlockTransactions;
 struct PrecomputedTransactionData;
 struct LockPoints;
 struct AssumeutxoData;
-namespace kernel {
-struct ChainstateRole;
-} // namespace kernel
 namespace node {
 class SnapshotMetadata;
 } // namespace node
@@ -581,12 +577,6 @@ public:
 
     //! Return path to chainstate leveldb directory.
     fs::path StoragePath() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Return the current role of the chainstate. See `ChainstateManager`
-    //! documentation for a description of the different types of chainstates.
-    //!
-    //! @sa ChainstateRole
-    kernel::ChainstateRole GetRole() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
      * Initialize the CoinsViews UTXO set database management data structures. The in-memory
