@@ -4868,9 +4868,13 @@ bool Chainstate::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& in
 
 bool Chainstate::ReplayBlocks()
 {
+    return ReplayBlocks(WITH_LOCK(::cs_main, return CoinsDB()));
+}
+
+bool Chainstate::ReplayBlocks(CCoinsView& db)
+{
     LOCK(cs_main);
 
-    CCoinsView& db = this->CoinsDB();
     CCoinsViewCache cache(&db);
 
     std::vector<uint256> hashHeads = db.GetHeadBlocks();
