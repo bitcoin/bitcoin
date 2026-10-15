@@ -21,12 +21,14 @@
 #include <uint256.h>
 #include <util/byte_units.h>
 #include <util/result.h>
+#include <util/signalinterrupt.h>
 #include <util/vector.h>
 #include <validation.h>
 #include <validationinterface.h>
 
 #include <tinyformat.h>
 
+#include <cstdlib>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -825,6 +827,13 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_completion, SnapshotTestSetup
     BOOST_CHECK_EQUAL(prune_range.first, 111);
     BOOST_CHECK_EQUAL(prune_range.second, 0);
 
+    BOOST_REQUIRE(m_interrupt());
+    res = WITH_LOCK(::cs_main, return chainman.MaybeValidateSnapshot(validated_cs, active_cs));
+    BOOST_CHECK_EQUAL(res, SnapshotCompletionResult::STATS_FAILED); // TODO: distinguish interruption from a validation failure.
+    BOOST_CHECK(WITH_LOCK(::cs_main, return active_cs.m_assumeutxo == Assumeutxo::UNVALIDATED));
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
+    BOOST_REQUIRE(m_interrupt.reset());
+
     res = WITH_LOCK(::cs_main, return chainman.MaybeValidateSnapshot(validated_cs, active_cs));
     BOOST_CHECK_EQUAL(res, SnapshotCompletionResult::SUCCESS);
     BOOST_CHECK(chainman.ActivateBestChains());
@@ -910,6 +919,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_completion_hash_mismatch, Sna
 
     {
         ASSERT_DEBUG_LOG("failed to validate the -assumeutxo snapshot state");
+        // TODO: Reconnect the last block through ActivateBestChain once a mismatch no longer aborts in CheckBlockIndex.
         res = WITH_LOCK(::cs_main, return chainman.MaybeValidateSnapshot(validation_chainstate, unvalidated_cs));
         BOOST_CHECK_EQUAL(res, SnapshotCompletionResult::HASH_MISMATCH);
     }
