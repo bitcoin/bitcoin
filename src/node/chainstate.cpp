@@ -163,14 +163,6 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
     chainman.m_total_coinsdb_cache = cache_sizes.coins_db;
 
     chainman.InitializeChainstate(options.mempool);
-    Chainstate* assumeutxo_cs{chainman.LoadAssumeutxoChainstate()};
-
-    if (assumeutxo_cs && options.wipe_chainstate_db) {
-        LogInfo("[snapshot] deleting snapshot chainstate due to reindexing");
-        if (!chainman.DeleteChainstate(*assumeutxo_cs)) {
-            return {ChainstateLoadStatus::FAILURE_FATAL, Untranslated("Couldn't remove snapshot chainstate.")};
-        }
-    }
 
     return CompleteChainstateInitialization(chainman, options);
 }
