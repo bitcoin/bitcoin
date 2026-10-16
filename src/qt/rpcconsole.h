@@ -61,8 +61,6 @@ public:
 #endif // ENABLE_WALLET
 
     enum MessageClass {
-        MC_ERROR,
-        MC_DEBUG,
         CMD_REQUEST,
         CMD_REPLY,
         CMD_ERROR
