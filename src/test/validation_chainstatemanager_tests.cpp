@@ -3,7 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
 #include <chainparams.h>
+#include <coins.h>
 #include <consensus/validation.h>
+#include <dbwrapper.h>
+#include <node/chainstate.h>
 #include <node/chainstatemanager_args.h>
 #include <node/kernel_notifications.h>
 #include <node/mining_types.h>
@@ -14,6 +17,7 @@
 #include <test/util/mining.h>
 #include <test/util/setup_common.h>
 #include <test/util/validation.h>
+#include <txdb.h>
 #include <uint256.h>
 #include <util/byte_units.h>
 #include <util/result.h>
@@ -111,6 +115,57 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_ibd_exit_after_loading_blocks, ChainTe
             }
         }
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(loadblockindex_unfinished_snapshot, RegTestingSetup)
+{
+    for (int i = 0; i < 2; ++i) MineBlock(m_node, {});
+
+    const auto& chainman{*m_node.chainman};
+    LOCK(::cs_main);
+    const auto& chain{chainman.ActiveChain()};
+    const auto* genesis{chain.Genesis()};
+    const DBParams coins_db_params{.path = chainman.ActiveChainstate().StoragePath(), .cache_bytes = 0};
+    {
+        CCoinsViewDB db{coins_db_params, {}};
+        CCoinsViewCache cache{&db};
+        cache.SetBestBlock(genesis->GetBlockHash());
+        cache.Flush();
+    }
+
+    const auto load_index{[&](const std::vector<const CBlockIndex*>& records, bool wipe_chainstate_db) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        ChainstateManager reload{chainman.m_interrupt, chainman.m_options, {
+            .chainparams = chainman.GetParams(),
+            .blocks_dir = m_args.GetBlocksDirPath(),
+            .notifications = *m_node.notifications,
+            .block_tree_db_params = {.path = {}, .cache_bytes = 0, .memory_only = true},
+        }};
+        reload.m_blockman.m_block_tree_db->WriteBatchSync({}, /*nLastFile=*/0, records);
+        node::ChainstateLoadOptions options;
+        options.wipe_chainstate_db = wipe_chainstate_db;
+        return node::LoadChainstate(reload, m_kernel_cache_sizes, options);
+    }};
+
+    // Genesis need not be chain-valid for its first child to be fully validated.
+    BOOST_CHECK(std::get<0>(load_index({genesis, chain[1]}, /*wipe_chainstate_db=*/false)) == node::ChainstateLoadStatus::SUCCESS);
+
+    const auto check_reindex_required{[&](const std::vector<const CBlockIndex*>& records) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        for (bool wipe_chainstate_db : {false, true}) {
+            const auto [status, error]{load_index(records, wipe_chainstate_db)};
+            BOOST_CHECK(status == node::ChainstateLoadStatus::FAILURE_INCOMPATIBLE_DB);
+            BOOST_CHECK_EQUAL(error.original, "Block index contains unfinished AssumeUTXO validation. Please restart with -reindex to rebuild the block index.");
+        }
+    }};
+
+    // v27 kept the transaction count on a header without the block data.
+    CDiskBlockIndex base{chain[1]};
+    base.nStatus = BLOCK_VALID_TREE;
+    BOOST_REQUIRE(base.nTx > 0);
+    check_reindex_required({genesis, &base});
+    base.nTx = 0; // Later imports could connect a child while its parent was still only a header.
+    check_reindex_required({genesis, &base, chain[2]});
+    // Even -reindex-chainstate must reject this index before wiping the coins database.
+    BOOST_CHECK_EQUAL((CCoinsViewDB{coins_db_params, {}}).GetBestBlock(), genesis->GetBlockHash());
 }
 
 BOOST_FIXTURE_TEST_CASE(loadblockindex_invalid_descendants, TestChain100Setup)

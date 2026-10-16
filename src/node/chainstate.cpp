@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <utility>
 #include <vector>
 
 using kernel::CacheSizes;
@@ -50,6 +51,18 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         // If the loaded chain has a wrong genesis, bail out immediately
         // (we're likely using a testnet datadir, or the other way around).
         return {ChainstateLoadStatus::FAILURE_INCOMPATIBLE_DB, _("Incorrect or no genesis block found. Wrong datadir for network?")};
+    }
+
+    for (const auto& [hash, block] : chainman.BlockIndex()) {
+        const auto validity{block.nStatus & BLOCK_VALID_MASK};
+        // Older snapshot imports set nTx on headers whose transactions were never downloaded.
+        const bool assumed_tx_count{block.nTx > 0 && validity < BLOCK_VALID_TRANSACTIONS};
+        // Genesis is never connected, so its validity need not reach BLOCK_VALID_CHAIN.
+        const bool assumed_parent{block.nHeight > 1 && block.pprev && validity >= BLOCK_VALID_CHAIN &&
+                                  (block.pprev->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_CHAIN};
+        if (assumed_tx_count || assumed_parent) {
+            return {ChainstateLoadStatus::FAILURE_INCOMPATIBLE_DB, _("Block index contains unfinished AssumeUTXO validation. Please restart with -reindex to rebuild the block index.")};
+        }
     }
 
     // Check for changed -prune state.  What we are concerned about is a user who has pruned blocks
