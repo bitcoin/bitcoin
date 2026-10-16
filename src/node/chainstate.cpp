@@ -15,22 +15,20 @@
 #include <txdb.h>
 #include <uint256.h>
 #include <util/byte_units.h>
-#include <util/fs.h>
 #include <util/log.h>
 #include <util/signalinterrupt.h>
 #include <util/time.h>
 #include <util/translation.h>
 #include <validation.h>
 
-#include <algorithm>
 #include <cassert>
 #include <utility>
-#include <vector>
 
 using kernel::CacheSizes;
 
 namespace node {
-// Complete initialization of chainstates after the initial call has been made
+// TODO: Fold this into LoadChainstate() now that startup only initializes one chainstate.
+// Complete initialization of the chainstate after the initial call has been made
 // to ChainstateManager::InitializeChainstate().
 static ChainstateLoadResult CompleteChainstateInitialization(
     ChainstateManager& chainman,
@@ -79,63 +77,60 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         return {ChainstateLoadStatus::FAILURE, _("Error initializing block database")};
     }
 
-    auto is_coinsview_empty = [&](Chainstate& chainstate) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-        return options.wipe_chainstate_db || chainstate.CoinsTip().GetBestBlock().IsNull();
-    };
-
     assert(chainman.m_total_coinstip_cache > 0);
     assert(chainman.m_total_coinsdb_cache > 0);
 
     // At this point we're either in reindex or we've loaded a useful
     // block tree into BlockIndex()!
 
-    {
-        Chainstate* chainstate{&chainman.CurrentChainstate()};
-        LogInfo("Initializing chainstate %s", chainstate->ToString());
+    Chainstate& chainstate{chainman.ActiveChainstate()};
+    LogInfo("Initializing chainstate %s", chainstate.ToString());
 
-        try {
-            chainstate->InitCoinsDB(
-                /*cache_size_bytes=*/chainman.m_total_coinsdb_cache,
-                /*in_memory=*/options.coins_db_in_memory,
-                /*should_wipe=*/options.wipe_chainstate_db);
-        } catch (dbwrapper_error& err) {
-            LogError("%s\n", err.what());
-            return {ChainstateLoadStatus::FAILURE, _("Error opening coins database")};
-        }
-
-        if (options.coins_error_cb) {
-            chainstate->CoinsErrorCatcher().AddReadErrCallback(options.coins_error_cb);
-        }
-
-        // Refuse to load unsupported database format.
-        // This is a no-op if we cleared the coinsviewdb with -reindex or -reindex-chainstate
-        if (chainstate->CoinsDB().NeedsUpgrade()) {
-            return {ChainstateLoadStatus::FAILURE_INCOMPATIBLE_DB, _("Unsupported chainstate database format found. "
-                                                                     "Please restart with -reindex-chainstate. This will "
-                                                                     "rebuild the chainstate database.")};
-        }
-
-        // ReplayBlocks is a no-op if we cleared the coinsviewdb with -reindex or -reindex-chainstate
-        if (!chainstate->ReplayBlocks()) {
-            return {ChainstateLoadStatus::FAILURE, _("Unable to replay blocks. You will need to rebuild the database using -reindex-chainstate.")};
-        }
-
-        // The on-disk coinsdb is now in a good state, create the cache
-        chainstate->InitCoinsCache(chainman.m_total_coinstip_cache);
-        assert(chainstate->CanFlushToDisk());
-
-        if (!is_coinsview_empty(*chainstate)) {
-            // LoadChainTip initializes the chain based on CoinsTip()'s best block
-            if (!chainstate->LoadChainTip()) {
-                return {ChainstateLoadStatus::FAILURE, _("Error initializing block database")};
-            }
-            assert(chainstate->m_chain.Tip() != nullptr);
-        }
+    try {
+        chainstate.InitCoinsDB(
+            /*cache_size_bytes=*/chainman.m_total_coinsdb_cache,
+            /*in_memory=*/options.coins_db_in_memory,
+            /*should_wipe=*/options.wipe_chainstate_db);
+    } catch (dbwrapper_error& err) {
+        LogError("%s\n", err.what());
+        return {ChainstateLoadStatus::FAILURE, _("Error opening coins database")};
     }
 
-    chainman.CurrentChainstate().PopulateBlockIndexCandidates();
+    if (options.coins_error_cb) {
+        chainstate.CoinsErrorCatcher().AddReadErrCallback(options.coins_error_cb);
+    }
 
-    if (chainman.CurrentChainstate().NeedsRedownload()) {
+    // Refuse to load unsupported database format.
+    // This is a no-op if we cleared the coinsviewdb with -reindex or -reindex-chainstate
+    if (chainstate.CoinsDB().NeedsUpgrade()) {
+        return {ChainstateLoadStatus::FAILURE_INCOMPATIBLE_DB, _("Unsupported chainstate database format found. "
+                                                                 "Please restart with -reindex-chainstate. This will "
+                                                                 "rebuild the chainstate database.")};
+    }
+
+    // ReplayBlocks is a no-op if we cleared the coinsviewdb with -reindex or -reindex-chainstate
+    if (!chainstate.ReplayBlocks()) {
+        return {ChainstateLoadStatus::FAILURE, _("Unable to replay blocks. You will need to rebuild the database using -reindex-chainstate.")};
+    }
+
+    // The on-disk coinsdb is now in a good state, create the cache
+    chainstate.InitCoinsCache(chainman.m_total_coinstip_cache);
+    assert(chainstate.CanFlushToDisk());
+
+    if (!options.wipe_chainstate_db && !chainstate.CoinsTip().GetBestBlock().IsNull()) {
+        // LoadChainTip initializes the chain based on CoinsTip()'s best block
+        if (!chainstate.LoadChainTip()) {
+            return {ChainstateLoadStatus::FAILURE, _("Error initializing block database")};
+        }
+        assert(chainstate.m_chain.Tip() != nullptr);
+    }
+
+    // Populate setBlockIndexCandidates after LoadChainTip() has finished
+    // modifying nSequenceId. Because nSequenceId is used in the
+    // set's comparator, changing it while blocks are in the set would be UB.
+    chainstate.PopulateBlockIndexCandidates();
+
+    if (chainstate.NeedsRedownload()) {
         return {ChainstateLoadStatus::FAILURE, strprintf(_("Witness data for blocks after height %d requires validation. Please restart with -reindex."),
                                                          chainman.GetConsensus().SegwitHeight)};
     };
@@ -173,14 +168,6 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
     chainman.m_total_coinsdb_cache = cache_sizes.coins_db;
 
     chainman.InitializeChainstate(options.mempool);
-    Chainstate* assumeutxo_cs{chainman.LoadAssumeutxoChainstate()};
-
-    if (assumeutxo_cs && options.wipe_chainstate_db) {
-        LogInfo("[snapshot] deleting snapshot chainstate due to reindexing");
-        if (!chainman.DeleteChainstate(*assumeutxo_cs)) {
-            return {ChainstateLoadStatus::FAILURE_FATAL, Untranslated("Couldn't remove snapshot chainstate.")};
-        }
-    }
 
     return CompleteChainstateInitialization(chainman, options);
 }
@@ -189,7 +176,7 @@ ChainstateLoadResult VerifyLoadedChainstate(ChainstateManager& chainman, const C
 {
     LOCK(cs_main);
 
-    Chainstate& chainstate{chainman.CurrentChainstate()};
+    Chainstate& chainstate{chainman.ActiveChainstate()};
     if (options.wipe_chainstate_db || chainstate.CoinsTip().GetBestBlock().IsNull()) {
         return {ChainstateLoadStatus::SUCCESS, {}};
     }
