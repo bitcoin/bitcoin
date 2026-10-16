@@ -3070,7 +3070,7 @@ static RPCMethod dumptxoutset()
         "For deep rollbacks, make sure to use no RPC timeout (bitcoin-cli -rpcclienttimeout=0) as it may take several minutes.",
         {
             {"path", RPCArg::Type::STR, RPCArg::Optional::NO, "Path to the output file. If relative, will be prefixed by datadir."},
-            {"type", RPCArg::Type::STR, RPCArg::Default(""), "The type of snapshot to create. Can be \"latest\" to create a snapshot of the current UTXO set or \"rollback\" to temporarily roll back the state of the node to a historical block before creating the snapshot of a historical UTXO set. This parameter can be omitted if a separate \"rollback\" named parameter is specified indicating the height or hash of a specific historical block. If \"rollback\" is specified and separate \"rollback\" named parameter is not specified, this will roll back to the snapshot block supported by -loadtxoutset."},
+            {"type", RPCArg::Type::STR, RPCArg::Default(""), "Use \"latest\" for the current UTXO set or \"rollback\" for the height or block hash specified by the rollback option. The type can be omitted when the rollback option is provided."},
             {"options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "",
                 {
                     {"rollback", RPCArg::Type::NUM, RPCArg::Optional::OMITTED,
@@ -3093,7 +3093,6 @@ static RPCMethod dumptxoutset()
         },
         RPCExamples{
             HelpExampleCli("-rpcclienttimeout=0 dumptxoutset", "utxo.dat latest") +
-            HelpExampleCli("-rpcclienttimeout=0 dumptxoutset", "utxo.dat rollback") +
             HelpExampleCli("-rpcclienttimeout=0 -named dumptxoutset", R"(utxo.dat rollback=853456)") +
             HelpExampleCli("-rpcclienttimeout=0 -named dumptxoutset", R"(utxo.dat rollback=853456 in_memory=true)")
         },
@@ -3110,11 +3109,11 @@ static RPCMethod dumptxoutset()
         }
         target_index = ParseHashOrHeight(options["rollback"], *node.chainman);
     } else if (snapshot_type == "rollback") {
-        target_index = ParseHashOrHeight(node.chainman->GetParams().Assumeutxo().height, *node.chainman);
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "The \"rollback\" snapshot type requires the rollback option");
     } else if (snapshot_type == "latest") {
         target_index = tip;
     } else {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid snapshot type \"%s\" specified. Please specify \"rollback\" or \"latest\"", snapshot_type));
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid snapshot type \"%s\" specified. Please specify \"latest\" or provide a rollback height or hash", snapshot_type));
     }
 
     const ArgsManager& args{EnsureAnyArgsman(request.context)};
