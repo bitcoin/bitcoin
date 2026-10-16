@@ -87,7 +87,9 @@ class DumptxoutsetTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, 'Invalid snapshot type "latest" specified with rollback option',
                                 node.dumptxoutset, 'utxos.dat', "latest", {"rollback": out['base_height']})
         assert_raises_rpc_error(
-            -8, 'Invalid snapshot type "bogus" specified. Please specify "rollback" or "latest"', node.dumptxoutset, 'utxos.dat', "bogus")
+            -8, 'Invalid snapshot type "bogus" specified. Please specify "latest" or provide a rollback height or hash', node.dumptxoutset, 'utxos.dat', "bogus")
+        assert_raises_rpc_error(
+            -8, 'The "rollback" snapshot type requires the rollback option', node.dumptxoutset, 'utxos.dat', "rollback")
 
 
 if __name__ == '__main__':

@@ -11,7 +11,7 @@ from test_framework.compressor import compress_amount
 from test_framework.messages import MAGIC_BYTES, MAX_MONEY, ser_varint
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
-from test_framework.util import assert_equal, assert_raises_rpc_error, ensure_for, sha256sum_file
+from test_framework.util import assert_equal, assert_raises_rpc_error, ensure_for
 from test_framework.wallet import MiniWallet
 
 
@@ -195,8 +195,6 @@ class AssumeutxoTest(BitcoinTestFramework):
                 self.generate(source, 1, sync_fun=self.no_op)
 
         snapshot = source.dumptxoutset("utxos.dat", "latest")
-        rollback = source.dumptxoutset("rollback.dat", "rollback")
-        assert_equal(sha256sum_file(snapshot['path']), sha256sum_file(rollback['path']))
         self.test_headers_not_synced(snapshot['path'])
         for height in range(1, SNAPSHOT_BASE_HEIGHT + 1):
             header = source.getblockheader(source.getblockhash(height), False)

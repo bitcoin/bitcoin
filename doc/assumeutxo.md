@@ -69,7 +69,7 @@ comparing the hash.
 Example usage:
 
 ```
-$ bitcoin-cli -rpcclienttimeout=0 dumptxoutset /path/to/output rollback
+$ bitcoin-cli -rpcclienttimeout=0 -named dumptxoutset /path/to/output rollback=965000
 ```
 
 Rollback operates on a temporary copy of the UTXO set and can take several minutes.
