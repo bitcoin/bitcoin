@@ -157,7 +157,7 @@ ChainstateLoadResult VerifyLoadedChainstate(ChainstateManager& chainman, const C
 {
     LOCK(cs_main);
 
-    Chainstate& chainstate{chainman.CurrentChainstate()};
+    Chainstate& chainstate{chainman.ActiveChainstate()};
     if (options.wipe_chainstate_db || chainstate.CoinsTip().GetBestBlock().IsNull()) {
         return {ChainstateLoadStatus::SUCCESS, {}};
     }
