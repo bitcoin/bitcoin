@@ -930,18 +930,10 @@ public:
     //                                  constructor
     Chainstate& InitializeChainstate(CTxMemPool* mempool) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
-    //! Return current chainstate targeting the most-work, network tip.
-    Chainstate& CurrentChainstate() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
-    {
-        return *Assert(m_chainstate);
-    }
-
-    //! Alternatives to CurrentChainstate() used by older code to query latest
-    //! chainstate information without locking cs_main. Newer code should avoid
-    //! querying ChainstateManager and use Chainstate objects directly, or
-    //! should use CurrentChainstate() instead.
+    //! Accessors used by older code to query the active chainstate. Newer code
+    //! should avoid querying ChainstateManager and use Chainstate objects directly.
     //! @{
-    Chainstate& ActiveChainstate() const;
+    Chainstate& ActiveChainstate() const { return *Assert(m_chainstate); }
     CChain& ActiveChain() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex()) { return ActiveChainstate().m_chain; }
     int ActiveHeight() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex()) { return ActiveChain().Height(); }
     CBlockIndex* ActiveTip() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex()) { return ActiveChain().Tip(); }
@@ -1099,8 +1091,6 @@ public:
      *  information. */
     void ReportHeadersPresync(int64_t height, int64_t timestamp);
 
-    void ResetChainstates() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
     //! Call ActivateBestChain() on the active chainstate.
     util::Result<void> ActivateBestChains() LOCKS_EXCLUDED(::cs_main);
 
@@ -1117,8 +1107,8 @@ public:
 
     ~ChainstateManager();
 
-    //! Never replaced, so references to it stay valid.
-    std::unique_ptr<Chainstate> m_chainstate GUARDED_BY(::cs_main);
+    /// The chainstate is initialized before use and never replaced during normal operation.
+    std::unique_ptr<Chainstate> m_chainstate;
 };
 
 /** Deployment* info via ChainstateManager */
