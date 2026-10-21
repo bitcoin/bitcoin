@@ -99,8 +99,6 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
     // At this point we're either in reindex or we've loaded a useful
     // block tree into BlockIndex()!
 
-    LogInfo("Initializing chainstate %s", chainstate.ToString());
-
     try {
         chainstate.InitCoinsDB(
             /*cache_size_bytes=*/cache_sizes.coins_db,
