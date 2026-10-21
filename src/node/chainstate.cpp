@@ -27,14 +27,29 @@
 using kernel::CacheSizes;
 
 namespace node {
-// TODO: Fold this into LoadChainstate() now that startup only initializes one chainstate.
-// Complete initialization of the chainstate after the initial call has been made
-// to ChainstateManager::InitializeChainstate().
-static ChainstateLoadResult CompleteChainstateInitialization(
-    ChainstateManager& chainman,
-    const CacheSizes& cache_sizes,
-    const ChainstateLoadOptions& options) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSizes& cache_sizes,
+                                    const ChainstateLoadOptions& options)
 {
+    if (!chainman.AssumedValidBlock().IsNull()) {
+        LogInfo("Assuming ancestors of block %s have valid signatures.", chainman.AssumedValidBlock().GetHex());
+    } else {
+        LogInfo("Validating signatures for all blocks.");
+    }
+    LogInfo("Setting nMinimumChainWork=%s", chainman.MinimumChainWork().GetHex());
+    if (chainman.MinimumChainWork() < UintToArith256(chainman.GetConsensus().nMinimumChainWork)) {
+        LogWarning("nMinimumChainWork set below default value of %s", chainman.GetConsensus().nMinimumChainWork.GetHex());
+    }
+    if (chainman.m_blockman.GetPruneTarget() == BlockManager::PRUNE_TARGET_MANUAL) {
+        LogInfo("Block pruning enabled. Use RPC call pruneblockchain(height) to manually prune block and undo files.");
+    } else if (chainman.m_blockman.GetPruneTarget()) {
+        LogInfo("Prune configured to target %u MiB on disk for block and undo files.",
+                chainman.m_blockman.GetPruneTarget() / 1_MiB);
+    }
+
+    LOCK(cs_main);
+
+    Chainstate& chainstate{chainman.InitializeChainstate(options.mempool)};
+
     if (chainman.m_interrupt) return {ChainstateLoadStatus::INTERRUPTED, {}};
 
     // LoadBlockIndex will load m_have_pruned if we've ever removed a
@@ -84,7 +99,6 @@ static ChainstateLoadResult CompleteChainstateInitialization(
     // At this point we're either in reindex or we've loaded a useful
     // block tree into BlockIndex()!
 
-    Chainstate& chainstate{chainman.ActiveChainstate()};
     LogInfo("Initializing chainstate %s", chainstate.ToString());
 
     try {
@@ -137,32 +151,6 @@ static ChainstateLoadResult CompleteChainstateInitialization(
     };
 
     return {ChainstateLoadStatus::SUCCESS, {}};
-}
-
-ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSizes& cache_sizes,
-                                    const ChainstateLoadOptions& options)
-{
-    if (!chainman.AssumedValidBlock().IsNull()) {
-        LogInfo("Assuming ancestors of block %s have valid signatures.", chainman.AssumedValidBlock().GetHex());
-    } else {
-        LogInfo("Validating signatures for all blocks.");
-    }
-    LogInfo("Setting nMinimumChainWork=%s", chainman.MinimumChainWork().GetHex());
-    if (chainman.MinimumChainWork() < UintToArith256(chainman.GetConsensus().nMinimumChainWork)) {
-        LogWarning("nMinimumChainWork set below default value of %s", chainman.GetConsensus().nMinimumChainWork.GetHex());
-    }
-    if (chainman.m_blockman.GetPruneTarget() == BlockManager::PRUNE_TARGET_MANUAL) {
-        LogInfo("Block pruning enabled. Use RPC call pruneblockchain(height) to manually prune block and undo files.");
-    } else if (chainman.m_blockman.GetPruneTarget()) {
-        LogInfo("Prune configured to target %u MiB on disk for block and undo files.",
-                chainman.m_blockman.GetPruneTarget() / 1_MiB);
-    }
-
-    LOCK(cs_main);
-
-    chainman.InitializeChainstate(options.mempool);
-
-    return CompleteChainstateInitialization(chainman, cache_sizes, options);
 }
 
 ChainstateLoadResult VerifyLoadedChainstate(ChainstateManager& chainman, const ChainstateLoadOptions& options)
