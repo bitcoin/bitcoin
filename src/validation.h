@@ -540,32 +540,24 @@ protected:
     Mutex m_chainstate_mutex;
 
     //! Optional mempool that is kept in sync with the chain.
-    //! Only the active chainstate has a mempool.
     CTxMemPool* m_mempool;
 
     //! Manages the UTXO set, which is a reflection of the contents of `m_chain`.
     std::unique_ptr<CoinsViews> m_coins_views;
 
-    //! Cached result of LookupBlockIndex(*m_from_snapshot_blockhash)
-    mutable const CBlockIndex* m_cached_snapshot_base GUARDED_BY(::cs_main){nullptr};
-
     std::optional<const char*> m_last_script_check_reason_logged GUARDED_BY(::cs_main){};
 
 public:
-    //! Reference to a BlockManager instance which itself is shared across all
-    //! Chainstate instances.
+    //! Block storage and metadata independent of the chainstate.
     node::BlockManager& m_blockman;
 
-    //! The chainstate manager that owns this chainstate. The reference is
-    //! necessary so that this instance can check whether it is the active
-    //! chainstate within deeply nested method calls.
+    //! The chainstate manager that owns this chainstate.
     ChainstateManager& m_chainman;
 
     explicit Chainstate(
         CTxMemPool* mempool,
         node::BlockManager& blockman,
-        ChainstateManager& chainman,
-        std::optional<uint256> from_snapshot_blockhash = std::nullopt);
+        ChainstateManager& chainman);
 
     //! Return path to chainstate leveldb directory.
     fs::path StoragePath() const;
@@ -598,25 +590,11 @@ public:
     CChain m_chain;
 
     /**
-     * The blockhash which is the base of the snapshot this chainstate was created from.
-     *
-     * std::nullopt if this chainstate was not created from a snapshot.
-     */
-    std::optional<uint256> m_from_snapshot_blockhash;
-
-    /**
-     * The base of the snapshot this chainstate was created from.
-     *
-     * nullptr if this chainstate was not created from a snapshot.
-     */
-    const CBlockIndex* SnapshotBase() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    /**
      * The set of all CBlockIndex entries that have as much work as our current
      * tip or more, and transaction data needed to be validated (with
      * BLOCK_VALID_TRANSACTIONS for each block and its parents back to the
-     * genesis block or an assumeutxo snapshot block). Entries may be failed,
-     * though, and pruning nodes may be missing the data for the block.
+     * genesis block). Entries may be failed, though, and pruning nodes may be
+     * missing the data for the block.
      */
     std::set<CBlockIndex*, node::CBlockIndexWorkComparator> setBlockIndexCandidates;
 
@@ -821,8 +799,9 @@ protected:
 };
 
 /**
- * The manager owns one active chainstate. A snapshot import verifies the coins
- * in a temporary chainstate before transferring them to the active one.
+ * Interface for managing the \ref Chainstate object, which is associated with
+ * the chainstate subdirectory in the data directory and contains the UTXO set
+ * for the current best chain.
  */
 class ChainstateManager
 {
@@ -853,8 +832,7 @@ private:
     //! A queue for script verifications that have to be performed by worker threads.
     CCheckQueue<CScriptCheck> m_script_check_queue;
 
-    //! Timers and counters used for benchmarking validation in both background
-    //! and active chainstates.
+    //! Timers and counters used for benchmarking validation.
     SteadyClock::duration GUARDED_BY(::cs_main) time_check{};
     SteadyClock::duration GUARDED_BY(::cs_main) time_forks{};
     SteadyClock::duration GUARDED_BY(::cs_main) time_connect{};
@@ -912,8 +890,7 @@ public:
     const util::SignalInterrupt& m_interrupt;
     //! Validate options before constructing m_blockman, which may modify storage.
     const Options m_options;
-    //! A single BlockManager instance is shared across each constructed
-    //! chainstate to avoid duplicating block metadata.
+    //! Block metadata and storage for the chainstate.
     node::BlockManager m_blockman;
 
     /** Determine the potential consensus script flags for blocks in a chain */
@@ -967,7 +944,7 @@ public:
     //!
     //! @param[in] mempool              The mempool to pass to the chainstate
     //                                  constructor
-    Chainstate& InitializeChainstate(CTxMemPool* mempool, std::optional<uint256> from_snapshot_blockhash = std::nullopt) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    Chainstate& InitializeChainstate(CTxMemPool* mempool) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Return current chainstate targeting the most-work, network tip.
     Chainstate& CurrentChainstate() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
@@ -1013,10 +990,7 @@ public:
     /** Check whether we are doing an initial block download (synchronizing from disk or network) */
     bool IsInitialBlockDownload() const noexcept;
 
-    /** Guess verification progress (as a fraction between 0.0=genesis and 1.0=current tip).
-    * This is also the case in the assumeutxo context, meaning that the progress reported for
-    * the snapshot chainstate may suggest that all historical blocks have already been verified
-    * even though that may not actually be the case. */
+    /** Guess verification progress (as a fraction between 0.0=genesis and 1.0=current tip). */
     double GuessVerificationProgress(const CBlockIndex* pindex) const EXCLUSIVE_LOCKS_REQUIRED(GetMutex());
 
     /**
