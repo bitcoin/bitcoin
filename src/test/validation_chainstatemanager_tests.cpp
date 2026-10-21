@@ -16,11 +16,11 @@
 #include <test/util/logging.h>
 #include <test/util/mining.h>
 #include <test/util/setup_common.h>
-#include <test/util/validation.h>
 #include <txdb.h>
 #include <uint256.h>
 #include <util/byte_units.h>
 #include <util/result.h>
+#include <util/time.h>
 #include <util/translation.h>
 #include <util/vector.h>
 #include <validation.h>
@@ -41,8 +41,6 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager, RegTestingSetup)
     const auto notified_tip{WITH_LOCK(m_node.notifications->m_tip_block_mutex, return m_node.notifications->TipBlock())};
 
     LOCK(manager.GetMutex());
-    BOOST_CHECK(!chainstate.m_from_snapshot_blockhash);
-    BOOST_CHECK_EQUAL(&manager.CurrentChainstate(), &chainstate);
     BOOST_CHECK_EQUAL(&manager.ActiveChain(), &chainstate.m_chain);
     BOOST_CHECK_EQUAL(manager.ActiveHeight(), 2);
     auto* tip{manager.ActiveTip()};
@@ -83,6 +81,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_ibd_exit_after_loading_blocks, ChainTe
 {
     CBlockIndex tip;
     ChainstateManager& chainman{*Assert(m_node.chainman)};
+    SetMockTime(Now<NodeSeconds>());
     auto apply{[&](bool cached_is_ibd, bool loading_blocks, bool tip_exists, bool enough_work, bool tip_recent) {
         LOCK(::cs_main);
         chainman.ResetChainstates();

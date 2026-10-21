@@ -29,7 +29,6 @@
 #include <kernel/warning.h>
 #include <logging/timer.h>
 #include <node/blockstorage.h>
-#include <node/utxo_snapshot.h>
 #include <policy/ephemeral_policy.h>
 #include <policy/policy.h>
 #include <policy/rbf.h>
@@ -1853,27 +1852,14 @@ void CoinsViews::InitCache(int32_t prevoutfetch_threads)
 Chainstate::Chainstate(
     CTxMemPool* mempool,
     BlockManager& blockman,
-    ChainstateManager& chainman,
-    std::optional<uint256> from_snapshot_blockhash)
+    ChainstateManager& chainman)
     : m_mempool(mempool),
       m_blockman(blockman),
-      m_chainman(chainman),
-      m_from_snapshot_blockhash(from_snapshot_blockhash) {}
+      m_chainman(chainman) {}
 
 fs::path Chainstate::StoragePath() const
 {
-    fs::path path{m_chainman.m_options.datadir / "chainstate"};
-    if (m_from_snapshot_blockhash) {
-        path += node::SNAPSHOT_CHAINSTATE_SUFFIX;
-    }
-    return path;
-}
-
-const CBlockIndex* Chainstate::SnapshotBase() const
-{
-    if (!m_from_snapshot_blockhash) return nullptr;
-    if (!m_cached_snapshot_base) m_cached_snapshot_base = Assert(m_chainman.m_blockman.LookupBlockIndex(*m_from_snapshot_blockhash));
-    return m_cached_snapshot_base;
+    return m_chainman.m_options.datadir / "chainstate";
 }
 
 void Chainstate::InitCoinsDB(
@@ -2937,12 +2923,6 @@ void Chainstate::UpdateTip(const CBlockIndex* pindexNew)
     AssertLockHeld(::cs_main);
     const auto& coins_tip = this->CoinsTip();
 
-    // The remainder of the function isn't relevant if we are not acting on
-    // the active chainstate, so return if need be.
-    if (this != &m_chainman.ActiveChainstate()) {
-        return;
-    }
-
     // New best block
     if (m_mempool) {
         m_mempool->AddTransactionsUpdated(1);
@@ -3123,14 +3103,12 @@ bool Chainstate::ConnectTip(
     if (!FlushStateToDisk(state, FlushStateMode::IF_NEEDED)) {
         return false;
     }
-    if (!m_from_snapshot_blockhash) {
-        const auto& data{m_chainman.GetParams().Assumeutxo()};
-        if (data.height == pindexNew->nHeight && data.blockhash == pindexNew->GetBlockHash()) {
-            if (!FlushStateToDisk(state, FlushStateMode::FORCE_SYNC)) return false;
-            const auto result{VerifyAssumeutxoData(CoinsDB(), m_blockman, m_chainman.m_interrupt, data.hash_serialized)};
-            if (result == AssumeutxoVerificationResult::FAILED) {
-                m_chainman.GetNotifications().warningSet(kernel::Warning::ASSUMEUTXO_CHECK_FAILED, strprintf(_("Failed to verify the AssumeUTXO commitment at height %d. Please report this problem."), data.height));
-            }
+    const auto& data{m_chainman.GetParams().Assumeutxo()};
+    if (data.height == pindexNew->nHeight && data.blockhash == pindexNew->GetBlockHash()) {
+        if (!FlushStateToDisk(state, FlushStateMode::FORCE_SYNC)) return false;
+        const auto result{VerifyAssumeutxoData(CoinsDB(), m_blockman, m_chainman.m_interrupt, data.hash_serialized)};
+        if (result == AssumeutxoVerificationResult::FAILED) {
+            m_chainman.GetNotifications().warningSet(kernel::Warning::ASSUMEUTXO_CHECK_FAILED, strprintf(_("Failed to verify the AssumeUTXO commitment at height %d. Please report this problem."), data.height));
         }
     }
     const auto time_5{SteadyClock::now()};
@@ -3454,7 +3432,7 @@ bool Chainstate::ActivateBestChain(BlockValidationState& state, std::shared_ptr<
 
             // Notify external listeners about the new tip.
             // Enqueue while holding cs_main to ensure that UpdatedBlockTip is called in the order in which blocks are connected
-            if (this == &m_chainman.ActiveChainstate() && pindexFork != pindexNewTip) {
+            if (pindexFork != pindexNewTip) {
                 // Notify ValidationInterface subscribers
                 if (m_chainman.m_options.signals) {
                     m_chainman.m_options.signals->UpdatedBlockTip(pindexNewTip, pindexFork, still_in_ibd);
@@ -3474,7 +3452,7 @@ bool Chainstate::ActivateBestChain(BlockValidationState& state, std::shared_ptr<
             }
             } // release MempoolMutex
             // Notify external listeners about the new tip, even if pindexFork == pindexNewTip.
-            if (m_chainman.m_options.signals && this == &m_chainman.ActiveChainstate()) {
+            if (m_chainman.m_options.signals) {
                 m_chainman.m_options.signals->ActiveTipChange(*Assert(pindexNewTip), m_chainman.IsInitialBlockDownload());
             }
         } // release cs_main
@@ -4370,12 +4348,8 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         return FatalError(GetNotifications(), state, strprintf(_("System error while saving block to disk: %s"), e.what()));
     }
 
-    // TODO: FlushStateToDisk() handles flushing of both block and chainstate
-    // data, so we should move this to ChainstateManager so that we can be more
-    // intelligent about how we flush.
-    // For now, since FlushStateMode::NONE is used, all that can happen is that
-    // the block files may be pruned, so we can call this on the active
-    // chainstate.
+    // Since FlushStateMode::NONE is used, all that can happen here is that
+    // the block files may be pruned.
     //
     // Flush errors (e.g. low disk space during pruning) are ignored, so that
     // callers can't mistreat a flush failure as a block validation failure.
@@ -4552,8 +4526,8 @@ bool Chainstate::LoadChainTip()
     m_last_flushed_block = pindex;
     tip = m_chain.Tip();
 
-    // nSequenceId is one of the keys used to sort setBlockIndexCandidates. Ensure all
-    // candidate sets are empty to avoid UB, as nSequenceId is about to be modified.
+    // nSequenceId is one of the keys used to sort setBlockIndexCandidates. Ensure
+    // it is empty to avoid UB, as nSequenceId is about to be modified.
     assert(setBlockIndexCandidates.empty());
 
     // Make sure our chain tip before shutting down scores better than any other candidate
@@ -5342,8 +5316,7 @@ std::string Chainstate::ToString()
 {
     AssertLockHeld(::cs_main);
     CBlockIndex* tip = m_chain.Tip();
-    return strprintf("Chainstate [%s] @ height %d (%s)",
-                     m_from_snapshot_blockhash ? "snapshot" : "ibd",
+    return strprintf("Chainstate [ibd] @ height %d (%s)",
                      tip ? tip->nHeight : -1, tip ? tip->GetBlockHash().ToString() : "null");
 }
 
@@ -5415,11 +5388,11 @@ double ChainstateManager::GuessVerificationProgress(const CBlockIndex* pindex) c
     return std::min<double>(pindex->m_chain_tx_count / fTxTotal, 1.0);
 }
 
-Chainstate& ChainstateManager::InitializeChainstate(CTxMemPool* mempool, std::optional<uint256> from_snapshot_blockhash)
+Chainstate& ChainstateManager::InitializeChainstate(CTxMemPool* mempool)
 {
     AssertLockHeld(::cs_main);
     assert(!m_chainstate);
-    m_chainstate = std::make_unique<Chainstate>(mempool, m_blockman, *this, from_snapshot_blockhash);
+    m_chainstate = std::make_unique<Chainstate>(mempool, m_blockman, *this);
     return *m_chainstate;
 }
 
