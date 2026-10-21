@@ -2828,8 +2828,8 @@ bool Chainstate::FlushStateToDisk(
                 LOG_TIME_MILLIS_WITH_CATEGORY("write block and undo data to disk", BCLog::BENCH);
 
                 // First make sure all block and undo data is flushed to disk.
-                if (!m_blockman.FlushChainstateBlockFile(m_chain.Height())) {
-                    // FlushChainstateBlockFile() already reported the specific error through flushError()
+                if (!m_blockman.FlushBlockFile()) {
+                    // FlushBlockFile() already reported the specific error through flushError()
                     return state.Error("Failed to flush block or undo file");
                 }
             }
@@ -3769,15 +3769,12 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock& block, CBlockInd
     AssertLockHeld(cs_main);
     pindexNew->nTx = block.vtx.size();
     // Typically m_chain_tx_count will be 0 at this point, but it can be nonzero if this
-    // is a pruned block which is being downloaded again, or if this is an
-    // assumeutxo snapshot block which has a hardcoded m_chain_tx_count value from the
-    // snapshot metadata. If the pindex is not the snapshot block and the
-    // m_chain_tx_count value is not zero, assert that value is actually correct.
+    // is a pruned block which is being downloaded again. Assert that nonzero
+    // values are actually correct.
     auto prev_tx_sum = [](CBlockIndex& block) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
         return block.nTx + (block.pprev ? block.pprev->m_chain_tx_count : 0);
     };
-    if (!Assume(pindexNew->m_chain_tx_count == 0 || pindexNew->m_chain_tx_count == prev_tx_sum(*pindexNew) ||
-                CurrentChainstate().SnapshotBase() == pindexNew)) {
+    if (!Assume(pindexNew->m_chain_tx_count == 0 || pindexNew->m_chain_tx_count == prev_tx_sum(*pindexNew))) {
         LogWarning("Internal bug detected: block %d has unexpected m_chain_tx_count %i that should be %i (%s %s). Please report this issue here: %s\n",
             pindexNew->nHeight, pindexNew->m_chain_tx_count, prev_tx_sum(*pindexNew), CLIENT_NAME, FormatFullVersion(), CLIENT_BUGREPORT);
         pindexNew->m_chain_tx_count = 0;
@@ -3802,9 +3799,7 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock& block, CBlockInd
             CBlockIndex *pindex = queue.front();
             queue.pop_front();
             // Before setting m_chain_tx_count, assert that it is 0 or already set to
-            // the correct value. This assert will fail after receiving the
-            // assumeutxo snapshot block if assumeutxo snapshot metadata has an
-            // incorrect hardcoded AssumeutxoData::m_chain_tx_count value.
+            // the correct value.
             if (!Assume(pindex->m_chain_tx_count == 0 || pindex->m_chain_tx_count == prev_tx_sum(*pindex))) {
                 LogWarning("Internal bug detected: block %d has unexpected m_chain_tx_count %i that should be %i (%s %s). Please report this issue here: %s\n",
                    pindex->nHeight, pindex->m_chain_tx_count, prev_tx_sum(*pindex), CLIENT_NAME, FormatFullVersion(), CLIENT_BUGREPORT);
@@ -4879,14 +4874,10 @@ void Chainstate::PopulateBlockIndexCandidates()
 {
     AssertLockHeld(::cs_main);
 
-    for (CBlockIndex* pindex : m_blockman.GetAllBlockIndices()) {
-        // With assumeutxo, the snapshot block is a candidate for the tip, but it
-        // may not have BLOCK_VALID_TRANSACTIONS (e.g. if we haven't yet downloaded
-        // the block), so we special-case it here.
-        if (pindex == SnapshotBase() ||
-                (pindex->IsValid(BLOCK_VALID_TRANSACTIONS) &&
-                 (pindex->HaveNumChainTxs() || pindex->pprev == nullptr))) {
-            TryAddBlockIndexCandidate(pindex);
+    for (auto& [_, block_index] : m_blockman.m_block_index) {
+        if (block_index.IsValid(BLOCK_VALID_TRANSACTIONS) &&
+            (block_index.HaveNumChainTxs() || block_index.pprev == nullptr)) {
+            TryAddBlockIndexCandidate(&block_index);
         }
     }
 }
@@ -4896,8 +4887,7 @@ bool ChainstateManager::LoadBlockIndex()
     AssertLockHeld(cs_main);
     // Load block index from databases
     if (m_blockman.m_blockfiles_indexed) {
-        bool ret{m_blockman.LoadBlockIndexDB(CurrentChainstate().m_from_snapshot_blockhash)};
-        if (!ret) return false;
+        if (!m_blockman.LoadBlockIndexDB()) return false;
 
         m_blockman.ScanAndUnlinkAlreadyPrunedFiles();
 
