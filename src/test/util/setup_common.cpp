@@ -428,7 +428,6 @@ TestingSetup::TestingSetup(
 const AssumeutxoData TestChain100Setup::SNAPSHOT_DATA{
     .height = 110,
     .hash_serialized = AssumeutxoHash{uint256{"86e9a1205b418b16dde3a18a78c730e30137e28466bda5dbf6b33ab8fc05447c"}},
-    .m_chain_tx_count = 111,
     .blockhash = uint256{"135eec25a6fb277884e5824e7aa7d052c4868161c99a5122170b5266f86c273d"},
 };
 
