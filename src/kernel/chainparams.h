@@ -26,26 +26,11 @@ struct AssumeutxoHash : public BaseHash<uint256> {
     explicit AssumeutxoHash(const uint256& hash) : BaseHash(hash) {}
 };
 
-/**
- * Holds configuration for use during UTXO snapshot load and validation. The contents
- * here are security critical, since they dictate which UTXO snapshots are recognized
- * as valid.
- */
+/** Hardcoded UTXO-set commitment checked during ordinary IBD. */
 struct AssumeutxoData {
-    int height;
-
-    //! The expected hash of the deserialized UTXO set.
-    AssumeutxoHash hash_serialized;
-
-    //! Used to populate the m_chain_tx_count value, which is used during BlockManager::LoadBlockIndex().
-    //!
-    //! We need to hardcode the value here because this is computed cumulatively using block data,
-    //! which we do not necessarily have at the time of snapshot load.
-    uint64_t m_chain_tx_count;
-
-    //! The hash of the base block for this snapshot. Used to refer to assumeutxo data
-    //! prior to having a loaded blockindex.
-    uint256 blockhash;
+    int height;                         //!< Block height of the commitment.
+    AssumeutxoHash hash_serialized;     //!< Expected serialized UTXO-set hash.
+    uint256 blockhash;                  //!< Expected block at `height`.
 };
 
 /**
@@ -117,7 +102,6 @@ public:
     const HeadersSyncParams& HeadersSync() const { return m_headers_sync_params; }
 
     const AssumeutxoData& Assumeutxo() const { return *Assert(m_assumeutxo_data); }
-
     const ChainTxData& TxData() const { return chainTxData; }
 
     /**
