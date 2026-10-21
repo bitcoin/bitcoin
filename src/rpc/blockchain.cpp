@@ -34,7 +34,6 @@
 #include <node/blockstorage.h>
 #include <node/context.h>
 #include <node/indexes.h>
-#include <node/utxo_snapshot.h>
 #include <node/warnings.h>
 #include <policy/feerate.h>
 #include <prevector.h>
@@ -101,7 +100,6 @@ using interfaces::BlockRef;
 using node::BlockManager;
 using node::GetBlockFilterIndex;
 using node::NodeContext;
-using node::SnapshotMetadata;
 using util::MakeUnorderedList;
 
 std::tuple<std::unique_ptr<CCoinsViewCursor>, CCoinsStats, const CBlockIndex*>
@@ -3057,8 +3055,6 @@ public:
 
 /**
  * Serialize the UTXO set to a file for loading elsewhere.
- *
- * @see SnapshotMetadata
  */
 static RPCMethod dumptxoutset()
 {
@@ -3386,9 +3382,10 @@ UniValue WriteUTXOSnapshot(
         tip->nHeight, tip->GetBlockHash().ToString(),
         fs::PathToString(path), fs::PathToString(temppath)));
 
-    SnapshotMetadata metadata{chainstate.m_chainman.GetParams().MessageStart(), tip->GetBlockHash(), maybe_stats->coins_count};
-
-    afile << metadata;
+    // Preserve the version 2 export header for existing snapshot readers.
+    afile << std::array<uint8_t, 5>{'u', 't', 'x', 'o', 0xff} << uint16_t{2};
+    afile << chainstate.m_chainman.GetParams().MessageStart();
+    afile << tip->GetBlockHash() << maybe_stats->coins_count;
 
     COutPoint key;
     Txid last_hash;
