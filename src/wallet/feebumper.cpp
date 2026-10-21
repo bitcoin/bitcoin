@@ -359,7 +359,7 @@ util::Expected<BumpCommitResult, WalletError> CommitTransaction(CWallet& wallet,
     }
 
     // commit/broadcast the tx
-    wallet.CommitTransaction(tx, oldWtx.GetHash(), oldWtx.m_comment, oldWtx.m_comment_to, oldWtx.m_messages, oldWtx.m_payment_requests);
+    (void)wallet.CommitTransaction(tx, oldWtx.GetHash(), oldWtx.m_comment, oldWtx.m_comment_to, oldWtx.m_messages, oldWtx.m_payment_requests);
 
     // mark the original tx as bumped
     BumpCommitResult result{.warning = std::nullopt};
