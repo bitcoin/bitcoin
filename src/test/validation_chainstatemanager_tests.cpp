@@ -18,7 +18,6 @@
 #include <test/util/setup_common.h>
 #include <txdb.h>
 #include <uint256.h>
-#include <util/byte_units.h>
 #include <util/result.h>
 #include <util/time.h>
 #include <util/translation.h>
@@ -52,29 +51,6 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager, RegTestingSetup)
     chainstate.PopulateBlockIndexCandidates();
     BOOST_CHECK_EQUAL(chainstate.setBlockIndexCandidates.size(), 1);
     BOOST_CHECK(chainstate.setBlockIndexCandidates.contains(tip));
-}
-
-//! Test rebalancing the caches associated with each chainstate.
-BOOST_FIXTURE_TEST_CASE(chainstatemanager_rebalance_caches, TestChain100Setup)
-{
-    ChainstateManager& manager = *m_node.chainman;
-
-    size_t max_cache = 10000;
-    manager.m_total_coinsdb_cache = max_cache;
-    manager.m_total_coinstip_cache = max_cache;
-
-    // Create a legacy (IBD) chainstate.
-    //
-    Chainstate& c1 = manager.ActiveChainstate();
-    {
-        LOCK(::cs_main);
-        c1.InitCoinsCache(8_MiB);
-        manager.MaybeRebalanceCaches();
-    }
-
-    BOOST_CHECK_EQUAL(c1.m_coinstip_cache_size_bytes, max_cache);
-    BOOST_CHECK_EQUAL(c1.m_coinsdb_cache_size_bytes, max_cache);
-
 }
 
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_ibd_exit_after_loading_blocks, ChainTestingSetup)

@@ -32,6 +32,7 @@ namespace node {
 // to ChainstateManager::InitializeChainstate().
 static ChainstateLoadResult CompleteChainstateInitialization(
     ChainstateManager& chainman,
+    const CacheSizes& cache_sizes,
     const ChainstateLoadOptions& options) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
 {
     if (chainman.m_interrupt) return {ChainstateLoadStatus::INTERRUPTED, {}};
@@ -77,8 +78,8 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         return {ChainstateLoadStatus::FAILURE, _("Error initializing block database")};
     }
 
-    assert(chainman.m_total_coinstip_cache > 0);
-    assert(chainman.m_total_coinsdb_cache > 0);
+    assert(cache_sizes.coins > 0);
+    assert(cache_sizes.coins_db > 0);
 
     // At this point we're either in reindex or we've loaded a useful
     // block tree into BlockIndex()!
@@ -88,7 +89,7 @@ static ChainstateLoadResult CompleteChainstateInitialization(
 
     try {
         chainstate.InitCoinsDB(
-            /*cache_size_bytes=*/chainman.m_total_coinsdb_cache,
+            /*cache_size_bytes=*/cache_sizes.coins_db,
             /*in_memory=*/options.coins_db_in_memory,
             /*should_wipe=*/options.wipe_chainstate_db);
     } catch (dbwrapper_error& err) {
@@ -114,7 +115,7 @@ static ChainstateLoadResult CompleteChainstateInitialization(
     }
 
     // The on-disk coinsdb is now in a good state, create the cache
-    chainstate.InitCoinsCache(chainman.m_total_coinstip_cache);
+    chainstate.InitCoinsCache(cache_sizes.coins);
     assert(chainstate.CanFlushToDisk());
 
     if (!options.wipe_chainstate_db && !chainstate.CoinsTip().GetBestBlock().IsNull()) {
@@ -134,11 +135,6 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         return {ChainstateLoadStatus::FAILURE, strprintf(_("Witness data for blocks after height %d requires validation. Please restart with -reindex."),
                                                          chainman.GetConsensus().SegwitHeight)};
     };
-
-    // Now that chainstates are loaded and we're able to flush to
-    // disk, rebalance the coins caches to desired levels based
-    // on the condition of each chainstate.
-    chainman.MaybeRebalanceCaches();
 
     return {ChainstateLoadStatus::SUCCESS, {}};
 }
@@ -164,12 +160,9 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
 
     LOCK(cs_main);
 
-    chainman.m_total_coinstip_cache = cache_sizes.coins;
-    chainman.m_total_coinsdb_cache = cache_sizes.coins_db;
-
     chainman.InitializeChainstate(options.mempool);
 
-    return CompleteChainstateInitialization(chainman, options);
+    return CompleteChainstateInitialization(chainman, cache_sizes, options);
 }
 
 ChainstateLoadResult VerifyLoadedChainstate(ChainstateManager& chainman, const ChainstateLoadOptions& options)
