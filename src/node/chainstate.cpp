@@ -48,9 +48,6 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
 
     LOCK(cs_main);
 
-    chainman.m_total_coinstip_cache = cache_sizes.coins;
-    chainman.m_total_coinsdb_cache = cache_sizes.coins_db;
-
     Chainstate& chainstate{chainman.InitializeChainstate(options.mempool)};
 
     if (chainman.m_interrupt) return {ChainstateLoadStatus::INTERRUPTED, {}};
@@ -96,8 +93,8 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
         return {ChainstateLoadStatus::FAILURE, _("Error initializing block database")};
     }
 
-    assert(chainman.m_total_coinstip_cache > 0);
-    assert(chainman.m_total_coinsdb_cache > 0);
+    assert(cache_sizes.coins > 0);
+    assert(cache_sizes.coins_db > 0);
 
     // At this point we're either in reindex or we've loaded a useful
     // block tree into BlockIndex()!
@@ -106,7 +103,7 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
 
     try {
         chainstate.InitCoinsDB(
-            /*cache_size_bytes=*/chainman.m_total_coinsdb_cache,
+            /*cache_size_bytes=*/cache_sizes.coins_db,
             /*in_memory=*/options.coins_db_in_memory,
             /*should_wipe=*/options.wipe_chainstate_db);
     } catch (dbwrapper_error& err) {
@@ -132,7 +129,7 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
     }
 
     // The on-disk coinsdb is now in a good state, create the cache
-    chainstate.InitCoinsCache(chainman.m_total_coinstip_cache);
+    chainstate.InitCoinsCache(cache_sizes.coins);
     assert(chainstate.CanFlushToDisk());
 
     if (!options.wipe_chainstate_db && !chainstate.CoinsTip().GetBestBlock().IsNull()) {
@@ -152,8 +149,6 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
         return {ChainstateLoadStatus::FAILURE, strprintf(_("Witness data for blocks after height %d requires validation. Please restart with -reindex."),
                                                          chainman.GetConsensus().SegwitHeight)};
     };
-
-    chainman.MaybeRebalanceCaches();
 
     return {ChainstateLoadStatus::SUCCESS, {}};
 }
