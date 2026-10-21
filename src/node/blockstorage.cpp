@@ -301,6 +301,11 @@ void BlockManager::PruneOneBlockFile(const int fileNumber)
     m_dirty_fileinfo.insert(fileNumber);
 }
 
+static int LastPrunableHeight(int chain_height, int requested_height)
+{
+    return std::min(requested_height, std::max(0, chain_height - static_cast<int>(MIN_BLOCKS_TO_KEEP)));
+}
+
 void BlockManager::FindFilesToPruneManual(
     std::set<int>& setFilesToPrune,
     int nManualPruneHeight,
@@ -313,12 +318,12 @@ void BlockManager::FindFilesToPruneManual(
         return;
     }
 
-    const auto [min_block_to_prune, last_block_can_prune] = chain.GetPruneRange(nManualPruneHeight);
+    const int last_block_can_prune{LastPrunableHeight(chain.m_chain.Height(), nManualPruneHeight)};
 
     int count = 0;
     for (int fileNumber = 0; fileNumber < m_blockfile_cursor.file_num; fileNumber++) {
         const auto& fileinfo = m_blockfile_info[fileNumber];
-        if (fileinfo.nSize == 0 || fileinfo.nHeightLast > (unsigned)last_block_can_prune || fileinfo.nHeightFirst < (unsigned)min_block_to_prune) {
+        if (fileinfo.nSize == 0 || fileinfo.nHeightLast > (unsigned)last_block_can_prune) {
             continue;
         }
 
@@ -326,8 +331,8 @@ void BlockManager::FindFilesToPruneManual(
         setFilesToPrune.insert(fileNumber);
         count++;
     }
-    LogInfo("[%s] Prune (Manual): prune_height=%d removed %d blk/rev pairs",
-        chain.GetRole(), last_block_can_prune, count);
+    LogInfo("Prune (Manual): prune_height=%d removed %d blk/rev pairs",
+        last_block_can_prune, count);
 }
 
 void BlockManager::FindFilesToPrune(
@@ -341,7 +346,8 @@ void BlockManager::FindFilesToPrune(
     // `last_prune` height which should be preserved and not pruned. The
     // `target` value will be derived from the -prune preference provided by the
     // user.
-    const auto target = std::max(MIN_DISK_SPACE_FOR_BLOCK_FILES, GetPruneTarget());
+    const auto target = std::max(
+        MIN_DISK_SPACE_FOR_BLOCK_FILES, GetPruneTarget());
     const uint64_t target_sync_height = chainman.m_best_header->nHeight;
 
     if (chain.m_chain.Height() < 0 || target == 0) {
@@ -351,7 +357,7 @@ void BlockManager::FindFilesToPrune(
         return;
     }
 
-    const auto [min_block_to_prune, last_block_can_prune] = chain.GetPruneRange(last_prune);
+    const int last_block_can_prune{LastPrunableHeight(chain.m_chain.Height(), last_prune)};
 
     uint64_t nCurrentUsage = CalculateCurrentUsage();
     // We don't check to prune until after we've allocated new space for files
@@ -386,9 +392,8 @@ void BlockManager::FindFilesToPrune(
                 break;
             }
 
-            // don't prune files that could have a block that's not within the allowable
-            // prune range for the chain being pruned.
-            if (fileinfo.nHeightLast > (unsigned)last_block_can_prune || fileinfo.nHeightFirst < (unsigned)min_block_to_prune) {
+            // A later file can still be below the prune limit if blocks arrived out of height order.
+            if (fileinfo.nHeightLast > (unsigned)last_block_can_prune) {
                 continue;
             }
 
@@ -400,10 +405,10 @@ void BlockManager::FindFilesToPrune(
         }
     }
 
-    LogDebug(BCLog::PRUNE, "[%s] target=%dMiB actual=%dMiB diff=%dMiB min_height=%d max_prune_height=%d removed %d blk/rev pairs\n",
-             chain.GetRole(), target / 1_MiB, nCurrentUsage / 1_MiB,
+    LogDebug(BCLog::PRUNE, "target=%dMiB actual=%dMiB diff=%dMiB max_prune_height=%d removed %d blk/rev pairs\n",
+             target / 1_MiB, nCurrentUsage / 1_MiB,
              (int64_t(target) - int64_t(nCurrentUsage)) / int64_t(1_MiB),
-             min_block_to_prune, last_block_can_prune, count);
+             last_block_can_prune, count);
 }
 
 void BlockManager::UpdatePruneLock(const std::string& name, const PruneLockInfo& lock_info) {

@@ -5567,20 +5567,6 @@ std::optional<int> ChainstateManager::BlocksAheadOfTip() const
     return std::nullopt;
 }
 
-std::pair<int, int> Chainstate::GetPruneRange(int last_height_can_prune) const
-{
-    if (m_chain.Height() <= 0) {
-        return {0, 0};
-    }
-    int max_prune = std::max<int>(
-        0, m_chain.Height() - static_cast<int>(MIN_BLOCKS_TO_KEEP));
-
-    // last block to prune is the lesser of (caller-specified height, MIN_BLOCKS_TO_KEEP from the tip)
-    int prune_end = std::min(last_height_can_prune, max_prune);
-
-    return {0, prune_end};
-}
-
 util::Result<void> ChainstateManager::ActivateBestChains()
 {
     AssertLockNotHeld(cs_main);
