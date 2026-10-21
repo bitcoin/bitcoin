@@ -59,13 +59,9 @@ struct ChainTxData;
 class DisconnectedBlockTransactions;
 struct PrecomputedTransactionData;
 struct LockPoints;
-struct AssumeutxoData;
 namespace kernel {
 struct ChainstateRole;
 } // namespace kernel
-namespace node {
-class SnapshotMetadata;
-} // namespace node
 namespace Consensus {
 struct Params;
 } // namespace Consensus
@@ -761,8 +757,6 @@ public:
 
     void PruneBlockIndexCandidates();
 
-    void ClearBlockIndexCandidates() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
     /** Populate the candidate set by calling TryAddBlockIndexCandidate on all valid block indices. */
     void PopulateBlockIndexCandidates() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
@@ -854,18 +848,6 @@ private:
     CBlockIndex* m_last_notified_header GUARDED_BY(GetMutex()){nullptr};
 
     bool NotifyHeaderTip() LOCKS_EXCLUDED(GetMutex());
-
-    //! Internal helper for ActivateSnapshot().
-    //!
-    //! De-serialization of a snapshot that is created with
-    //! the dumptxoutset RPC.
-    //! To reduce space the serialization format of the snapshot avoids
-    //! duplication of tx hashes. The code takes advantage of the guarantee by
-    //! leveldb that keys are lexicographically sorted.
-    [[nodiscard]] util::Result<void> PopulateAndValidateSnapshot(
-        Chainstate& snapshot_chainstate,
-        AutoFile& coins_file,
-        const node::SnapshotMetadata& metadata);
 
     /**
      * If a block header hasn't already been seen, call CheckBlockHeader on it, ensure
@@ -980,16 +962,6 @@ public:
     /** chainwork for the last block that preciousblock has been applied to. */
     arith_uint256 nLastPreciousChainwork = 0;
 
-    // Reset the memory-only sequence counters we use to track block arrival
-    // (used by tests to reset state)
-    void ResetBlockSequenceCounters() EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
-    {
-        AssertLockHeld(::cs_main);
-        nBlockSequenceId = SEQ_ID_INIT_FROM_DISK + 1;
-        nBlockReverseSequenceId = -1;
-    }
-
-
     /** Best header we've seen so far for which the block is not known to be invalid
         (used, among others, for getheaders queries' starting points).
         In case of multiple best headers with the same work, it could point to any
@@ -1012,19 +984,6 @@ public:
     //! @param[in] mempool              The mempool to pass to the chainstate
     //                                  constructor
     Chainstate& InitializeChainstate(CTxMemPool* mempool, std::optional<uint256> from_snapshot_blockhash = std::nullopt) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Construct and activate a Chainstate on the basis of UTXO snapshot data.
-    //!
-    //! Steps:
-    //!
-    //! - Initialize an unused Chainstate.
-    //! - Load its `CoinsViews` contents from `coins_file`.
-    //! - Verify that the hash of the resulting coinsdb matches the expected hash
-    //!   per assumeutxo chain parameters.
-    //! - Wait for our headers chain to include the base block of the snapshot.
-    //! - Replace the chainstate's coins and fast forward its tip to the snapshot base.
-    [[nodiscard]] util::Result<void> ActivateSnapshot(
-        AutoFile& coins_file, const node::SnapshotMetadata& metadata, bool in_memory);
 
     //! Return current chainstate targeting the most-work, network tip.
     Chainstate& CurrentChainstate() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
