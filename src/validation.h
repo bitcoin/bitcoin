@@ -864,7 +864,8 @@ private:
     [[nodiscard]] util::Result<void> PopulateAndValidateSnapshot(
         Chainstate& snapshot_chainstate,
         AutoFile& coins_file,
-        const node::SnapshotMetadata& metadata);
+        CBlockIndex& snapshot_base,
+        uint64_t coins_count);
 
     /**
      * If a block header hasn't already been seen, call CheckBlockHeader on it, ensure
@@ -1015,7 +1016,7 @@ public:
     //!   per assumeutxo chain parameters.
     //! - Require the snapshot base header to be in the best header chain.
     //! - Replace the chainstate's coins and fast forward its tip to the snapshot base.
-    [[nodiscard]] util::Result<CBlockIndex*> ActivateSnapshot(
+    [[nodiscard]] util::Result<void> ActivateSnapshot(
         AutoFile& coins_file, const node::SnapshotMetadata& metadata, bool in_memory);
 
     //! Return current chainstate targeting the most-work, network tip.

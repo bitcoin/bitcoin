@@ -5563,23 +5563,20 @@ Chainstate& ChainstateManager::InitializeChainstate(CTxMemPool* mempool, std::op
     return destroyed && !fs::exists(db_path);
 }
 
-util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
+util::Result<void> ChainstateManager::ActivateSnapshot(
         AutoFile& coins_file,
         const SnapshotMetadata& metadata,
         bool in_memory)
 {
     Chainstate& chainstate{WITH_LOCK(::cs_main, return CurrentChainstate())};
     LOCK(chainstate.m_chainstate_mutex);
-    uint256 base_blockhash = metadata.m_base_blockhash;
-
+    const uint256& base_blockhash{metadata.m_base_blockhash};
     CBlockIndex* snapshot_start_block{};
+    std::unique_ptr<Chainstate> snapshot_chainstate;
 
     {
         LOCK(::cs_main);
 
-        if (this->CurrentChainstate().m_from_snapshot_blockhash) {
-            return util::Error{Untranslated("Can't activate a snapshot-based chainstate more than once")};
-        }
         if (auto& snapshot{GetParams().Assumeutxo()}; snapshot.blockhash != base_blockhash) {
             return util::Error{Untranslated(strprintf("assumeutxo block hash in snapshot metadata not recognized (hash: %s). The supported snapshot height is %d",
                 base_blockhash.ToString(),
@@ -5592,8 +5589,7 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
                           base_blockhash.ToString()))};
         }
 
-        bool start_block_invalid = snapshot_start_block->nStatus & BLOCK_FAILED_VALID;
-        if (start_block_invalid) {
+        if (snapshot_start_block->nStatus & BLOCK_FAILED_VALID) {
             return util::Error{Untranslated(strprintf("The base block header (%s) is part of an invalid chain", base_blockhash.ToString()))};
         }
 
@@ -5601,60 +5597,12 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
             return util::Error{Untranslated("A forked headers-chain with more work than the chain with the snapshot base block header exists. Please proceed to sync without AssumeUtxo.")};
         }
 
-        auto mempool{CurrentChainstate().GetMempool()};
-        if (mempool && mempool->size() > 0) {
-            return util::Error{Untranslated("Can't activate a snapshot when mempool not empty")};
-        }
-    }
-
-    int64_t current_coinsdb_cache_size{0};
-    int64_t current_coinstip_cache_size{0};
-
-    // Cache percentages to allocate to each chainstate.
-    //
-    // These particular percentages don't matter so much since they will only be
-    // relevant during snapshot activation; caches are rebalanced at the conclusion of
-    // this function. We want to give (essentially) all available cache capacity to the
-    // snapshot to aid the bulk load later in this function.
-    static constexpr double IBD_CACHE_PERC = 0.01;
-    static constexpr double SNAPSHOT_CACHE_PERC = 0.99;
-
-    {
-        LOCK(::cs_main);
-        // Resize the coins caches to ensure we're not exceeding memory limits.
-        //
-        // Allocate the majority of the cache to the incoming snapshot chainstate, since
-        // (optimistically) getting to its tip will be the top priority. We'll need to call
-        // `MaybeRebalanceCaches()` once we're done with this function to ensure
-        // the right allocation (including the possibility that no snapshot was activated
-        // and that we should restore the active chainstate caches to their original size).
-        //
-        current_coinsdb_cache_size = this->ActiveChainstate().m_coinsdb_cache_size_bytes;
-        current_coinstip_cache_size = this->ActiveChainstate().m_coinstip_cache_size_bytes;
-
-        // Temporarily resize the active coins cache to make room for the newly-created
-        // snapshot chain.
-        this->ActiveChainstate().ResizeCoinsCaches(
-            static_cast<size_t>(current_coinstip_cache_size * IBD_CACHE_PERC),
-            static_cast<size_t>(current_coinsdb_cache_size * IBD_CACHE_PERC));
-    }
-
-    auto snapshot_chainstate = WITH_LOCK(::cs_main,
-        return std::make_unique<Chainstate>(
-            /*mempool=*/nullptr, m_blockman, *this, base_blockhash));
-
-    {
-        LOCK(::cs_main);
-        snapshot_chainstate->InitCoinsDB(
-            static_cast<size_t>(current_coinsdb_cache_size * SNAPSHOT_CACHE_PERC),
-            in_memory, /*should_wipe=*/false);
-        snapshot_chainstate->InitCoinsCache(
-            static_cast<size_t>(current_coinstip_cache_size * SNAPSHOT_CACHE_PERC));
+        snapshot_chainstate = std::make_unique<Chainstate>(/*mempool=*/nullptr, m_blockman, *this, base_blockhash);
+        snapshot_chainstate->InitCoinsDB(m_total_coinsdb_cache, in_memory, /*should_wipe=*/false);
+        snapshot_chainstate->InitCoinsCache(m_total_coinstip_cache);
     }
 
     auto cleanup_bad_snapshot = [&](bilingual_str reason) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-        this->MaybeRebalanceCaches();
-
         // PopulateAndValidateSnapshot can return (in error) before the leveldb datadir
         // has been created, so only attempt removal if we got that far.
         if (auto snapshot_datadir = node::FindAssumeutxoChainstateDir(m_options.datadir)) {
@@ -5671,19 +5619,13 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
         return util::Error{std::move(reason)};
     };
 
-    if (auto res{this->PopulateAndValidateSnapshot(*snapshot_chainstate, coins_file, metadata)}; !res) {
+    if (auto res{PopulateAndValidateSnapshot(*snapshot_chainstate, coins_file, *snapshot_start_block, metadata.m_coins_count)}; !res) {
         LOCK(::cs_main);
         return cleanup_bad_snapshot(Untranslated(strprintf("Population failed: %s", util::ErrorString(res).original)));
     }
 
     LOCK(::cs_main);  // cs_main required for rest of snapshot activation.
 
-    // Do a final check to ensure that the snapshot chainstate is actually a more
-    // work chain than the active chainstate; a user could have loaded a snapshot
-    // very late in the IBD process, and we wouldn't want to load a useless chainstate.
-    if (ActiveTip() && !CBlockIndexWorkComparator()(ActiveTip(), snapshot_chainstate->m_chain.Tip())) {
-        return cleanup_bad_snapshot(Untranslated("work does not exceed active chainstate"));
-    }
     // If not in-memory, persist the base blockhash for use during subsequent
     // initialization.
     if (!in_memory) {
@@ -5696,7 +5638,7 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
     chainstate.m_from_snapshot_blockhash = base_blockhash;
     chainstate.m_cached_snapshot_base = snapshot_start_block;
     chainstate.m_chain.SetTip(*snapshot_start_block);
-    m_blockman.m_snapshot_height = Assert(chainstate.SnapshotBase())->nHeight;
+    m_blockman.m_snapshot_height = snapshot_start_block->nHeight;
 
     chainstate.ClearBlockIndexCandidates();
     chainstate.PopulateBlockIndexCandidates();
@@ -5710,12 +5652,11 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
     this->MaybeRebalanceCaches();
 
     // Publish the new active tip, as LoadChainTip() does for a chainstate loaded from disk
-    const CBlockIndex& tip{*Assert(chainstate.m_chain.Tip())};
     (void)GetNotifications().blockTip(
         /*state=*/GetSynchronizationState(/*init=*/true, m_blockman.m_blockfiles_indexed),
-        /*index=*/tip,
-        /*verification_progress=*/GuessVerificationProgress(&tip));
-    return snapshot_start_block;
+        /*index=*/*snapshot_start_block,
+        /*verification_progress=*/GuessVerificationProgress(snapshot_start_block));
+    return {};
 }
 
 static void FlushSnapshotToDisk(CCoinsViewCache& coins_cache, bool snapshot_loaded)
@@ -5770,24 +5711,15 @@ static AssumeutxoVerificationResult VerifyAssumeutxoData(
 util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
     Chainstate& snapshot_chainstate,
     AutoFile& coins_file,
-    const SnapshotMetadata& metadata)
+    CBlockIndex& snapshot_base,
+    uint64_t coins_count)
 {
     // It's okay to release cs_main before we're done using `coins_cache` because we know
     // that nothing else will be referencing the newly created snapshot_chainstate yet.
     CCoinsViewCache& coins_cache = *WITH_LOCK(::cs_main, return &snapshot_chainstate.CoinsTip());
 
-    uint256 base_blockhash = metadata.m_base_blockhash;
-
-    CBlockIndex* snapshot_start_block = WITH_LOCK(::cs_main, return m_blockman.LookupBlockIndex(base_blockhash));
-
-    if (!snapshot_start_block) {
-        // Needed for ComputeUTXOStats to determine the
-        // height and to avoid a crash when base_blockhash.IsNull()
-        return util::Error{Untranslated(strprintf("Did not find snapshot start blockheader %s",
-                  base_blockhash.ToString()))};
-    }
-
-    int base_height = snapshot_start_block->nHeight;
+    const uint256 base_blockhash{snapshot_base.GetBlockHash()};
+    const int base_height{snapshot_base.nHeight};
     const auto& au_data = GetParams().Assumeutxo();
 
     if (au_data.height != base_height) {
@@ -5795,15 +5727,7 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
                   "(%d) - refusing to load snapshot", base_height))};
     }
 
-    // This work comparison is a duplicate check with the one performed later in
-    // ActivateSnapshot(), but is done so that we avoid doing the long work of staging
-    // a snapshot that isn't actually usable.
-    if (WITH_LOCK(::cs_main, return ActiveTip() && !CBlockIndexWorkComparator()(ActiveTip(), snapshot_start_block))) {
-        return util::Error{Untranslated("Work does not exceed active chainstate")};
-    }
-
-    const uint64_t coins_count = metadata.m_coins_count;
-    uint64_t coins_left = metadata.m_coins_count;
+    uint64_t coins_left{coins_count};
 
     LogInfo("[snapshot] loading %d coins from snapshot %s", coins_left, base_blockhash.ToString());
     int64_t coins_processed{0};
@@ -5928,13 +5852,10 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
             au_data.hash_serialized.ToString(), maybe_stats->hashSerialized.ToString()))};
     }
 
-    snapshot_chainstate.m_chain.SetTip(*snapshot_start_block);
+    snapshot_chainstate.m_chain.SetTip(snapshot_base);
 
     // The remainder of this function requires modifying data protected by cs_main.
     LOCK(::cs_main);
-
-    // Fake various pieces of CBlockIndex state:
-    CBlockIndex* index = nullptr;
 
     // Don't make any modifications to the genesis block since it shouldn't be
     // necessary, and since the genesis block doesn't have normal flags like
@@ -5942,7 +5863,7 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
     constexpr int AFTER_GENESIS_START{1};
 
     for (int i = AFTER_GENESIS_START; i <= snapshot_chainstate.m_chain.Height(); ++i) {
-        index = snapshot_chainstate.m_chain[i];
+        CBlockIndex* index{snapshot_chainstate.m_chain[i]};
 
         // Fake BLOCK_OPT_WITNESS so that Chainstate::NeedsRedownload()
         // won't ask for -reindex on startup.
@@ -5954,9 +5875,8 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
         // ActivateSnapshot() flushes these block-index changes before returning.
     }
 
-    assert(index);
-    assert(index == snapshot_start_block);
-    index->m_chain_tx_count = au_data.m_chain_tx_count;
+    assert(base_height > 0 && snapshot_chainstate.m_chain.Tip() == &snapshot_base);
+    snapshot_base.m_chain_tx_count = au_data.m_chain_tx_count;
 
     LogInfo("[snapshot] validated snapshot (%.2f MB)",
         coins_cache.DynamicMemoryUsage() / (1000 * 1000));
