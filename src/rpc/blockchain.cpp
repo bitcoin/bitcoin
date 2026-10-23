@@ -28,7 +28,6 @@
 #include <interfaces/types.h>
 #include <kernel/coinstats.h>
 #include <logging/timer.h>
-#include <net.h>
 #include <net_processing.h>
 #include <net_types.h>
 #include <node/block_template_manager.h>
@@ -41,7 +40,6 @@
 #include <prevector.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
-#include <protocol.h>
 #include <rpc/protocol.h>
 #include <rpc/rawtransaction_util.h>
 #include <rpc/request.h>
@@ -67,11 +65,9 @@
 #include <util/expected.h>
 #include <util/fs.h>
 #include <util/log.h>
-#include <util/result.h>
 #include <util/string.h>
 #include <util/syserror.h>
 #include <util/time.h>
-#include <util/translation.h>
 #include <validation.h>
 #include <validationinterface.h>
 #include <versionbits.h>
@@ -3069,12 +3065,12 @@ static RPCMethod dumptxoutset()
 {
     return RPCMethod{
         "dumptxoutset",
-        "Write the serialized UTXO set to a file. This can be used in loadtxoutset afterwards if this snapshot height is supported in the chainparams as well.\n"
+        "Write the serialized UTXO set to a file. Use -loadtxoutset at startup to load a snapshot that matches the supported commitment.\n"
         "This creates a temporary UTXO database when rolling back, keeping the main chain intact. Should the node experience an unclean shutdown the temporary database may need to be removed from the datadir manually.\n"
         "For deep rollbacks, make sure to use no RPC timeout (bitcoin-cli -rpcclienttimeout=0) as it may take several minutes.",
         {
             {"path", RPCArg::Type::STR, RPCArg::Optional::NO, "Path to the output file. If relative, will be prefixed by datadir."},
-            {"type", RPCArg::Type::STR, RPCArg::Default(""), "The type of snapshot to create. Can be \"latest\" to create a snapshot of the current UTXO set or \"rollback\" to temporarily roll back the state of the node to a historical block before creating the snapshot of a historical UTXO set. This parameter can be omitted if a separate \"rollback\" named parameter is specified indicating the height or hash of a specific historical block. If \"rollback\" is specified and separate \"rollback\" named parameter is not specified, this will roll back to the snapshot block supported by loadtxoutset."},
+            {"type", RPCArg::Type::STR, RPCArg::Default(""), "The type of snapshot to create. Can be \"latest\" to create a snapshot of the current UTXO set or \"rollback\" to temporarily roll back the state of the node to a historical block before creating the snapshot of a historical UTXO set. This parameter can be omitted if a separate \"rollback\" named parameter is specified indicating the height or hash of a specific historical block. If \"rollback\" is specified and separate \"rollback\" named parameter is not specified, this will roll back to the snapshot block supported by -loadtxoutset."},
             {"options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "",
                 {
                     {"rollback", RPCArg::Type::NUM, RPCArg::Optional::OMITTED,
@@ -3476,82 +3472,11 @@ UniValue CreateUTXOSnapshot(
 
 static RPCMethod loadtxoutset()
 {
-    return RPCMethod{
-        "loadtxoutset",
-        "Load the serialized UTXO set from a file.\n"
-        "After checking the snapshot, the node syncs from its base to the network's tip. Blocks before the snapshot base are not downloaded or validated.\n\n"
-
-        "The result is a usable bitcoind instance that is current with the network tip in a "
-        "matter of minutes rather than hours. UTXO snapshot are typically obtained from "
-        "third-party sources (HTTP, torrent, etc.) which is reasonable since their "
-        "contents are always checked by hash.\n\n"
-
-        "You can find more information on this process in the `assumeutxo` design "
-        "document (<https://github.com/bitcoin/bitcoin/blob/master/doc/design/assumeutxo.md>).",
-        {
-            {"path",
-                RPCArg::Type::STR,
-                RPCArg::Optional::NO,
-                "path to the snapshot file. If relative, will be prefixed by datadir."},
-        },
-        RPCResult{
-            RPCResult::Type::OBJ, "", "",
-                {
-                    {RPCResult::Type::NUM, "coins_loaded", "the number of coins loaded from the snapshot"},
-                    {RPCResult::Type::STR_HEX, "tip_hash", "the hash of the base of the snapshot"},
-                    {RPCResult::Type::NUM, "base_height", "the height of the base of the snapshot"},
-                    {RPCResult::Type::STR, "path", "the absolute path that the snapshot was loaded from"},
-                }
-        },
-        RPCExamples{
-            HelpExampleCli("-rpcclienttimeout=0 loadtxoutset", "utxo.dat")
-        },
-        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
-{
-    NodeContext& node = EnsureAnyNodeContext(request.context);
-    ChainstateManager& chainman = EnsureChainman(node);
-    const fs::path path{AbsPathForConfigVal(EnsureArgsman(node), fs::u8path(self.Arg<std::string_view>("path")))};
-
-    FILE* file{fsbridge::fopen(path, "rb")};
-    AutoFile afile{file};
-    if (afile.IsNull()) {
-        throw JSONRPCError(
-            RPC_INVALID_PARAMETER,
-            "Couldn't open file " + path.utf8string() + " for reading.");
-    }
-
-    SnapshotMetadata metadata{chainman.GetParams().MessageStart()};
-    try {
-        afile >> metadata;
-    } catch (const std::ios_base::failure& e) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, strprintf("Unable to parse metadata: %s", e.what()));
-    }
-
-    auto activation_result{chainman.ActivateSnapshot(afile, metadata, false)};
-    if (!activation_result) {
-        throw JSONRPCError(RPC_INTERNAL_ERROR, strprintf("Unable to load UTXO snapshot: %s. (%s)", util::ErrorString(activation_result).original, path.utf8string()));
-    }
-
-    CHECK_NONFATAL(node.validation_signals)->SyncWithValidationInterfaceQueue();
-    for (auto* index : node.indexes) index->StopForSnapshot();
-
-    // Because we can't provide historical blocks after loading a snapshot,
-    // update local services to reflect that we are a limited peer.
-    node.connman->RemoveLocalServices(NODE_NETWORK);
-    // Setting the limited state is usually redundant because the node can always
-    // provide the last 288 blocks, but it doesn't hurt to set it.
-    node.connman->AddLocalServices(NODE_NETWORK_LIMITED);
-
-    CBlockIndex& snapshot_index{*CHECK_NONFATAL(*activation_result)};
-
-    UniValue result(UniValue::VOBJ);
-    result.pushKV("coins_loaded", metadata.m_coins_count);
-    result.pushKV("tip_hash", snapshot_index.GetBlockHash().ToString());
-    result.pushKV("base_height", snapshot_index.nHeight);
-    result.pushKV("path", fs::PathToString(path));
-    return result;
-},
-    };
+    return RPCMethod{"loadtxoutset", "The loadtxoutset RPC has been replaced by the -loadtxoutset=<file> startup option. Use a chainstate at genesis with the snapshot base header in the block index, and remove the option after a successful import.\n",
+        {{"path", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Unused snapshot path."}}, {}, RPCExamples{""},
+        [] [[noreturn]] (const RPCMethod& self, const JSONRPCRequest&) -> UniValue {
+            throw JSONRPCError(RPC_METHOD_NOT_FOUND, self.GetDescription());
+        }};
 }
 
 void RegisterBlockchainRPCCommands(CRPCTable& t)
@@ -3579,7 +3504,7 @@ void RegisterBlockchainRPCCommands(CRPCTable& t)
         {"blockchain", &getdescriptoractivity},
         {"blockchain", &getblockfilter},
         {"blockchain", &dumptxoutset},
-        {"blockchain", &loadtxoutset},
+        {"hidden", &loadtxoutset},
         {"hidden", &invalidateblock},
         {"hidden", &reconsiderblock},
         {"blockchain", &waitfornewblock},
