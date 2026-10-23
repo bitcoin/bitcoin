@@ -46,7 +46,6 @@ enum class SyncType {
 };
 
 enum NumConnections {
-    CONNECTIONS_NONE = 0,
     CONNECTIONS_IN   = (1U << 0),
     CONNECTIONS_OUT  = (1U << 1),
     CONNECTIONS_ALL  = (CONNECTIONS_IN | CONNECTIONS_OUT),
