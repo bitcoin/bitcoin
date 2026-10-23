@@ -245,9 +245,6 @@ struct SnapshotTestSetup : TestChain100Setup {
             BOOST_CHECK_EQUAL(tip->m_chain_tx_count, au_data.m_chain_tx_count);
         }
 
-        // To be checked against later when we try loading a subsequent snapshot.
-        uint256 loaded_snapshot_blockhash{*Assert(WITH_LOCK(chainman.GetMutex(), return chainman.CurrentChainstate().m_from_snapshot_blockhash))};
-
         // Check that the chainstate now reflects the snapshot contents.
         {
             LOCK(::cs_main);
@@ -277,13 +274,6 @@ struct SnapshotTestSetup : TestChain100Setup {
             BOOST_CHECK_EQUAL(coins_in_active, initial_total_coins + new_coins);
         }
 
-        // Snapshot should refuse to load after one has already loaded.
-        BOOST_REQUIRE(!CreateAndActivateUTXOSnapshot(this));
-
-        // Snapshot blockhash should be unchanged.
-        BOOST_CHECK_EQUAL(
-            *chainman.ActiveChainstate().m_from_snapshot_blockhash,
-            loaded_snapshot_blockhash);
     }
 
     // Simulate a restart of the node by flushing all state to disk, clearing the
