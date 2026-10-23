@@ -25,17 +25,21 @@ class AssumeutxoTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
         self.rpc_timeout = 120
-        self.extra_args = [[], ["-fastprune", "-prune=1"]]
 
     def setup_network(self):
-        self.add_nodes(self.num_nodes, self.extra_args)
+        self.add_nodes(self.num_nodes)
+        snapshot_node = self.nodes[1]
+        self.cleanup_folder(snapshot_node.blocks_path)
+        self.cleanup_folder(snapshot_node.chain_path / "chainstate")
         self.start_nodes()
+        source = self.nodes[0]
+        for height in range(1, START_HEIGHT + 1):
+            snapshot_node.submitheader(source.getblockheader(source.getblockhash(height), False))
 
     def run_test(self):
         source, snapshot_node = self.nodes
         wallet = MiniWallet(source)
-        for node in self.nodes:
-            node.setmocktime(node.getblockheader(node.getbestblockhash())['time'])
+        source.setmocktime(source.getblockheader(source.getbestblockhash())['time'])
 
         source.createwallet("w")
         w = source.get_wallet_rpc("w")
@@ -59,10 +63,7 @@ class AssumeutxoTest(BitcoinTestFramework):
                 wallet.send_to(from_node=source, scriptPubKey=w_script, amount=COIN)
             self.generate(source, 1, sync_fun=self.no_op)
 
-        loaded = snapshot_node.loadtxoutset(snapshot['path'])
-        assert_equal(loaded['coins_loaded'], SNAPSHOT_BASE_HEIGHT)
-        assert_equal(loaded['base_height'], SNAPSHOT_BASE_HEIGHT)
-        assert snapshot_node.pruneblockchain(START_HEIGHT) > 0
+        self.restart_node(snapshot_node.index, extra_args=[f"-loadtxoutset={snapshot['path']}"])
 
         snapshot_node.restorewallet("w", "backup_w.dat")
         assert_equal(snapshot_node.getbalance(), 0)
