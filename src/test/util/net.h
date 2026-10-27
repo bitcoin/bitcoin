@@ -105,7 +105,7 @@ struct ConnmanTestMsg : public CConnman {
     bool ProcessMessagesOnce(CNode& node, bool resume_send = true) EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex)
     {
         // The test send buffer limit is 0. Clear the pause so the next message can be processed.
-        if (resume_send) node.fPauseSend = false;
+        if (resume_send) WITH_LOCK(node.cs_vSend, node.SetPauseSend(false));
         return m_msgproc->ProcessMessages(node, flagInterruptMsgProc);
     }
 

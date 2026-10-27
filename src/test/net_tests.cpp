@@ -153,7 +153,7 @@ BOOST_AUTO_TEST_CASE(cnode_pause_send)
     FakeNodeClock clock{1s};
     auto& connman{static_cast<ConnmanTestMsg&>(*m_node.connman)};
     CNode peer{/*id=*/0, /*sock=*/nullptr, CAddress{}, /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0, CService{}, /*addrNameIn=*/"", ConnectionType::INBOUND, /*inbound_onion=*/false, /*network_key=*/0};
-    BOOST_CHECK(!peer.fPauseSend);
+    BOOST_CHECK(!peer.IsSendPaused());
     constexpr ServiceFlags services{NODE_NETWORK | NODE_WITNESS};
     connman.Handshake(peer, /*successfully_connected=*/true, services, services, PROTOCOL_VERSION, /*relay_txs=*/true);
     connman.FlushSendBuffer(peer);
