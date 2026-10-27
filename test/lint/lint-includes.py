@@ -28,8 +28,6 @@ EXPECTED_BOOST_INCLUDES = [
                            "boost/multi_index/sequenced_index.hpp",
                            "boost/multi_index/tag.hpp",
                            "boost/multi_index_container.hpp",
-                           "boost/test/included/unit_test.hpp",
-                           "boost/test/unit_test.hpp",
                            "boost/tuple/tuple.hpp",
                           ]
 
