@@ -66,12 +66,14 @@ private:
     std::atomic<SteadyClock::time_point> m_scanning_start{SteadyClock::time_point{}};
     std::atomic<double> m_scanning_progress{0};
 
+public:
     //! A block queued for filtering and scanning.
     struct QueuedBlock {
         uint256 hash;
         int height;
     };
 
+private:
     enum class ScanBlockError {
         //! The block data could not be read (e.g. pruned or corrupt).
         ReadFailed,
@@ -96,12 +98,16 @@ private:
     //! Read and filter the next block, recording a skipped block as scanned.
     //! @return the block to scan, if any
     std::vector<QueuedBlock> NextBlocksSerial(ScanContext& ctx);
-    //! Whether blocks remain to be read.
+    //! Read and filter the next blocks on ctx.checker, recording skipped
+    //! blocks as scanned.
+    //! @return the blocks to scan
+    std::vector<QueuedBlock> NextBlocksParallel(ScanContext& ctx);
+    //! Whether blocks remain to be read or delivered by the filter checker.
     static bool HasPendingBlocks(const ScanContext& ctx);
     //! Read a block and sync its transactions as confirmed in it.
     //! May be called with or without cs_wallet held.
     util::Expected<void, ScanBlockError> ScanBlock(const uint256& block_hash, int block_height, bool save_progress);
-    void UpdateProgress(const ScanContext& ctx, int block_height);
+    void UpdateProgress(ScanContext& ctx, int block_height);
     void UpdateTipIfChanged(ScanContext& ctx);
 
     //! Only WalletRescanReserver may reserve and release scans, so that
