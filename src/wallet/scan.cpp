@@ -564,7 +564,12 @@ ScanResult ChainScanner::Scan(const uint256& start_block, int start_height, std:
         // fewer. The wallet's tip may still move, so this is only an estimate.
         const size_t num_blocks = std::max(0, end_height - start_height + 1);
         const int num_threads = std::min<size_t>(m_wallet.m_wallet_par, CeilDiv(num_blocks, BLOCKS_PER_FILTER_TASK));
-        if (num_threads > 1) {
+        // During IBD, parallel checks would compete with block validation for cores.
+        if (num_threads <= 1) {
+            log_message = "fast variant using block filters";
+        } else if (chain.isInitialBlockDownload()) {
+            log_message = "fast variant using block filters, -walletpar ignored during IBD";
+        } else {
             try {
                 ctx.checker = std::make_unique<ParallelFilterChecker>(chain, *ctx.filter, "walletscan", num_threads);
                 log_message = strprintf("fast variant using block filters (%d threads)", num_threads);
@@ -572,8 +577,6 @@ ScanResult ChainScanner::Scan(const uint256& start_block, int start_height, std:
                 m_wallet.WalletLogPrintf("Unable to start rescan worker threads (%s); falling back to serial scanning.", e.what());
                 log_message = "fast variant using block filters";
             }
-        } else {
-            log_message = "fast variant using block filters";
         }
     }
     const auto next_blocks{ctx.checker ? &ChainScanner::NextBlocksParallel : &ChainScanner::NextBlocksSerial};
