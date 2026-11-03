@@ -6,6 +6,7 @@
 #include <chain.h>
 #include <index/blockfilterindex.h>
 #include <interfaces/chain.h>
+#include <interfaces/handler.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
 #include <test/util/common.h>
@@ -256,6 +257,75 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions_reorged_block, TestChain100
         BOOST_CHECK(result.last_scanned_block.IsNull());
         BOOST_CHECK(!result.last_scanned_height);
         BOOST_CHECK(WITH_LOCK(wallet.cs_wallet, return wallet.mapWallet.empty()));
+    }
+
+    StopIndex(filter_index, m_node);
+}
+
+BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions_reorg_during_scan, TestChain100Setup)
+{
+    BlockFilterIndex& filter_index{*m_node.block_filter_indexes.emplace_back(
+        node::MakeIndex<BlockFilterIndex>(interfaces::MakeChain(m_node), BlockFilterType::BASIC, 1_MiB, /*f_memory=*/true))};
+    BOOST_REQUIRE(filter_index.Init());
+    filter_index.Sync();
+    BOOST_REQUIRE(filter_index.BlockUntilSyncedToCurrentChain());
+
+    CBlockIndex* stale_block = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip());
+    BOOST_REQUIRE_EQUAL(stale_block->nHeight, 100);
+    const uint256 stale_hash{stale_block->GetBlockHash()};
+    const CBlockIndex* start_block{stale_block->pprev};
+    const auto& coinbase{m_coinbase_txns.back()};
+
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->SetLastBlockProcessed(stale_block->nHeight, stale_hash);
+    }
+    AddKey(*wallet, coinbaseKey); // the stale block's coinbase pays coinbaseKey
+    WalletRescanReserver reserver(*wallet);
+    BOOST_REQUIRE(reserver.reserve());
+
+    // Confirm the coinbase so the disconnect below has a confirmation to undo.
+    const ScanResult initial_result = wallet->Scanner().Scan(stale_hash, stale_block->nHeight,
+                                                             /*max_height=*/stale_block->nHeight, reserver, /*save_progress=*/false);
+    BOOST_REQUIRE_EQUAL(initial_result.status, ScanResult::SUCCESS);
+    BOOST_REQUIRE(WITH_LOCK(wallet->cs_wallet, return wallet->mapWallet.at(coinbase->GetHash()).isConfirmed()));
+    auto notifications = wallet->chain().handleNotifications(wallet);
+
+    // Rescanning heights 99-100 reports intermediate progress only at height
+    // 100 (ShowProgress fires every 100 blocks), after the block has been
+    // looked up and queued but before it is read and its transactions are
+    // synced. Disconnect it there and wait for blockDisconnected to be
+    // handled: the scan must not confirm the coinbase again afterwards.
+    bool disconnected{false};
+    auto progress_handler = wallet->ShowProgress.connect([&](const std::string&, int progress) {
+        if (progress == 0 || progress == 100 || disconnected) return;
+        disconnected = true;
+        BlockValidationState state;
+        BOOST_CHECK(m_node.chainman->ActiveChainstate().InvalidateBlock(state, stale_block));
+        wallet->chain().waitForNotifications();
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->GetLastBlockHash(), start_block->GetBlockHash());
+        BOOST_CHECK(wallet->mapWallet.at(coinbase->GetHash()).isAbandoned());
+    });
+
+    const ScanResult result = wallet->Scanner().Scan(start_block->GetBlockHash(), start_block->nHeight,
+                                                     /*max_height=*/stale_block->nHeight, reserver, /*save_progress=*/false);
+    progress_handler.disconnect();
+    notifications->disconnect();
+    wallet->chain().waitForNotifications();
+
+    BOOST_REQUIRE(disconnected);
+    BOOST_CHECK_EQUAL(result.status, ScanResult::FAILURE);
+    BOOST_CHECK_EQUAL(result.last_failed_block, stale_hash);
+    BOOST_CHECK_EQUAL(result.last_scanned_block, start_block->GetBlockHash());
+    BOOST_REQUIRE(result.last_scanned_height);
+    BOOST_CHECK_EQUAL(*result.last_scanned_height, start_block->nHeight);
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(!wallet->mapWallet.at(coinbase->GetHash()).isConfirmed());
+        BOOST_CHECK(wallet->mapWallet.at(coinbase->GetHash()).isAbandoned());
     }
 
     StopIndex(filter_index, m_node);
