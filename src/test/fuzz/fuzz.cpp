@@ -180,7 +180,10 @@ static void initialize()
     ResetCoverageCounters();
 }
 
-// This function is used by libFuzzer
+// These functions are used by libFuzzer
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
+extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv);
+
 extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv)
 {
 #ifdef FUZZ_MSAN
@@ -242,7 +245,6 @@ static fs::path g_input_path;
 }
 #endif
 
-// This function is used by libFuzzer
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     test_one_input({data, size});
