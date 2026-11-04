@@ -255,7 +255,8 @@ class InitTest(BitcoinTestFramework):
             start_expecting_error(err_fragment, startup_args)
             if round_info.get('retry_reindex'):
                 # Accept the GUI's rebuild offer without restarting the process.
-                start_expecting_error('Error opening coins database', ['-test=reindex_after_failure_noninteractive_yes'])  # TODO: Release the database lock so the retry succeeds
+                self.check_clean_start(node, ['-test=reindex_after_failure_noninteractive_yes'])
+                self.stop_node(0)
 
             for dir in dirs:
                 self.cleanup_folder(node.chain_path / dir)
