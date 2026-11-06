@@ -779,6 +779,9 @@ BOOST_AUTO_TEST_CASE(buffered_writer_reader)
         f << v1 << v2;
         f.write(std::as_bytes(std::span{&v3, 1}));
         f.flush();
+
+        f << v1;
+        f.discard();
     }
     BOOST_REQUIRE_EQUAL(file.fclose(), 0);
 

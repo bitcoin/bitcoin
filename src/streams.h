@@ -691,6 +691,7 @@ public:
  * Wrapper that buffers writes to an underlying stream.
  * Requires underlying stream to support write_buffer() method
  * for efficient buffer flushing and obfuscation.
+ * Call flush() explicitly to handle write errors, or discard() to abandon pending bytes.
  */
 template <typename S>
 class BufferedWriter
@@ -702,7 +703,14 @@ class BufferedWriter
 public:
     explicit BufferedWriter(S& stream LIFETIMEBOUND, size_t size = 1 << 16) : m_dst{stream}, m_buf(size) {}
 
-    ~BufferedWriter() { flush(); }
+    ~BufferedWriter()
+    {
+        Assume(m_buf_pos == 0);
+        flush();
+    }
+
+    //! Drop buffered bytes without writing them, e.g. after a write error.
+    void discard() { m_buf_pos = 0; }
 
     //! Discard the buffered bytes even if writing them throws. The stream may
     //! have obfuscated them in place, and a short write may have already put
