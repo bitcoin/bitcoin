@@ -78,45 +78,32 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
         if (ExtractDestination(script, dest)) not_migrated_dests.emplace(dest);
     }
 
-    std::unique_ptr<WalletBatch> migrated_batch;
-
     if (data.migrated_wallet && !data.descs.empty()) {
-        migrated_batch = std::make_unique<WalletBatch>(data.migrated_wallet->GetDatabase());
         LOCK(data.migrated_wallet->cs_wallet);
 
         if (!data.migrated_wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
             // Setup new descriptors (only if we are migrating any key material)
             // Use the existing master key if we have it
             if (data.master_key.key.IsValid()) {
-                data.migrated_wallet->SetupDescriptorScriptPubKeyMans(*migrated_batch, data.master_key);
+                data.migrated_wallet->SetupDescriptorScriptPubKeyMans(data.master_key);
             } else {
                 // Setup with a new seed if we don't.
-                data.migrated_wallet->SetupOwnDescriptorScriptPubKeyMans(*migrated_batch);
+                data.migrated_wallet->SetupOwnDescriptorScriptPubKeyMans();
             }
         }
     }
 
-    std::unique_ptr<WalletBatch> watchonly_batch;
-    if (data.watchonly_wallet) {
-        watchonly_batch = std::make_unique<WalletBatch>(data.watchonly_wallet->GetDatabase());
-    }
-
-    std::unique_ptr<WalletBatch> solvables_batch;
-    if (data.solvable_wallet) {
-        solvables_batch = std::make_unique<WalletBatch>(data.solvable_wallet->GetDatabase());
-    }
-
     // Pair migrated wallets with their corresponding db handler
     // Initially just the migrated wallet and the watchonly wallet if it exists, as we only add transactions to these wallets
-    std::vector<std::pair<CWallet*, WalletBatch*>> wallets_vec;
-    if (data.migrated_wallet) wallets_vec.emplace_back(data.migrated_wallet.get(), migrated_batch.get());
-    if (data.watchonly_wallet) wallets_vec.emplace_back(data.watchonly_wallet.get(), watchonly_batch.get());
+    std::vector<CWallet*> wallets_vec;
+    if (data.migrated_wallet) wallets_vec.emplace_back(data.migrated_wallet.get());
+    if (data.watchonly_wallet) wallets_vec.emplace_back(data.watchonly_wallet.get());
 
     // Determine which wallet each transaction belongs in. They must be in one of the migrated wallet or the watchonly wallet.
     // We need to go through these in the tx insertion order so that lookups to spends works.
     for (const auto& [_pos, wtx] : legacy_wallet.wtxOrdered) {
         bool written = false;
-        for (auto& [wallet, batch] : wallets_vec) {
+        for (auto& wallet : wallets_vec) {
             LOCK(wallet->cs_wallet);
             if (wallet->IsMine(*wtx->GetTx()) || wallet->IsFromMe(*wtx->GetTx())) {
                 const Txid& hash = wtx->GetHash();
@@ -126,7 +113,7 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
                 if (!wallet->LoadToWallet(std::move(copy_wtx))) {
                     return util::Error{strprintf(_("Error: Could not add tx %s to migrated wallet"), wtx->GetHash().GetHex())};
                 }
-                if (!batch->WriteFullTx(wallet->mapWallet.at(hash))) {
+                if (!wallet->GetDatastore().WriteFullTx(wallet->mapWallet.at(hash))) {
                     return util::Error{strprintf(_("Error: Could not write tx %s to migrated wallet"), wtx->GetHash().GetHex())};
                 }
                 written = true;
@@ -139,28 +126,28 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
     }
 
     // Solvables wallet also needs address book data
-    if (data.solvable_wallet) wallets_vec.emplace_back(data.solvable_wallet.get(), solvables_batch.get());
+    if (data.solvable_wallet) wallets_vec.emplace_back(data.solvable_wallet.get());
 
     // Write address book entry to disk
-    auto func_store_addr = [](WalletBatch& batch, const CTxDestination& dest, const CAddressBookData& entry) {
+    auto func_store_addr = [](CWallet& wallet, const CTxDestination& dest, const CAddressBookData& entry) {
         auto address{EncodeDestination(dest)};
         if (entry.purpose) {
-            if (!batch.WritePurpose(address, PurposeToString(*entry.purpose))) {
+            if (!wallet.GetDatastore().WritePurpose(address, PurposeToString(*entry.purpose))) {
                 return false;
             }
         }
         if (entry.label) {
-            if (!batch.WriteName(address, *entry.label)) {
+            if (!wallet.GetDatastore().WriteName(address, *entry.label)) {
                 return false;
             }
         }
         for (const auto& [id, request] : entry.receive_requests) {
-            if (!batch.WriteAddressReceiveRequest(dest, id, request)) {
+            if (!wallet.GetDatastore().WriteAddressReceiveRequest(dest, id, request)) {
                 return false;
             }
         }
         if (entry.previously_spent) {
-            if (!batch.WriteAddressPreviouslySpent(dest, true)) {
+            if (!wallet.GetDatastore().WriteAddressPreviouslySpent(dest, true)) {
                 return false;
             }
         }
@@ -172,13 +159,13 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
         // Ensure "receive" entries that are no longer part of the original wallet are transferred to another wallet
         // Entries for everything else ("send") will be cloned to all wallets.
         bool written = false;
-        for (auto& [wallet, batch] : wallets_vec) {
+        for (auto& wallet : wallets_vec) {
             LOCK(wallet->cs_wallet);
             if (record.purpose == AddressPurpose::RECEIVE && !wallet->IsMine(dest)) continue;
 
             // Copy the entire address book entry
             wallet->m_address_book.emplace(dest, record);
-            if (!func_store_addr(*batch, dest, record)) {
+            if (!func_store_addr(*wallet, dest, record)) {
                 return util::Error{_("Error: Unable to write address book data")};
             }
 
@@ -407,7 +394,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
             }
         };
     auto track_for_cleanup = [&](const CWallet& wallet) {
-        track_files_for_cleanup(wallet.GetDatabase().Files(), fs::PathFromString(wallet.GetDatabase().Filename()).parent_path(), wallet.GetName());
+        track_files_for_cleanup(wallet.GetDatastore().Files(), fs::PathFromString(wallet.GetDatastore().Filename()).parent_path(), wallet.GetName());
     };
 
     // Helper to write a wallet with in-memory db the final location
