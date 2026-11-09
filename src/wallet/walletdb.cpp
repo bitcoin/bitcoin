@@ -909,6 +909,7 @@ static bool RunWithinTxn(T& batch, std::string_view process_desc, const std::fun
 
     if (!batch.TxnCommit()) {
         LogDebug(BCLog::WALLETDB, "Error: cannot commit db txn for %s\n", process_desc);
+        (void)batch.TxnAbort();
         return false;
     }
 
