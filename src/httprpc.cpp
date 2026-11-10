@@ -102,11 +102,78 @@ static bool RPCAuthorized(const std::string& strAuth, std::string& strAuthUserna
     return CheckUserAuthorized(user, pass);
 }
 
+/**
+ * Handle a JSON-RPC batch: parse and execute each element, and collect the
+ * replies, leaving out notifications.
+ *
+ * Every error, including an element's parse error, goes in the reply array,
+ * which is sent with HTTP OK. The exception is a batch refused by
+ * -rpcwhitelist, which gets an HTTP error.
+ */
+static UniValue ExecuteBatch(const UniValue& batch, const JSONRPCClient& client, HTTPStatusCode& status)
+{
+    // Check authorization for each request's method
+    if (g_rpc_whitelist.contains(client.authUser)) {
+        for (unsigned int reqIdx = 0; reqIdx < batch.size(); reqIdx++) {
+            if (!batch[reqIdx].isObject()) {
+                throw JSONRPCError(RPC_INVALID_REQUEST, "Invalid Request object");
+            } else {
+                const UniValue& request = batch[reqIdx].get_obj();
+                // Parse method
+                std::string strMethod = request.find_value("method").get_str();
+                if (!g_rpc_whitelist[client.authUser].contains(strMethod)) {
+                    LogWarning("RPC User %s not allowed to call method %s", client.authUser, strMethod);
+                    status = HTTP_FORBIDDEN;
+                    return {};
+                }
+            }
+        }
+    }
+
+    // Execute each request
+    status = HTTP_OK;
+    UniValue reply{UniValue::VARR};
+    for (size_t i{0}; i < batch.size(); ++i) {
+        // Batches never throw HTTP errors, they are always just included
+        // in "HTTP OK" responses. Notifications never get any response.
+        JSONRPCRequest req{client};
+        std::optional<UniValue> error;
+        try {
+            req.parse(batch[i]);
+        } catch (UniValue& e) {
+            error = std::move(e);
+        } catch (const std::exception& e) {
+            error = JSONRPCError(RPC_PARSE_ERROR, e.what());
+        }
+        // A notification runs too; only its reply is left out below.
+        UniValue response{error ? JSONRPCReplyObj(NullUniValue, std::move(*error), req.id, req.m_json_version) :
+                                  JSONRPCExec(req, /*catch_errors=*/true)};
+        if (!req.IsNotification()) {
+            reply.push_back(std::move(response));
+        }
+    }
+    // Return no response for an all-notification batch, but only if the
+    // batch request is non-empty. Technically according to the JSON-RPC
+    // 2.0 spec, an empty batch request should also return no response,
+    // However, if the batch request is empty, it means the request did
+    // not contain any JSON-RPC version numbers, so returning an empty
+    // response could break backwards compatibility with old RPC clients
+    // relying on previous behavior. Return an empty array instead of an
+    // empty response in this case to favor being backwards compatible
+    // over complying with the JSON-RPC 2.0 spec in this case.
+    if (reply.empty() && !batch.empty()) {
+        status = HTTP_NO_CONTENT;
+        return {};
+    }
+    return reply;
+}
+
 UniValue ExecuteHTTPRPC(const UniValue& valRequest, const JSONRPCClient& client, HTTPStatusCode& status)
 {
     status = HTTP_OK;
-    // Only parsed for a single request. Used for its id and version in error
-    // replies, which stay unset for a batch or a body that is not an object.
+    // Request parsed from the body when it is a single request object. Error
+    // replies use its id and version, which keep their defaults (null id,
+    // legacy version) if the body is a batch or is not parsed.
     JSONRPCRequest jreq{client};
     try {
         bool user_has_whitelist = g_rpc_whitelist.contains(client.authUser);
@@ -114,84 +181,30 @@ UniValue ExecuteHTTPRPC(const UniValue& valRequest, const JSONRPCClient& client,
             LogWarning("RPC User %s not allowed to call any methods", client.authUser);
             status = HTTP_FORBIDDEN;
             return {};
-
-        // singleton request
-        } else if (valRequest.isObject()) {
-            jreq.parse(valRequest);
-            if (user_has_whitelist && !g_rpc_whitelist[client.authUser].contains(jreq.strMethod)) {
-                LogWarning("RPC User %s not allowed to call method %s", client.authUser, jreq.strMethod);
-                status = HTTP_FORBIDDEN;
-                return {};
-            }
-
-            // Legacy 1.0/1.1 behavior is for failed requests to throw
-            // exceptions which return HTTP errors and RPC errors to the client.
-            // 2.0 behavior is to catch exceptions and return HTTP success with
-            // RPC errors, as long as there is not an actual HTTP server error.
-            const bool catch_errors{jreq.m_json_version == JSONRPCVersion::V2};
-            UniValue reply{JSONRPCExec(jreq, catch_errors)};
-            if (jreq.IsNotification()) {
-                // Even though we do execute notifications, we do not respond to them
-                status = HTTP_NO_CONTENT;
-                return {};
-            }
-            return reply;
-        // array of requests
-        } else if (valRequest.isArray()) {
-            // Check authorization for each request's method
-            if (user_has_whitelist) {
-                for (unsigned int reqIdx = 0; reqIdx < valRequest.size(); reqIdx++) {
-                    if (!valRequest[reqIdx].isObject()) {
-                        throw JSONRPCError(RPC_INVALID_REQUEST, "Invalid Request object");
-                    } else {
-                        const UniValue& request = valRequest[reqIdx].get_obj();
-                        // Parse method
-                        std::string strMethod = request.find_value("method").get_str();
-                        if (!g_rpc_whitelist[client.authUser].contains(strMethod)) {
-                            LogWarning("RPC User %s not allowed to call method %s", client.authUser, strMethod);
-                            status = HTTP_FORBIDDEN;
-                            return {};
-                        }
-                    }
-                }
-            }
-
-            // Execute each request
-            UniValue reply = UniValue::VARR;
-            for (size_t i{0}; i < valRequest.size(); ++i) {
-                // Batches never throw HTTP errors, they are always just included
-                // in "HTTP OK" responses. Notifications never get any response.
-                UniValue response;
-                JSONRPCRequest elem_jreq{client};
-                try {
-                    elem_jreq.parse(valRequest[i]);
-                    response = JSONRPCExec(elem_jreq, /*catch_errors=*/true);
-                } catch (UniValue& e) {
-                    response = JSONRPCReplyObj(NullUniValue, std::move(e), elem_jreq.id, elem_jreq.m_json_version);
-                } catch (const std::exception& e) {
-                    response = JSONRPCReplyObj(NullUniValue, JSONRPCError(RPC_PARSE_ERROR, e.what()), elem_jreq.id, elem_jreq.m_json_version);
-                }
-                if (!elem_jreq.IsNotification()) {
-                    reply.push_back(std::move(response));
-                }
-            }
-            // Return no response for an all-notification batch, but only if the
-            // batch request is non-empty. Technically according to the JSON-RPC
-            // 2.0 spec, an empty batch request should also return no response,
-            // However, if the batch request is empty, it means the request did
-            // not contain any JSON-RPC version numbers, so returning an empty
-            // response could break backwards compatibility with old RPC clients
-            // relying on previous behavior. Return an empty array instead of an
-            // empty response in this case to favor being backwards compatible
-            // over complying with the JSON-RPC 2.0 spec in this case.
-            if (reply.size() == 0 && valRequest.size() > 0) {
-                status = HTTP_NO_CONTENT;
-                return {};
-            }
-            return reply;
         }
-        else
-            throw JSONRPCError(RPC_PARSE_ERROR, "Top-level object parse error");
+
+        if (valRequest.isArray()) return ExecuteBatch(valRequest, client, status);
+        if (!valRequest.isObject()) throw JSONRPCError(RPC_PARSE_ERROR, "Top-level object parse error");
+
+        jreq.parse(valRequest);
+        if (user_has_whitelist && !g_rpc_whitelist[client.authUser].contains(jreq.strMethod)) {
+            LogWarning("RPC User %s not allowed to call method %s", client.authUser, jreq.strMethod);
+            status = HTTP_FORBIDDEN;
+            return {};
+        }
+
+        // Legacy 1.0/1.1 behavior is for failed requests to throw
+        // exceptions which return HTTP errors and RPC errors to the client.
+        // 2.0 behavior is to catch exceptions and return HTTP success with
+        // RPC errors, as long as there is not an actual HTTP server error.
+        const bool catch_errors{jreq.m_json_version == JSONRPCVersion::V2};
+        UniValue reply{JSONRPCExec(jreq, catch_errors)};
+        if (jreq.IsNotification()) {
+            // Even though we do execute notifications, we do not respond to them
+            status = HTTP_NO_CONTENT;
+            return {};
+        }
+        return reply;
     } catch (UniValue& e) {
         return JSONErrorReply(std::move(e), jreq, status);
     } catch (const std::exception& e) {
