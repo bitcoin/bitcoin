@@ -51,6 +51,8 @@ bool GetAvoidReuseFlag(const CWallet& wallet, const UniValue& param);
 /// Reject deprecated watchonly options unless explicitly enabled. The options have no effect.
 void CheckDeprecatedWatchonlyOption(const CWallet& wallet, const UniValue& options, const std::string& option_name);
 std::string LabelFromValue(const UniValue& value);
+//! Get an option by its canonical or deprecated name. Throws if both are set.
+const UniValue* GetOptionWithAlias(const UniValue& options, const std::string& canonical_name, const std::string& deprecated_name);
 //! Fetch parent descriptors of this scriptPubKey.
 void PushParentDescriptors(const CWallet& wallet, const CScript& script_pubkey, UniValue& entry);
 
