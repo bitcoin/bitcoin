@@ -144,11 +144,6 @@ public:
      */
     virtual bool Backup(const std::string& strDest) const = 0;
 
-    /** Flush to the database file and close the database.
-     *  Also close the environment if no other databases are open in it.
-     */
-    virtual void Close() = 0;
-
     /** Return path to main database file for logs and error messages. */
     virtual std::string Filename() = 0;
 
@@ -159,9 +154,6 @@ public:
 
     /** Make a DatabaseBatch connected to this database */
     virtual std::unique_ptr<DatabaseBatch> MakeBatch() = 0;
-
-    /** Close the database and erase all its files */
-    util::Result<void> Erase();
 };
 
 enum class DatabaseFormat {
