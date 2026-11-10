@@ -816,6 +816,12 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_completion, SnapshotTestSetup
     const uint256 snapshot_tip_hash = WITH_LOCK(chainman.GetMutex(),
         return chainman.ActiveTip()->GetBlockHash());
 
+    // Snapshot base is at 110, pruning starts at 111 after the snapshot block.
+    // The node must always keep the newest 288 blocks, so end is 0 on a 210 block chain.
+    auto prune_range = WITH_LOCK(::cs_main, return active_cs.GetPruneRange(active_cs.m_chain.Height()));
+    BOOST_CHECK_EQUAL(prune_range.first, 111);
+    BOOST_CHECK_EQUAL(prune_range.second, 0);
+
     res = WITH_LOCK(::cs_main, return chainman.MaybeValidateSnapshot(validated_cs, active_cs));
     BOOST_CHECK_EQUAL(res, SnapshotCompletionResult::SUCCESS);
     BOOST_CHECK(chainman.ActivateBestChains());
