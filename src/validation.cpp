@@ -309,13 +309,26 @@ void Chainstate::MaybeUpdateMempoolForReorg(
         // back to the mempool starting with the earliest transaction that had
         // been previously seen in a block.
         const auto queuedTx = disconnectpool.take();
+        // Txids are unique if BIP34 is active from the first block. Otherwise BIP30 allows a duplicate
+        // coinbase once the original is spent, which can re-create an input of a disconnected transaction.
+        const bool unique_txids{m_chainman.GetConsensus().BIP34Height <= 1};
         auto it = queuedTx.rbegin();
         while (it != queuedTx.rend()) {
             // ignore validation errors in resurrected transactions
-            if (!fAddToMempool || (*it)->IsCoinBase() ||
-                AcceptToMemoryPool(*this, *it, GetTime(),
-                    /*bypass_limits=*/true, /*test_accept=*/false).m_result_type !=
-                        MempoolAcceptResult::ResultType::VALID) {
+            bool accepted{false};
+            if (fAddToMempool && !(*it)->IsCoinBase()) {
+                // A transaction from a disconnected block doesn't conflict with the mempool: the
+                // mempool was consistent with the old chain, in which this transaction spent its inputs.
+                Assume(!unique_txids || std::ranges::none_of((*it)->vin, [&](const CTxIn& txin) EXCLUSIVE_LOCKS_REQUIRED(m_mempool->cs) {
+                    return m_mempool->GetConflictTx(txin.prevout) != nullptr;
+                }));
+                const auto size_before{m_mempool->size()};
+                const auto result{AcceptToMemoryPool(*this, *it, GetTime(), /*bypass_limits=*/true, /*test_accept=*/false)};
+                accepted = result.m_result_type == MempoolAcceptResult::ResultType::VALID;
+                // It also bypasses the mempool's limits, so re-adding it never removes anything.
+                Assume(!unique_txids || m_mempool->size() == size_before + accepted);
+            }
+            if (!accepted) {
                 // If the transaction doesn't make it in to the mempool, remove any
                 // transactions that depend on it (which would now be orphans).
                 m_mempool->removeRecursive(**it, MemPoolRemovalReason::REORG);
