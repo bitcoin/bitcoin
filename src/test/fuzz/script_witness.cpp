@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <util/check.h>
 #include <script/script.h>
 #include <serialize.h>
 #include <streams.h>
@@ -9,7 +10,6 @@
 #include <test/fuzz/fuzz.h>
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
 #include <ios>
 #include <optional>
