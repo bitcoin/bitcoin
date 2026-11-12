@@ -8,6 +8,7 @@
 from pathlib import Path
 
 from test_framework.test_framework import BitcoinTestFramework, initialize_datadir
+from test_framework.util import append_config
 
 
 class BlocksdirTest(BitcoinTestFramework):
@@ -31,6 +32,17 @@ class BlocksdirTest(BitcoinTestFramework):
         self.generatetoaddress(self.nodes[0], 10, self.nodes[0].get_deterministic_priv_key().address)
         assert (blocksdir_path / self.chain / "blocks" / "blk00000.dat").is_file()
         assert (self.nodes[0].blocks_path / "index").is_dir()
+
+        self.log.info("Starting with -noblocksdir fails ...")
+        self.stop_node(0)
+        self.nodes[0].assert_start_raises_init_error(["-noblocksdir"], "Error: Error parsing command line arguments: Negating of -blocksdir is meaningless and therefore forbidden")
+
+        self.log.info("Starting with an empty -blocksdir uses the datadir ...")
+        self.cleanup_folder(self.nodes[0].datadir_path)
+        initialize_datadir(self.options.tmpdir, 0, self.chain)
+        append_config(self.nodes[0].datadir_path, [f"blocksdir={blocksdir_path}"])
+        self.start_node(0, ["-blocksdir="])
+        assert (self.nodes[0].blocks_path / "blk00000.dat").is_file()
 
 
 if __name__ == '__main__':
