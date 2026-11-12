@@ -91,7 +91,9 @@ struct SectionInfo {
     int m_line;
 };
 
-std::optional<std::string> SettingToString(const common::SettingsValue&);
+//! Convert a setting value to a string. Pass the option's ArgsManager flags
+//! (e.g. from GetArgFlags()) so flags like NEGATE_TO_EMPTY apply.
+std::optional<std::string> SettingToString(const common::SettingsValue&, unsigned int flags);
 
 template <std::integral Int>
 std::optional<Int> SettingTo(const common::SettingsValue&);
@@ -113,6 +115,7 @@ public:
         // ALLOW_LIST = 0x10,     //!< unimplemented, draft implementation in #16545
         DISALLOW_NEGATION = 0x20, //!< disallow -nofoo syntax
         DISALLOW_ELISION = 0x40,  //!< disallow -foo syntax that doesn't assign any value
+        NEGATE_TO_EMPTY = 0x80,   //!< make GetArg() return "" for -nofoo instead of "0"
 
         DEBUG_ONLY = 0x100,
         /* Some options would cause cross-contamination if values for

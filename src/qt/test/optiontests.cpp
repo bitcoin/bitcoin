@@ -13,6 +13,7 @@
 
 #include <QSettings>
 #include <QTest>
+#include <QVariant>
 
 #include <univalue.h>
 
@@ -26,6 +27,7 @@ OptionTests::OptionTests(interfaces::Node& node) : m_node(node)
 void OptionTests::init()
 {
     // reset args
+    gArgs.ClearArgs();
     gArgs.LockSettings([&](common::Settings& s) { s = m_previous_settings; });
     gArgs.ClearPathCache();
 }
@@ -101,6 +103,22 @@ void OptionTests::integerGetArgBug()
         settings.rw_settings.erase("prune");
     });
     gArgs.WriteSettingsFile();
+}
+
+void OptionTests::negatedExternalSigner()
+{
+#ifdef ENABLE_WALLET
+    // Register options the way the GUI does in bitcoin.cpp, so -signer has its
+    // NEGATE_TO_EMPTY flag. init() clears them again before the next test.
+    SetupServerArgs(gArgs, /*can_listen_ipc=*/false);
+    OptionsModel options{m_node};
+    gArgs.LockSettings([](common::Settings& settings) { settings.rw_settings["signer"] = false; });
+    QCOMPARE(options.getOption(OptionsModel::ExternalSignerPath).toString(), QString{});
+    gArgs.LockSettings([](common::Settings& settings) { settings.rw_settings["signer"] = "0"; });
+    QCOMPARE(options.getOption(OptionsModel::ExternalSignerPath).toString(), QString{"0"});
+#else
+    QSKIP("Wallet support is disabled");
+#endif
 }
 
 void OptionTests::parametersInteraction()

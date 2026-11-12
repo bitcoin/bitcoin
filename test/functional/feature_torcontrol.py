@@ -251,6 +251,17 @@ class TorControlTest(BitcoinTestFramework):
         # Clean up
         mock_tor.stop()
 
+        self.log.info("Test -notorpassword disables an earlier -torpassword")
+        # The mock only offers NULL authentication. Before NEGATE_TO_EMPTY,
+        # the password was "0", so bitcoind logged that HASHEDPASSWORD wasn't
+        # available and never sent AUTHENTICATE.
+        mock_tor = MockTorControlServer(mock_tor.port)
+        with self.nodes[0].assert_debug_log(["Using NULL authentication"], timeout=10):
+            self.restart_with_mock(mock_tor, extra_args=["-torpassword=secret", "-notorpassword"])
+        self.wait_until(lambda: len(mock_tor.received_commands) >= 2, timeout=10)
+        assert_equal(mock_tor.received_commands[1], "AUTHENTICATE")
+        mock_tor.stop()
+
     def test_pow_fallback(self):
         self.log.info("Test that ADD_ONION retries without PoW on 512 error")
 

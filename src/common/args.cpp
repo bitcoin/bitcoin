@@ -283,7 +283,7 @@ fs::path ArgsManager::GetPathArg_(std::string arg, const fs::path& default_value
     AssertLockHeld(cs_args);
     const auto value = GetSetting_(arg);
     if (value.isFalse()) return {};
-    std::string path_str = SettingToString(value).value_or("");
+    std::string path_str = SettingToString(value, GetArgFlags_(arg).value_or(0)).value_or("");
     if (path_str.empty()) return default_value;
     fs::path result = fs::PathFromString(path_str).lexically_normal();
     // Remove trailing slash, if present.
@@ -523,13 +523,13 @@ std::string ArgsManager::GetArg(const std::string& strArg, const std::string& st
 std::optional<std::string> ArgsManager::GetArg(const std::string& strArg) const
 {
     const common::SettingsValue value = GetSetting(strArg);
-    return SettingToString(value);
+    return SettingToString(value, GetArgFlags(strArg).value_or(0));
 }
 
-std::optional<std::string> SettingToString(const common::SettingsValue& value)
+std::optional<std::string> SettingToString(const common::SettingsValue& value, unsigned int flags)
 {
     if (value.isNull()) return std::nullopt;
-    if (value.isFalse()) return "0";
+    if (value.isFalse()) return (flags & ArgsManager::NEGATE_TO_EMPTY) ? "" : "0";
     if (value.isTrue()) return "1";
     if (value.isNum()) return value.getValStr();
     return value.get_str();
