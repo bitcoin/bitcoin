@@ -11,6 +11,7 @@
 #include <util/log.h>
 
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <unordered_map>
 #include <variant>
@@ -159,6 +160,31 @@ public:
                 std::holds_alternative<TxReconciliationState>(peer_state->second));
     }
 
+    bool IsPeerNextToReconcileWith(NodeId peer_id, std::chrono::microseconds now) EXCLUSIVE_LOCKS_REQUIRED(!m_txreconciliation_mutex)
+    {
+        AssertLockNotHeld(m_txreconciliation_mutex);
+        LOCK(m_txreconciliation_mutex);
+
+        auto peer_state = GetRegisteredPeerState(peer_id);
+        if (!peer_state) return false;
+        if (m_queue.empty()) return false;
+
+        if (m_next_recon_request <= now && m_queue.front() == peer_id) {
+            Assume(peer_state->m_we_initiate);
+            m_queue.pop_front();
+            m_queue.push_back(peer_id);
+
+            // If the phase is not NONE, the peer hasn't concluded the previous reconciliation cycle.
+            // We won't be updating the shared reconciliation timer, to let the next peer on the queue take
+            // its place without waiting. Moreover, we won't send another reconciliation request to this peer
+            // until the previous one is completed (InitiateReconciliationRequest will shortcut)
+            if (peer_state->m_phase == ReconciliationPhase::NONE) ScheduleNextReconRequest(now);
+            return true;
+        }
+
+        return false;
+    }
+
     bool ForgetPeer(NodeId peer_id) EXCLUSIVE_LOCKS_REQUIRED(!m_txreconciliation_mutex)
     {
         AssertLockNotHeld(m_txreconciliation_mutex);
@@ -231,6 +257,33 @@ public:
 
         return removed;
     }
+
+    std::variant<ReconCoefficients, ReconciliationError> InitiateReconciliationRequest(NodeId peer_id) EXCLUSIVE_LOCKS_REQUIRED(!m_txreconciliation_mutex)
+    {
+        AssertLockNotHeld(m_txreconciliation_mutex);
+        LOCK(m_txreconciliation_mutex);
+
+        auto peer_state = GetRegisteredPeerState(peer_id);
+        if (!peer_state) return ReconciliationError::NOT_FOUND;
+
+        if (!peer_state->m_we_initiate) return ReconciliationError::WRONG_ROLE;
+
+        // Shortcut if the peer hasn't completed the previous reconciliation cycle
+        if (peer_state->m_phase != ReconciliationPhase::NONE) return ReconciliationError::WRONG_PHASE;
+        peer_state->m_phase = ReconciliationPhase::INIT_REQUESTED;
+
+        size_t local_set_size = peer_state->m_local_set.size();
+
+        LogDebug(BCLog::TXRECONCILIATION, "Initiate reconciliation with peer=%d with the following params: local_set_size=%i.\n",
+            peer_id, local_set_size);
+
+        // In future, Q could be recomputed after every reconciliation based on the
+        // set differences. For now, it provides good enough results without recompute
+        // complexity, but we communicate it here to allow backward compatibility if
+        // the value is changed or made dynamic.
+        // q is rounded up as per BIP-330.
+        return std::make_pair(local_set_size, static_cast<uint16_t>(std::ceil(Q * Q_PRECISION)));
+    }
 };
 
 TxReconciliationTracker::TxReconciliationTracker(uint32_t recon_version) : m_impl{std::make_unique<TxReconciliationTrackerImpl>(recon_version)} {}
@@ -263,6 +316,11 @@ bool TxReconciliationTracker::EnqueuePeer(NodeId peer_id)
     return m_impl->EnqueuePeer(peer_id);
 }
 
+bool TxReconciliationTracker::IsPeerNextToReconcileWith(NodeId peer_id, std::chrono::microseconds now)
+{
+    return m_impl->IsPeerNextToReconcileWith(peer_id, now);
+}
+
 bool TxReconciliationTracker::ForgetPeer(NodeId peer_id)
 {
     return m_impl->ForgetPeer(peer_id);
@@ -276,5 +334,10 @@ std::optional<AddToSetError> TxReconciliationTracker::AddToSet(NodeId peer_id, c
 bool TxReconciliationTracker::TryRemovingFromSet(NodeId peer_id, const Wtxid& wtxid)
 {
     return m_impl->TryRemovingFromSet(peer_id, wtxid);
+}
+
+std::variant<ReconCoefficients, ReconciliationError> TxReconciliationTracker::InitiateReconciliationRequest(NodeId peer_id)
+{
+    return m_impl->InitiateReconciliationRequest(peer_id);
 }
 } // namespace node
