@@ -12,6 +12,8 @@
 #include <util/threadpool.h>
 #include <util/trace.h>
 
+#include <algorithm>
+#include <iterator>
 #include <ranges>
 #include <unordered_set>
 
@@ -37,6 +39,9 @@ std::optional<Coin> CCoinsViewCache::PeekCoin(const COutPoint& outpoint) const
     if (auto it{cacheCoins.find(outpoint)}; it != cacheCoins.end()) {
         return it->second.coin.IsSpent() ? std::nullopt : std::optional{it->second.coin};
     }
+    if (IsCompactSpent(outpoint)) {
+        return std::nullopt;
+    }
     return base->PeekCoin(outpoint);
 }
 
@@ -47,7 +52,9 @@ CCoinsViewCache::CCoinsViewCache(CCoinsView* in_base, bool deterministic) :
 }
 
 size_t CCoinsViewCache::DynamicMemoryUsage() const {
-    return memusage::DynamicUsage(cacheCoins) + cachedCoinsUsage;
+    return memusage::DynamicUsage(cacheCoins) + // pool memory resource
+        cachedCoinsUsage +                      // scriptPubKey
+        memusage::DynamicUsage(m_compact_spents);
 }
 
 std::optional<Coin> CCoinsViewCache::FetchCoinFromBase(const COutPoint& outpoint) const
@@ -58,6 +65,10 @@ std::optional<Coin> CCoinsViewCache::FetchCoinFromBase(const COutPoint& outpoint
 CCoinsMap::iterator CCoinsViewCache::FetchCoin(const COutPoint &outpoint) const {
     const auto [ret, inserted] = cacheCoins.try_emplace(outpoint);
     if (inserted) {
+        if (IsCompactSpent(outpoint)) {
+            cacheCoins.erase(ret);
+            return cacheCoins.end();
+        }
         if (auto coin{FetchCoinFromBase(outpoint)}) {
             ret->second.coin = std::move(*coin);
             cachedCoinsUsage += ret->second.coin.DynamicMemoryUsage();
@@ -99,8 +110,10 @@ void CCoinsViewCache::AddCoin(const COutPoint &outpoint, Coin&& coin, bool possi
         // re-added when it is also added in a newly connected block).
         //
         // If the coin doesn't exist in the current cache, or is spent but not
-        // DIRTY, then it can be marked FRESH.
-        fresh = !it->second.IsDirty();
+        // DIRTY, then it can be marked FRESH. However, a compacted spent is
+        // equivalent to a DIRTY spent coin in the map, so if there's a
+        // compacted spent, FRESH must not be set for the same reason.
+        fresh = !it->second.IsDirty() && !IsCompactSpent(outpoint);
     }
     if (!inserted) {
         Assume(TrySub(m_dirty_count, it->second.IsDirty()));
@@ -167,6 +180,7 @@ bool CCoinsViewCache::SpendCoin(const COutPoint &outpoint, Coin* moveout) {
     } else {
         it->second.coin.Clear();
         SetSpent(*it);
+        MaybeCompactSpents();
     }
     return true;
 }
@@ -230,9 +244,39 @@ void CCoinsCacheEntry::Merge(CoinsCachePair& source, CoinsCachePair& dest) noexc
     }
 }
 
-void CCoinsViewCache::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& in_block_hash)
+void CCoinsViewCache::BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256& in_block_hash)
 {
+    // Apply the child's compacted spents (empty in production, where only the
+    // main cache compacts). No outpoint in this vector also has a cursor entry,
+    // so the order of the two loops doesn't matter.
+    for (const COutPoint& outpoint : spents) {
+        auto [itUs, inserted]{cacheCoins.try_emplace(outpoint)};
+        if (inserted) {
+            // The default constructor makes a spent coin, so no need to call
+            // itUs->second.coin.Clear(), but we do need to add it to the list.
+            SetSpent(*itUs);
+        } else {
+            // The coin exists locally as spent or unspent. Make it spent.
+            Assume(TrySub(cachedCoinsUsage, itUs->second.coin.DynamicMemoryUsage()));
+            Assume(TrySub(m_dirty_count, itUs->second.IsDirty()));
+            Assume(TrySub(m_spent_count, itUs->second.coin.IsSpent() && itUs->second.IsDirty()));
+            if (itUs->second.IsFresh()) {
+                // The grandparent's (our parent's) cache does not have an entry,
+                // so we can spend the coin in the local cache by just deleting it.
+                cacheCoins.erase(itUs);
+            } else {
+                itUs->second.coin.Clear();
+                SetSpent(*itUs);
+            }
+        }
+        MaybeCompactSpents();
+    }
+
     for (auto it{cursor.Begin()}; it != cursor.End(); it = cursor.NextAndMaybeErase(*it)) {
+        // The caller ensures no outpoint is in both (see RemoveShadowedSpents()).
+        if constexpr (G_ABORT_ON_FAILED_ASSUME) {
+            Assume(!std::binary_search(spents.begin(), spents.end(), it->first));
+        }
         if (!it->second.IsDirty()) { // TODO a cursor can only contain dirty entries
             continue;
         }
@@ -260,8 +304,10 @@ void CCoinsViewCache::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& in
                 }
                 // We can mark it FRESH in the parent if it was FRESH in the child
                 // Otherwise it might have just been flushed from the parent's cache
-                // and already exist in the grandparent
-                if (it->second.IsFresh()) {
+                // and already exist in the grandparent. However, a compacted spent
+                // is equivalent to a DIRTY spent coin in the map, so if there's a
+                // compacted spent, FRESH must not be set for the same reason.
+                if (it->second.IsFresh() && !IsCompactSpent(it->first)) {
                     Assume(!itUs->second.coin.IsSpent()); // spent coins are never FRESH
                     CCoinsCacheEntry::SetFresh(*itUs, m_sentinel.unspent);
                 }
@@ -317,17 +363,46 @@ void CCoinsViewCache::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& in
                 // from being flushed to the grandparent.
             }
         }
+        MaybeCompactSpents();
     }
     SetBestBlock(in_block_hash);
 }
 
+void CCoinsViewCache::ResetCompactSpents()
+{
+    m_spent_count = 0;
+    m_compact_spents.clear();
+    m_compact_spents.shrink_to_fit();
+    m_spents_limit = m_compact_spents_threshold;
+}
+
+void CCoinsViewCache::SetCompactSpentsThreshold(size_t threshold)
+{
+    m_compact_spents_threshold = threshold;
+    // After the first compaction of a flush cycle, CompactSpents() sets the limit.
+    if (m_compact_spents.empty()) {
+        m_spents_limit = threshold;
+    }
+    // If the vector is empty, a lowered threshold may already be exceeded (e.g.
+    // after ResizeCoinsCaches()).
+    MaybeCompactSpents();
+}
+
+void CCoinsViewCache::RemoveShadowedSpents()
+{
+    std::erase_if(m_compact_spents, [this](const COutPoint& outpoint) {
+        return cacheCoins.contains(outpoint);
+    });
+}
+
 void CCoinsViewCache::Flush(bool reallocate_cache)
 {
+    RemoveShadowedSpents();
     auto cursor{CoinsViewCacheCursor(m_dirty_count, m_sentinel, cacheCoins, /*will_erase=*/true)};
-    base->BatchWrite(cursor, m_block_hash);
+    base->BatchWrite(cursor, m_compact_spents, m_block_hash);
     Assume(m_dirty_count == 0);
     cacheCoins.clear();
-    m_spent_count = 0;
+    ResetCompactSpents();
     if (reallocate_cache) {
         ReallocateCache();
     }
@@ -336,15 +411,16 @@ void CCoinsViewCache::Flush(bool reallocate_cache)
 
 void CCoinsViewCache::Sync()
 {
+    RemoveShadowedSpents();
     auto cursor{CoinsViewCacheCursor(m_dirty_count, m_sentinel, cacheCoins, /*will_erase=*/false)};
-    base->BatchWrite(cursor, m_block_hash);
+    base->BatchWrite(cursor, m_compact_spents, m_block_hash);
     Assume(m_dirty_count == 0);
     if (m_sentinel.unspent.second.Next() != &m_sentinel.unspent ||
         m_sentinel.spent.second.Next() != &m_sentinel.spent) {
         /* BatchWrite must clear flags of all entries */
         throw std::logic_error("Not all flagged entries were cleared");
     }
-    m_spent_count = 0;
+    ResetCompactSpents();
 }
 
 void CCoinsViewCache::Reset() noexcept
@@ -352,7 +428,7 @@ void CCoinsViewCache::Reset() noexcept
     cacheCoins.clear();
     cachedCoinsUsage = 0;
     m_dirty_count = 0;
-    m_spent_count = 0;
+    ResetCompactSpents();
     SetBestBlock(uint256::ZERO);
 }
 
@@ -360,7 +436,8 @@ void CCoinsViewCache::Uncache(const COutPoint& hash)
 {
     CCoinsMap::iterator it = cacheCoins.find(hash);
     if (it != cacheCoins.end() && !it->second.IsDirty()) {
-        // Spent map entries are always DIRTY, so only unspent coins can be uncached.
+        // Spent map entries are always DIRTY, so only unspent coins can be
+        // uncached (compacted spents couldn't be removed from the vector anyway).
         Assume(!it->second.coin.IsSpent());
         Assume(TrySub(cachedCoinsUsage, it->second.coin.DynamicMemoryUsage()));
         TRACEPOINT(utxocache, uncache,
@@ -374,7 +451,7 @@ void CCoinsViewCache::Uncache(const COutPoint& hash)
 }
 
 unsigned int CCoinsViewCache::GetCacheSize() const {
-    return cacheCoins.size();
+    return cacheCoins.size() + m_compact_spents.size();
 }
 
 bool CCoinsViewCache::HaveInputs(const CTransaction& tx) const
@@ -397,6 +474,49 @@ void CCoinsViewCache::ReallocateCache()
     m_cache_coins_memory_resource.~CCoinsMapMemoryResource();
     ::new (&m_cache_coins_memory_resource) CCoinsMapMemoryResource{};
     ::new (&cacheCoins) CCoinsMap{0, SaltedCoinsCacheHasher{/*deterministic=*/m_deterministic}, CCoinsMap::key_equal{}, &m_cache_coins_memory_resource};
+}
+
+// Move all spent map entries into the sorted m_compact_spents vector. A spent
+// map entry takes a ~128-byte pool node, a vector element is 36 bytes. The new
+// entries are sorted and merged with the old vector into a new exactly sized
+// one, so memory briefly peaks at about twice the vector's size, outside the
+// cache's memory accounting.
+void CCoinsViewCache::CompactSpents()
+{
+    assert(m_compact_spents_threshold > 0);
+    assert(m_spent_count > 0);
+    // Lowering the threshold can leave the count above the limit.
+    Assume(m_spent_count >= m_spents_limit);
+    // Freed map nodes go back to the pool's freelist, not the OS, so reported
+    // cache usage stays flat until new coins reuse them.
+    constexpr size_t approx_node_size{sizeof(memusage::unordered_node<CoinsCachePair>)};
+    LogDebug(BCLog::COINDB, "CompactSpents compacting: %d existing: %d freed: %dMiB\n",
+             m_spent_count, m_compact_spents.size(),
+             m_spent_count * (approx_node_size - sizeof(COutPoint)) / (1 << 20));
+    CompactSpentsList new_spents;
+    new_spents.reserve(m_spent_count);
+    CompactSpentsList spents;
+    spents.reserve(m_compact_spents.size() + m_spent_count);
+    // Every spent-list entry is DIRTY.
+    Assume(TrySub(m_dirty_count, m_spent_count));
+    CoinsCachePair* next_spent;
+    for (CoinsCachePair* pair = m_sentinel.spent.second.Next(); pair != &m_sentinel.spent; pair = next_spent) {
+        next_spent = pair->second.Next();
+        new_spents.push_back(pair->first);
+        cacheCoins.erase(pair->first);
+    }
+    Assume(new_spents.size() == m_spent_count);
+    m_spent_count = 0;
+    std::sort(new_spents.begin(), new_spents.end());
+    std::merge(m_compact_spents.begin(), m_compact_spents.end(),
+               new_spents.begin(), new_spents.end(),
+               std::back_inserter(spents));
+    m_compact_spents = std::move(spents);
+    // The batch grows with the vector (20%) to limit re-merge work, capped at
+    // the threshold, which bounds the memory used by spent map entries.
+    m_spents_limit = std::min(m_compact_spents.size() * 20 / 100, m_compact_spents_threshold);
+    // Tests can enable compaction with a threshold as small as 1; always make progress.
+    if (m_spents_limit == 0) m_spents_limit = 1;
 }
 
 void CCoinsViewCache::SanityCheck() const
@@ -449,6 +569,10 @@ void CCoinsViewCache::SanityCheck() const
     assert(count_spent == count_linked_spent);
     assert(count_spent == m_spent_count);
     assert(recomputed_usage == cachedCoinsUsage);
+    // The vector of compacted spent coins must be sorted.
+    for (size_t i{1}; i < m_compact_spents.size(); ++i) {
+        assert(!(m_compact_spents[i] < m_compact_spents[i - 1]));
+    }
 }
 
 CCoinsViewCache::ResetGuard CoinsViewOverlay::StartFetching(const CBlock& block LIFETIMEBOUND) noexcept

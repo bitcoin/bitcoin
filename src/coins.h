@@ -165,9 +165,10 @@ public:
          * FRESH means the parent cache does not have this coin or that it is a
          * spent coin in the parent cache. If a FRESH coin in the cache is
          * later spent, it can be deleted entirely and doesn't ever need to be
-         * flushed to the parent. This is a performance optimization. Marking a
-         * coin as FRESH when it exists unspent in the parent cache will cause a
-         * consensus failure, since it might not be deleted from the parent
+         * flushed to the parent. This is a performance optimization. Leaving
+         * FRESH unset is always safe, and only loses the optimization. Marking
+         * a coin as FRESH when it exists unspent in the parent cache will cause
+         * a consensus failure, since it might not be deleted from the parent
          * when this cache is flushed.
          */
         FRESH = (1 << 1),
@@ -274,6 +275,8 @@ using CCoinsMap = std::unordered_map<COutPoint,
                                      PoolAllocator<CoinsCachePair,
                                                    sizeof(CoinsCachePair) + sizeof(void*) * 4>>;
 
+// A sorted list of spent coins
+using CompactSpentsList = std::vector<COutPoint>;
 using CCoinsMapMemoryResource = CCoinsMap::allocator_type::ResourceType;
 
 /** Cursor for iterating over CoinsView state */
@@ -297,8 +300,8 @@ private:
 
 //! The sentinels of the two circular doubly-linked lists of flagged cache
 //! entries: unspent (DIRTY and/or FRESH) and spent (always DIRTY, never
-//! FRESH). Spent entries are kept on their own list so that they can be
-//! enumerated separately (without the unspents). Grouped in one struct
+//! FRESH). Spent entries are kept on their own list so that CompactSpents()
+//! can migrate them without encountering the unspents. Grouped in one struct
 //! because the two lists are always passed around together.
 struct CoinsSentinel {
     CoinsCachePair unspent;
@@ -402,7 +405,11 @@ public:
 
     //! Do a bulk modification (multiple Coin changes + BestBlock change).
     //! The passed cursor is used to iterate through the coins.
-    virtual void BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block_hash) = 0;
+    //! The outpoints in spents are compacted spent coins that must be erased.
+    //!
+    //! The caller guarantees that no outpoint in spents also has a cursor
+    //! entry (see CCoinsViewCache::RemoveShadowedSpents()).
+    virtual void BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256& block_hash) = 0;
 
     //! Estimate database size
     virtual size_t EstimateSize() const = 0;
@@ -425,7 +432,7 @@ public:
     bool HaveCoin(const COutPoint& outpoint) const override { return !!GetCoin(outpoint); }
     uint256 GetBestBlock() const override { return {}; }
     std::vector<uint256> GetHeadBlocks() const override { return {}; }
-    void BatchWrite(CoinsViewCacheCursor& cursor, const uint256&) override
+    void BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256&) override
     {
         for (auto it{cursor.Begin()}; it != cursor.End(); it = cursor.NextAndMaybeErase(*it)) { }
     }
@@ -448,7 +455,7 @@ public:
     bool HaveCoin(const COutPoint& outpoint) const override { return base->HaveCoin(outpoint); }
     uint256 GetBestBlock() const override { return base->GetBestBlock(); }
     std::vector<uint256> GetHeadBlocks() const override { return base->GetHeadBlocks(); }
-    void BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block_hash) override { base->BatchWrite(cursor, block_hash); }
+    void BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256& block_hash) override { base->BatchWrite(cursor, spents, block_hash); }
     size_t EstimateSize() const override { return base->EstimateSize(); }
 };
 
@@ -483,6 +490,34 @@ private:
         ++m_spent_count;
     }
 
+    //! Whether the outpoint is a compacted spent coin (i.e. in m_compact_spents).
+    //! Callers must have already checked cacheCoins (a map entry shadows the vector).
+    bool IsCompactSpent(const COutPoint& outpoint) const {
+        return std::binary_search(m_compact_spents.begin(), m_compact_spents.end(), outpoint);
+    }
+
+    //! Migrate all spent cacheCoins entries into m_compact_spents.
+    //! May invalidate iterators/references to spent map entries.
+    void CompactSpents();
+
+    //! Remove from m_compact_spents any entry shadowed by a cacheCoins entry.
+    //! Must be called before passing m_compact_spents to base->BatchWrite().
+    void RemoveShadowedSpents();
+
+    //! Reset the compact-spents state for a new flush cycle (free all compact
+    //! coin entries).
+    void ResetCompactSpents();
+
+    //! Migrate spent coins if there are many of them. May invalidate
+    //! iterators/references to spent map entries. Call whenever there
+    //! may be a new spent coin map entry (okay to call unnecessarily).
+    void MaybeCompactSpents()
+    {
+        if (m_compact_spents_threshold > 0 && m_spent_count >= m_spents_limit) {
+            CompactSpents();
+        }
+    }
+
 protected:
     /**
      * Make mutable so that we can "fill the cache" even from Get-methods
@@ -494,12 +529,27 @@ protected:
     mutable CoinsSentinel m_sentinel;
     mutable CCoinsMap cacheCoins;
 
+    //! Compacted spent coins, represented as a sorted vector of outpoints.
+    //! Entries here don't need to exist in the cacheCoins map. If an
+    //! entry exists in both, the map entry takes precedence. As with spent
+    //! entries in cacheCoins, the base view may still have these coins as
+    //! unspent until the next flush.
+    mutable CompactSpentsList m_compact_spents;
+
+    // How many spent coins there must be to start compacting them. Zero (the
+    // default) means never compact spent coins. Set via SetCompactSpentsThreshold().
+    size_t m_compact_spents_threshold{0};
+
+    // Compact when the number of spent map entries reaches this value.
+    size_t m_spents_limit{0};
+
     /* Cached dynamic memory usage for the inner Coin objects. */
     mutable size_t cachedCoinsUsage{0};
     /* Running count of dirty Coin cache entries. */
     mutable size_t m_dirty_count{0};
 
-    /* Running count of spent entries in cacheCoins (they are all on the spent list). */
+    /* Only counts entries in cacheCoins (same as the spent linked list length),
+     * not entries in m_compact_spents */
     mutable size_t m_spent_count{0};
 
     /**
@@ -514,6 +564,12 @@ protected:
 public:
     CCoinsViewCache(CCoinsView* in_base, bool deterministic = false);
 
+    //! Enable (threshold > 0) or disable (0, the default) compaction of spent
+    //! coins. The threshold is the number of spent map entries that triggers the
+    //! first compaction of a flush cycle; it should be derived from the cache
+    //! size (see Chainstate::InitCoinsCache()).
+    void SetCompactSpentsThreshold(size_t threshold);
+
     /**
      * By deleting the copy constructor, we prevent accidentally using it when one intends to create a cache on top of a base cache.
      */
@@ -525,7 +581,7 @@ public:
     bool HaveCoin(const COutPoint& outpoint) const override;
     uint256 GetBestBlock() const override;
     void SetBestBlock(const uint256& block_hash);
-    void BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block_hash) override;
+    void BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256& block_hash) override;
 
     /**
      * Check if we have the given utxo already loaded in this cache.
@@ -594,8 +650,8 @@ public:
     //! Size of the cache (in number of transaction outputs)
     unsigned int GetCacheSize() const;
 
-    //! Number of dirty cache entries (transaction outputs)
-    size_t GetDirtyCount() const noexcept { return m_dirty_count; }
+    //! Number of dirty cache entries (transaction outputs), including compacted spents
+    size_t GetDirtyCount() const noexcept { return m_dirty_count + m_compact_spents.size(); }
 
     //! Calculate the size of the cache (in bytes)
     size_t DynamicMemoryUsage() const;
