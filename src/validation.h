@@ -518,8 +518,13 @@ constexpr int64_t LargeCoinsCacheThreshold(int64_t total_space) noexcept
 {
     // No periodic flush needed if at least this much space is free
     constexpr int64_t MAX_BLOCK_COINSDB_USAGE_BYTES{int64_t(10_MiB)};
-    return std::max((total_space * 9) / 10,
-                    total_space - MAX_BLOCK_COINSDB_USAGE_BYTES);
+    // A spent-coin compaction run can raise cache usage within a single block
+    // by 36 bytes per compacted entry (up to ~3.5% of the cache, see
+    // CompactSpentsThreshold()), so cap the trigger at 95%. Caches below
+    // ~200 MiB already have more headroom.
+    return std::min((total_space * 95) / 100,
+                    std::max((total_space * 9) / 10,
+                             total_space - MAX_BLOCK_COINSDB_USAGE_BYTES));
 }
 
 //! Chainstate assumeutxo validity.
