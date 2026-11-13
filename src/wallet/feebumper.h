@@ -5,6 +5,7 @@
 #ifndef BITCOIN_WALLET_FEEBUMPER_H
 #define BITCOIN_WALLET_FEEBUMPER_H
 
+#include <common/bip352.h>
 #include <common/paymentdestination.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
@@ -51,10 +52,13 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
 bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx);
 
 //! Commit the signed bumpfee transaction.
+//! sp_recipients are the silent payments recipients of the bump transaction, as
+//! returned by CreateRateBumpTransaction.
 //! @return a warning if the old transaction could not be marked as replaced.
 util::Expected<BumpCommitResult, WalletError> CommitTransaction(CWallet& wallet,
     const Txid& txid,
-    CTransactionRef tx);
+    CTransactionRef tx,
+    const std::vector<bip352::SilentPaymentsDestination>& sp_recipients);
 
 struct SignatureWeights
 {

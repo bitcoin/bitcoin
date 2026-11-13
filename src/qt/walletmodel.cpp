@@ -15,6 +15,7 @@
 #include <qt/transactiontablemodel.h>
 
 #include <common/args.h>
+#include <common/bip352.h>
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <key_io.h>
@@ -450,6 +451,17 @@ WalletModel::UnlockContext::~UnlockContext()
 
 bool WalletModel::bumpFee(Txid hash, Txid& new_hash)
 {
+    // Silent payments outputs are derived from the private keys of the inputs, so the wallet
+    // must be unlocked to create the bump transaction of a silent payments transaction
+    const bool rbf_needs_sp_outputs{m_wallet->getWalletTx(hash).rbf_needs_sp_outputs};
+    WalletModel::UnlockContext sp_ctx{[&]() -> UnlockContext {
+        if (rbf_needs_sp_outputs) return requestUnlock();
+        return UnlockContext(this, /*valid=*/false, /*relock=*/false);
+    }()};
+    if (rbf_needs_sp_outputs && !sp_ctx.isValid()) {
+        return false;
+    }
+
     CCoinControl coin_control;
     auto bump{m_wallet->createBumpTransaction(hash, coin_control)};
     if (!bump) {
@@ -460,6 +472,7 @@ bool WalletModel::bumpFee(Txid hash, Txid& new_hash)
     const CAmount old_fee{bump->old_fee};
     const CAmount new_fee{bump->new_fee};
     CMutableTransaction& mtx{bump->mtx};
+    const std::vector<bip352::SilentPaymentsDestination>& sp_recipients{bump->sp_recipients};
 
     // allow a user based fee verification
     /*: Asks a user if they would like to manually increase the fee of a transaction that has already been created. */
@@ -487,7 +500,10 @@ bool WalletModel::bumpFee(Txid hash, Txid& new_hash)
     }
 
     const bool enable_send{!wallet().privateKeysDisabled() || wallet().hasExternalSigner()};
-    const bool always_show_unsigned{getOptionsModel()->getEnablePSBTControls()};
+    // A silent payments transaction must be added to the wallet when it is created, so it is not
+    // offered as a PSBT. A PSBT broadcast elsewhere would be bumped later as if it paid to regular
+    // taproot outputs, since the wallet would not know its silent payments recipients.
+    const bool always_show_unsigned{getOptionsModel()->getEnablePSBTControls() && sp_recipients.empty()};
     auto confirmationDialog = new SendConfirmationDialog(tr("Confirm fee bump"), questionString, "", "", SEND_CONFIRM_DELAY, enable_send, always_show_unsigned, nullptr);
     confirmationDialog->setAttribute(Qt::WA_DeleteOnClose);
     // TODO: Replace QDialog::exec() with safer QDialog::show().
@@ -501,6 +517,10 @@ bool WalletModel::bumpFee(Txid hash, Txid& new_hash)
     // Short-circuit if we are returning a bumped transaction PSBT to clipboard
     if (retval == QMessageBox::Save) {
         // "Create Unsigned" clicked
+        if (!sp_recipients.empty()) {
+            QMessageBox::critical(nullptr, tr("Fee bump error"), tr("Silent payments transactions cannot be bumped as a PSBT."));
+            return false;
+        }
         PartiallySignedTransaction psbtx(mtx, /*version=*/0);
         bool complete = false;
         const auto err{wallet().fillPSBT({.sign = false, .bip32_derivs = true}, nullptr, psbtx, complete)};
@@ -530,7 +550,7 @@ bool WalletModel::bumpFee(Txid hash, Txid& new_hash)
     }
     // commit the bumped transaction
     const CTransactionRef tx{MakeTransactionRef(std::move(mtx))};
-    auto commit{m_wallet->commitBumpTransaction(hash, tx)};
+    auto commit{m_wallet->commitBumpTransaction(hash, tx, sp_recipients)};
     if (!commit) {
         QMessageBox::critical(nullptr, tr("Fee bump error"), tr("Could not commit transaction") + "<br />(" +
             QString::fromStdString(commit.error().message.translated) + ")");

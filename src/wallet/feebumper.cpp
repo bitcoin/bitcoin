@@ -5,6 +5,7 @@
 #include <wallet/feebumper.h>
 
 #include <coins.h>
+#include <common/bip352.h>
 #include <common/system.h>
 #include <consensus/validation.h>
 #include <interfaces/chain.h>
@@ -241,6 +242,44 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
 
     const CAmount old_fee{input_value - output_value};
 
+    // Obtain original silent payments destinations from wallet tx by
+    // matching tx outputs against recomputed silent payments outputs.
+    // This will allow the outputs in the new transaction to be
+    // correctly computed if new inputs are added. If new outputs are
+    // given, they replace all the original outputs, so the original
+    // destinations are not needed.
+    std::map<CScript, size_t> sp_scripts;
+    if (outputs.empty() && wtx.RBFNeedsSilentPayments() && wtx.m_sprecipients.empty()) {
+        return util::Unexpected{WalletError{WalletErrorCode::GenericError, Untranslated("Unable to bump fee: silent payments recipient data is missing for this transaction")}};
+    }
+    if (outputs.empty() && !wtx.m_sprecipients.empty()) {
+        std::map<size_t, bip352::SilentPaymentsDestination> sp_dests;
+        for (size_t i = 0; i < wtx.m_sprecipients.size(); ++i) {
+            sp_dests.emplace(i, wtx.m_sprecipients[i]);
+        }
+        OutputSet input_coins;
+        for (const CTxIn& txin : tx->vin) {
+            const Coin& coin = coins.at(txin.prevout);
+            input_coins.insert(std::make_shared<COutput>(txin.prevout, coin.out, /*depth=*/1, /*input_bytes=*/-1,
+                /*solvable=*/true, /*safe=*/true, /*time=*/0, /*from_me=*/true));
+        }
+        const auto sp_result{CreateSilentPaymentsOutputs(wallet, sp_dests, input_coins)};
+        if (!sp_result) {
+            return util::Unexpected{WalletError{WalletErrorCode::GenericError, util::ErrorString(sp_result)}};
+        }
+        for (const auto& [idx, taproot_dest] : *sp_result) {
+            sp_scripts.emplace(GetScriptForDestination(taproot_dest), idx);
+        }
+        // An output that is not recognized would be kept as a regular taproot output, which the
+        // recipient cannot find if the inputs change, so every recomputed output must be found
+        const bool all_found{std::ranges::all_of(sp_scripts, [&](const auto& sp_script) {
+            return std::ranges::any_of(tx->vout, [&](const CTxOut& txout) { return txout.scriptPubKey == sp_script.first; });
+        })};
+        if (!all_found) {
+            return util::Unexpected{WalletError{WalletErrorCode::GenericError, Untranslated("Unable to bump fee: the silent payments outputs of this transaction do not match its recipient data")}};
+        }
+    }
+
     // Fill in recipients (and preserve a single change key if there
     // is one). If outputs vector is non-empty, replace original
     // outputs with its contents, otherwise use original outputs.
@@ -248,9 +287,12 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
     CAmount new_outputs_value = 0;
     if (!outputs.empty()) {
         for (const auto& [dest, amount] : outputs) {
-            if (ScriptIsChange(wallet, *Assert(dest.GetScript()))) {
+            const bool is_sp{dest.IsSilentPayment()};
+            // The wallet cannot have silent payments change
+            if (!is_sp && ScriptIsChange(wallet, *Assert(dest.GetScript()))) {
                 new_coin_control.destChange = dest;
             } else {
+                new_coin_control.m_silent_payments |= is_sp;
                 recipients.push_back({dest, amount, false});
             }
             new_outputs_value += amount;
@@ -258,12 +300,21 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
     } else {
         for (size_t i = 0; i < tx->vout.size(); ++i) {
             const CTxOut& output = tx->vout[i];
-            CTxDestination dest;
-            ExtractDestination(output.scriptPubKey, dest);
+
+            const auto sp_it{sp_scripts.find(output.scriptPubKey)};
+            const bool is_sp{sp_it != sp_scripts.end()};
+            new_coin_control.m_silent_payments |= is_sp;
+            const PaymentDestination dest{[&] {
+                if (is_sp) return PaymentDestination{wtx.m_sprecipients[sp_it->second]};
+                CTxDestination tx_dest;
+                ExtractDestination(output.scriptPubKey, tx_dest);
+                return PaymentDestination{tx_dest};
+            }()};
+
             if (original_change_index.has_value() ? original_change_index.value() == i : OutputIsChange(wallet, output)) {
-                new_coin_control.destChange = PaymentDestination{dest};
+                new_coin_control.destChange = dest;
             } else {
-                recipients.push_back({PaymentDestination{dest}, output.nValue, false});
+                recipients.push_back({dest, output.nValue, false});
             }
             new_outputs_value += output.nValue;
         }
@@ -294,7 +345,7 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
         if (!outputs.empty()) {
             temp_mtx.vout.clear();
             for (const auto& [dest, amount] : outputs) {
-                temp_mtx.vout.emplace_back(amount, *Assert(dest.GetScript()));
+                temp_mtx.vout.push_back(GetDummyTxOut(dest, amount));
             }
         }
 
@@ -331,10 +382,13 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
     }
 
     const auto& txr = *res;
+    std::vector<bip352::SilentPaymentsDestination> sp_recipients{GetSilentPaymentsDestinations(recipients, new_coin_control, txr)};
+
     return BumpTransactionResult{
         .old_fee = old_fee,
         .new_fee = txr.fee,
         .mtx = CMutableTransaction(*txr.tx),
+        .sp_recipients = std::move(sp_recipients),
     };
 }
 
@@ -359,7 +413,7 @@ bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx) {
     }
 }
 
-util::Expected<BumpCommitResult, WalletError> CommitTransaction(CWallet& wallet, const Txid& txid, CTransactionRef tx)
+util::Expected<BumpCommitResult, WalletError> CommitTransaction(CWallet& wallet, const Txid& txid, CTransactionRef tx, const std::vector<bip352::SilentPaymentsDestination>& sp_recipients)
 {
     LOCK(wallet.cs_wallet);
     auto it = txid.IsNull() ? wallet.mapWallet.end() : wallet.mapWallet.find(txid);
@@ -374,7 +428,7 @@ util::Expected<BumpCommitResult, WalletError> CommitTransaction(CWallet& wallet,
     }
 
     // commit/broadcast the tx
-    wallet.CommitTransaction(tx, oldWtx.GetHash(), oldWtx.m_comment, oldWtx.m_comment_to, oldWtx.m_messages, oldWtx.m_payment_requests);
+    wallet.CommitTransaction(tx, oldWtx.GetHash(), oldWtx.m_comment, oldWtx.m_comment_to, oldWtx.m_messages, oldWtx.m_payment_requests, sp_recipients);
 
     // mark the original tx as bumped
     BumpCommitResult result{.warning = std::nullopt};
