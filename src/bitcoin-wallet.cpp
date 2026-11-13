@@ -74,7 +74,7 @@ static std::optional<int> WalletAppInit(ArgsManager& args, int argc, char* argv[
         }
         tfm::format(std::cout, "%s", strUsage);
         if (missing_args) {
-            tfm::format(std::cerr, "Error: too few parameters\n");
+            std::cerr << "Error: too few parameters\n";
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
@@ -118,7 +118,7 @@ MAIN_FUNCTION
 
     const auto command = args.GetCommand();
     if (!command) {
-        tfm::format(std::cerr, "No method provided. Run `bitcoin-wallet -help` for valid methods.\n");
+        std::cerr << "No method provided. Run `bitcoin-wallet -help` for valid methods.\n";
         return EXIT_FAILURE;
     }
     if (command->args.size() != 0) {

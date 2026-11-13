@@ -34,7 +34,7 @@ static void WalletCreate(CWallet* wallet_instance, uint64_t wallet_creation_flag
     Assert(wallet_instance->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
     wallet_instance->SetupDescriptorScriptPubKeyMans();
 
-    tfm::format(std::cout, "Topping up keypool...\n");
+    std::cout << "Topping up keypool...\n";
     wallet_instance->TopUpKeyPool();
 }
 
@@ -80,7 +80,7 @@ static void WalletShowInfo(CWallet* wallet_instance)
 {
     LOCK(wallet_instance->cs_wallet);
 
-    tfm::format(std::cout, "Wallet info\n===========\n");
+    std::cout << "Wallet info\n===========\n";
     tfm::format(std::cout, "Name: %s\n", wallet_instance->GetName());
     tfm::format(std::cout, "Format: %s\n", wallet_instance->GetDatabase().Format());
     tfm::format(std::cout, "Descriptors: %s\n", wallet_instance->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) ? "yes" : "no");
@@ -101,7 +101,7 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
         }
     }
     if ((command == "create" || command == "createfromdump") && !args.IsArgSet("-wallet")) {
-        tfm::format(std::cerr, "Wallet name must be provided when creating a new wallet.\n");
+        std::cerr << "Wallet name must be provided when creating a new wallet.\n";
         return false;
     }
     const std::string name = args.GetArg("-wallet", "");
@@ -114,7 +114,7 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
 
     if (command == "create") {
         if (name.empty()) {
-            tfm::format(std::cerr, "Wallet name cannot be empty\n");
+            std::cerr << "Wallet name cannot be empty\n";
             return false;
         }
         DatabaseOptions options;
@@ -157,7 +157,7 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
             tfm::format(std::cerr, "%s\n", error.original);
             return ret;
         }
-        tfm::format(std::cout, "The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n");
+        std::cout << "The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n";
         return ret;
     } else if (command == "createfromdump") {
         bilingual_str error;
