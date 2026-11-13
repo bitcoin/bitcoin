@@ -77,7 +77,7 @@ static util::Expected<void, WalletError> CheckFeeRate(const CWallet& wallet, con
 
     const std::optional<CAmount> combined_bump_fee = wallet.chain().calculateCombinedBumpFee(reused_inputs, newFeerate);
     if (!combined_bump_fee.has_value()) {
-        return util::Unexpected{WalletError{WalletErrorCode::GenericError, Untranslated(strprintf("Failed to calculate bump fees, because unconfirmed UTXOs depend on an enormous cluster of unconfirmed transactions."))}};
+        return util::Unexpected{WalletError{WalletErrorCode::GenericError, Untranslated("Failed to calculate bump fees, because unconfirmed UTXOs depend on an enormous cluster of unconfirmed transactions.")}};
     }
     CAmount new_total_fee = newFeerate.GetFee(maxTxSize) + combined_bump_fee.value();
 

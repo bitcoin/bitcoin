@@ -42,7 +42,7 @@ struct TxStateConfirmed {
 
 //! State of transaction added to mempool.
 struct TxStateInMempool {
-    std::string toString() const { return strprintf("InMempool"); }
+    std::string toString() const { return "InMempool"; }
 };
 
 //! State of rejected transaction that conflicts with a confirmed block.
