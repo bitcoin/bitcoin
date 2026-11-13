@@ -198,6 +198,15 @@ const UniValue* GetOptionWithAlias(
     const std::string& canonical_name,
     const std::string& deprecated_name);
 
+//! Whether the change_address option is a silent payments address
+static bool IsSilentPaymentsChangeAddress(const UniValue& options)
+{
+    const UniValue* change_address{GetOptionWithAlias(options, "change_address", "changeAddress")};
+    if (!change_address || !change_address->isStr()) return false;
+    const auto dest{PaymentDestination::FromString(change_address->get_str())};
+    return dest && dest->IsSilentPayment();
+}
+
 static void EnableSilentPayments(const CWallet& wallet, CCoinControl& coin_control)
 {
     if (wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) || wallet.IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
@@ -207,10 +216,11 @@ static void EnableSilentPayments(const CWallet& wallet, CCoinControl& coin_contr
     coin_control.m_silent_payments = true;
 }
 
-//! Enable silent payments in coin_control if any recipient is a silent payments destination
+//! Enable silent payments in coin_control if any recipient or the change is a silent payments destination
 static void MaybeEnableSilentPayments(const CWallet& wallet, CCoinControl& coin_control, const std::vector<CRecipient>& recipients)
 {
-    if (std::ranges::any_of(recipients, [](const auto& r) { return r.dest.IsSilentPayment(); })) {
+    if (std::ranges::any_of(recipients, [](const auto& r) { return r.dest.IsSilentPayment(); }) ||
+        coin_control.destChange.IsSilentPayment()) {
         EnableSilentPayments(wallet, coin_control);
     }
 }
@@ -581,13 +591,12 @@ CreatedTransactionResult FundTransaction(CWallet& wallet, const CMutableTransact
         }
 
         if (const UniValue* change_address = GetOptionWithAlias(options, "change_address", "changeAddress")) {
-            CTxDestination dest{DecodeDestination(change_address->get_str())};
-
-            if (!IsValidDestination(dest)) {
+            auto dest{PaymentDestination::FromString(change_address->get_str())};
+            if (!dest) {
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Change address must be a valid bitcoin address");
             }
 
-            coinControl.destChange = PaymentDestination{dest};
+            coinControl.destChange = std::move(*dest);
         }
 
         if (const UniValue* change_position_option = GetOptionWithAlias(options, "change_position", "changePosition")) {
@@ -891,6 +900,12 @@ RPCMethod fundrawtransaction()
     // Clear tx.vout since it is not meant to be used now that we are passing outputs directly.
     // This sets us up for a future PR to completely remove tx from the function signature in favor of passing inputs directly
     tx.vout.clear();
+    // Outputs taken from the raw transaction are plain scripts, so only the change can be a
+    // silent payments destination. Reject it: the funded transaction is not added to the wallet
+    // and its inputs may change before signing, see EnsureSilentPaymentsTxIsAddedToWallet.
+    if (IsSilentPaymentsChangeAddress(options)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "fundrawtransaction does not support silent payments change addresses, use send instead");
+    }
     auto txr = FundTransaction(*pwallet, tx, recipients, options, coin_control, /*override_min_fee=*/true);
 
     UniValue result(UniValue::VOBJ);
@@ -1352,7 +1367,8 @@ RPCMethod send()
 
             SetOptionsInputWeights(options["inputs"], options);
             // Checked before funding, which may lock the selected coins
-            if (std::ranges::any_of(recipients, [](const auto& r) { return r.dest.IsSilentPayment(); })) {
+            if (std::ranges::any_of(recipients, [](const auto& r) { return r.dest.IsSilentPayment(); }) ||
+                IsSilentPaymentsChangeAddress(options)) {
                 EnsureSilentPaymentsTxIsAddedToWallet(options);
             }
             auto txr = FundTransaction(*pwallet, rawTx, recipients, options, coin_control, /*override_min_fee=*/false);
@@ -1935,6 +1951,12 @@ RPCMethod walletcreatefundedpsbt()
     // be overridden by options.add_inputs.
     coin_control.m_allow_other_inputs = rawTx.vin.size() == 0;
     SetOptionsInputWeights(request.params[0], options);
+    // Silent payments recipients are rejected by ParseOutputs, so only the change can be a
+    // silent payments destination. Reject it: the PSBT is not added to the wallet and its inputs
+    // may change before signing, see EnsureSilentPaymentsTxIsAddedToWallet.
+    if (IsSilentPaymentsChangeAddress(options)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "walletcreatefundedpsbt does not support silent payments change addresses, use send instead");
+    }
     auto txr = FundTransaction(wallet, rawTx, recipients, options, coin_control, /*override_min_fee=*/true);
 
     // Make a blank psbt
