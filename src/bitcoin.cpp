@@ -77,7 +77,7 @@ int main(int argc, char* argv[])
         if (cmd.show_help || cmd.command.empty()) {
             tfm::format(std::cout, HELP_USAGE, exe_name);
             if (cmd.show_help) {
-                tfm::format(std::cout, HELP_FULL);
+                std::cout << HELP_FULL;
                 return EXIT_SUCCESS;
             } else {
                 tfm::format(std::cout, HELP_SHORT, exe_name);

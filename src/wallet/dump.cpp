@@ -135,7 +135,7 @@ static void WalletToolReleaseWallet(CWallet* wallet)
 bool CreateFromDump(const ArgsManager& args, const std::string& name, const fs::path& wallet_path, bilingual_str& error)
 {
     if (name.empty()) {
-        tfm::format(std::cerr, "Wallet name cannot be empty\n");
+        std::cerr << "Wallet name cannot be empty\n";
         return false;
     }
 

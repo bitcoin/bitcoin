@@ -232,7 +232,7 @@ static int AppInitRPC(int argc, char* argv[])
 
         tfm::format(std::cout, "%s", strUsage);
         if (argc < 2) {
-            tfm::format(std::cerr, "Error: too few parameters\n");
+            std::cerr << "Error: too few parameters\n";
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
@@ -1670,7 +1670,7 @@ MAIN_FUNCTION
 {
     SetupEnvironment();
     if (!SetupNetworking()) {
-        tfm::format(std::cerr, "Error: Initializing networking failed\n");
+        std::cerr << "Error: Initializing networking failed\n";
         return EXIT_FAILURE;
     }
 
