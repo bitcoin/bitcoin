@@ -2192,7 +2192,7 @@ std::vector<std::unique_ptr<PubkeyProvider>> ParsePubkey(uint32_t& key_exp_index
             return {};
         } else if (max_multipath_len > 1) {
             if (!clone_providers(max_multipath_len)) {
-                error = strprintf("musig(): Multipath derivation paths have mismatched lengths");
+                error = "musig(): Multipath derivation paths have mismatched lengths";
                 return {};
             }
             for (size_t i = 0; i < max_multipath_len; ++i) {
@@ -2508,7 +2508,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                     vec.emplace_back(vec.at(0)->Clone());
                 }
             } else if (vec.size() != max_providers_len) {
-                error = strprintf("multi(): Multipath derivation paths have mismatched lengths");
+                error = "multi(): Multipath derivation paths have mismatched lengths";
                 return {};
             }
         }
@@ -2624,7 +2624,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                 // Process closing braces; one is expected for every right branch we were in.
                 while (branches.size() && branches.back()) {
                     if (!Const("}", expr)) {
-                        error = strprintf("tr(): expected '}' after script expression");
+                        error = "tr(): expected '}' after script expression";
                         return {};
                     }
                     branches.pop_back(); // move up one level after encountering '}'
@@ -2632,7 +2632,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                 // If after that, we're at the end of a left branch, expect a comma.
                 if (branches.size() && !branches.back()) {
                     if (!Const(",", expr)) {
-                        error = strprintf("tr(): expected ',' after script expression");
+                        error = "tr(): expected ',' after script expression";
                         return {};
                     }
                     branches.back() = true; // And now we're in a right branch.
@@ -2640,7 +2640,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             } while (branches.size());
             // After we've explored a whole tree, we must be at the end of the expression.
             if (expr.size()) {
-                error = strprintf("tr(): expected ')' after script expression");
+                error = "tr(): expected ')' after script expression";
                 return {};
             }
         }
@@ -2654,13 +2654,13 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                     vec.emplace_back(vec.at(0)->Clone());
                 }
             } else if (vec.size() != max_providers_len) {
-                error = strprintf("tr(): Multipath subscripts have mismatched lengths");
+                error = "tr(): Multipath subscripts have mismatched lengths";
                 return {};
             }
         }
 
         if (internal_keys.size() > 1 && internal_keys.size() != max_providers_len) {
-            error = strprintf("tr(): Multipath internal key mismatches multipath subscripts lengths");
+            error = "tr(): Multipath internal key mismatches multipath subscripts lengths";
             return {};
         }
 
@@ -2688,7 +2688,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
     if (ctx == ParseScriptContext::TOP && Func("rawtr", expr)) {
         auto arg = Expr(expr);
         if (expr.size()) {
-            error = strprintf("rawtr(): only one key expected.");
+            error = "rawtr(): only one key expected.";
             return {};
         }
         auto output_keys = ParsePubkey(key_exp_index, arg, ParseScriptContext::P2TR, out, error);
@@ -2708,7 +2708,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
         // Check for only one expression, should not find commas, brackets, or parentheses
         auto arg = Expr(expr);
         if (expr.size()) {
-            error = strprintf("unused(): only one key expected");
+            error = "unused(): only one key expected";
             return {};
         }
         auto keys = ParsePubkey(key_exp_index, arg, ctx, out, error);
@@ -2793,7 +2793,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                         vec.emplace_back(vec.at(0)->Clone());
                     }
                 } else if (vec.size() != num_multipath) {
-                    error = strprintf("Miniscript: Multipath derivation paths have mismatched lengths");
+                    error = "Miniscript: Multipath derivation paths have mismatched lengths";
                     return {};
                 }
             }
