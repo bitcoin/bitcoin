@@ -1022,10 +1022,10 @@ static std::map<Wtxid, CTransactionRef> ReadWtxVariants(DatabaseBatch& batch, co
         CTransactionRef tx;
         value >> TX_WITH_WITNESS(tx);
         if (tx->GetHash() != txid) {
-            throw std::runtime_error(strprintf("Corrupted witness variant, tx hash differs"));
+            throw std::runtime_error("Corrupted witness variant, tx hash differs");
         }
         if (!variants.emplace(tx->GetWitnessHash(), std::move(tx)).second) {
-            throw std::runtime_error(strprintf("Duplicate witness variant"));
+            throw std::runtime_error("Duplicate witness variant");
         }
     }
     return variants;
