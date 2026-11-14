@@ -137,7 +137,6 @@ jobs:
     needs: [check-skip, container, cache-sources]
     if: |
       vars.SKIP_LINUX64 == '' ||
-      vars.SKIP_LINUX64_ASAN == '' ||
       vars.SKIP_LINUX64_FUZZ == '' ||
       vars.SKIP_LINUX64_SQLITE == ''
     with:
@@ -230,15 +229,11 @@ jobs:
   src-linux64_asan:
     name: linux64_asan-build
     uses: ./.github/workflows/build-src.yml
-    needs: [check-skip, container, depends-linux64]
+    needs: [check-skip, container]
     if: ${{ vars.SKIP_LINUX64_ASAN == '' }}
     with:
       build-target: linux64_asan
       container-path: ${{ needs.container.outputs.path }}
-      depends-key: ${{ needs.depends-linux64.outputs.key }}
-      depends-host: ${{ needs.depends-linux64.outputs.host }}
-      depends-dep-opts: ${{ needs.depends-linux64.outputs.dep-opts }}
-      depends-artifact: ${{ needs.depends-linux64.outputs.built-artifact }}
       runs-on: ${{ needs.check-skip.outputs['runner-amd64'] }}
 
   src-linux64_fuzz:

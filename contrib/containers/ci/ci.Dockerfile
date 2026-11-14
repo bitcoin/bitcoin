@@ -24,9 +24,15 @@ RUN set -ex; \
     g++-x86-64-linux-gnu \
     gawk \
     gettext \
+    libboost-dev \
+    libqrencode-dev \
     libtool \
     m4 \
     pkg-config \
+    qtbase5-dev \
+    qttools5-dev \
+    qttools5-dev-tools \
+    systemtap-sdt-dev \
     wine-stable \
     wine64 \
     zip \
