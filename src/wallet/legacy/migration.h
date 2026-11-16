@@ -9,6 +9,7 @@
 
 namespace wallet {
 namespace legacy_migration {
+
 struct MigrationResult {
     std::string wallet_name;
     std::optional<std::string> watchonly_wallet_name;
