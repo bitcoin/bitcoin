@@ -104,6 +104,8 @@ struct FakeTor {
     //! From the last AUTHCHALLENGE command, to answer with a matching server hash and check the
     //! proof. Kept across reconnects, as the controller keeps its own.
     std::vector<uint8_t> client_nonce;
+    //! Every client nonce sent, to check none repeats.
+    std::set<std::vector<uint8_t>> client_nonces;
     //! The -torpassword. While set, the controller authenticates with it rather than SAFECOOKIE.
     std::string password;
     //! Verbs of the commands not yet answered on this connection, oldest first. Other operations can
@@ -227,6 +229,8 @@ struct FakeTor {
                 // ParseHex() skips spaces, so check the shape first.
                 assert(nonce.size() == 64 && IsHex(nonce));
                 client_nonce = ParseHex(nonce);
+                // A repeated nonce would let a recorded server hash prove the cookie again.
+                assert(client_nonces.insert(client_nonce).second);
             } else if (cmd.starts_with("ADD_ONION ")) {
                 // ADD_ONION <key> [PoWDefensesEnabled=1] Port=<virtual>,<target>.
                 const auto args{util::SplitString(cmd, ' ')};
