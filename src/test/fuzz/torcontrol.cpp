@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <common/args.h>
 #include <crypto/hmac_sha256.h>
 #include <net.h>
@@ -232,11 +233,13 @@ struct FakeTor {
                 // A repeated nonce would let a recorded server hash prove the cookie again.
                 assert(client_nonces.insert(client_nonce).second);
             } else if (cmd.starts_with("ADD_ONION ")) {
-                // ADD_ONION <key> [PoWDefensesEnabled=1] Port=<virtual>,<target>.
+                // ADD_ONION <key> [PoWDefensesEnabled=1] Port=<virtual>,<target>. The virtual port is
+                // always the default one, so the service doesn't reveal a node using another port.
                 const auto args{util::SplitString(cmd, ' ')};
                 assert(args.size() == 3 || (args.size() == 4 && args[2] == "PoWDefensesEnabled=1"));
                 assert(IsAddOnionKey(args[1]));
-                assert(args.back().starts_with("Port="));
+                // TorController() leaves the target default.
+                assert(args.back() == strprintf("Port=%u,%s", Params().GetDefaultPort(), CService{}.ToStringAddrPort()));
             } else {
                 // Commands are matched whole, so a malformed or new one can't skip the checks.
                 assert(cmd == "PROTOCOLINFO 1" || cmd == "GETINFO net/listeners/socks");
