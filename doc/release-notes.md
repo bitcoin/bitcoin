@@ -40,20 +40,45 @@ unsupported systems.
 Notable changes
 ===============
 
+### Net
+
+- #36818 seeds: drop 21.ninja as a makeseeds source
+- #37098 chainparams: Replace achownodes.xyz with achownodes.org
+
 ### Build
 
+- #35765 depends: keep local source archives in WORK_PATH
 - #36889 cmake: Switch include_directories -> target_include_directories
+- #36927 build: remove *dev* errors from dev-mode
+
+### Test
+
+- #37010 test: fix no-immediate-response check in p2p_orphan_handling.py
+- #37011 test: fix input check of bumped tx in wallet_spend_unconfirmed.py
+
+### Doc
+
+- #36957 doc: add 389 (multipath) and 394 (rawtr) to bips.md
+- #37000 docs: update asmap-data URL with new github org
 
 ### Misc
 
 - #36869 refactor, memusage: Make fields of STL helper structs public
+- #37007 refactor: Add missing explicit instantiations of function templates
 
 Credits
 =======
 
 Thanks to everyone who directly contributed to this release:
 
+- 0xB10C
+- Ava Chow
+- fanquake
 - hebasto
+- jeanpablo
+- jurraca
+- Ryan Ofsky
+- Sebastian Falbesoner
 
 As well as to everyone that helped with translations on
 [Transifex](https://explore.transifex.com/bitcoin/bitcoin/).
