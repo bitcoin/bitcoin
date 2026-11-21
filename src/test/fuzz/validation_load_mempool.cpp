@@ -5,6 +5,7 @@
 #include <node/mempool_persist.h>
 #include <test/util/time.h>
 
+#include <node/kernel_mempool.h>
 #include <node/mempool_args.h>
 #include <node/mempool_persist_args.h>
 #include <test/fuzz/FuzzedDataProvider.h>
@@ -55,7 +56,8 @@ FUZZ_TARGET(validation_load_mempool, .init = initialize_validation_load_mempool)
     auto& chainstate{static_cast<DummyChainState&>(g_setup->m_node.chainman->ActiveChainstate())};
     auto& chainman{static_cast<TestChainstateManager&>(*g_setup->m_node.chainman)};
     chainman.DisableNextWrite();
-    chainstate.SetMempool(&pool);
+    node::KernelMempool mempool_adapter{pool};
+    chainstate.SetMempool(&pool, &mempool_adapter);
 
     auto fuzzed_fopen = [&](const fs::path&, const char*) {
         return fuzzed_file_provider.open();
@@ -68,4 +70,7 @@ FUZZ_TARGET(validation_load_mempool, .init = initialize_validation_load_mempool)
     pool.SetLoadTried(true);
     (void)DumpMempool(pool, MempoolPath(g_setup->m_args), fuzzed_fopen, true);
     ObserveReachabilityGoal(load_success, MEMPOOL_LOAD_SUCCEEDS);
+
+    // Restore the fixture before the per-input adapter and pool are destroyed.
+    chainstate.SetMempool(g_setup->m_node.mempool.get(), g_setup->m_node.kernel_mempool.get());
 }
