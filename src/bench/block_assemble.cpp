@@ -4,6 +4,7 @@
 
 #include <bench/bench.h>
 #include <consensus/consensus.h>
+#include <node/mempool_accept.h>
 #include <node/mining_types.h>
 #include <policy/mempool_accept_result.h>
 #include <primitives/transaction.h>
@@ -47,7 +48,7 @@ static void AssembleBlock(benchmark::Bench& bench)
         LOCK(::cs_main);
 
         for (const auto& txr : txs) {
-            const MempoolAcceptResult res = test_setup->m_node.chainman->ProcessTransaction(txr);
+            const MempoolAcceptResult res = node::ProcessTransaction(test_setup->m_node.chainman->ActiveChainstate(), test_setup->m_node.mempool.get(), txr);
             assert(res.m_result_type == MempoolAcceptResult::ResultType::VALID);
         }
     }

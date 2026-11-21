@@ -4,6 +4,7 @@
 
 #include <consensus/validation.h>
 #include <key.h>
+#include <node/mempool_accept.h>
 #include <random.h>
 #include <script/sigcache.h>
 #include <script/sign.h>
@@ -73,7 +74,7 @@ struct DoubleSpendSetup : public Dersig100Setup {
     {
         LOCK(cs_main);
 
-        const MempoolAcceptResult result = m_node.chainman->ProcessTransaction(MakeTransactionRef(tx));
+        const MempoolAcceptResult result = node::ProcessTransaction(m_node.chainman->ActiveChainstate(), m_node.mempool.get(), MakeTransactionRef(tx));
         return result.m_result_type == MempoolAcceptResult::ResultType::VALID;
     }
 
