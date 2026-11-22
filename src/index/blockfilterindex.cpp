@@ -119,10 +119,10 @@ bool BlockFilterIndex::CustomInit(const std::optional<interfaces::BlockRef>& blo
     }
 
     if (block) {
-        if (DBVal entry; index_util::LookUpOne(*m_db, *block, entry)) {
+        if (DBVal entry; index_util::LookUpOne(*m_db, *block, entry) && ReadFilterFromDisk(entry.pos, entry.hash)) {
             m_last_header = entry.header;
         } else {
-            LogError("Cannot read last block filter header; index may be corrupted");
+            LogError("Cannot read %s tip %s; index may be corrupted", GetName(), block->hash.ToString());
             return false;
         }
     }
@@ -154,7 +154,7 @@ bool BlockFilterIndex::CustomCommit(CDBBatch& batch)
     return true;
 }
 
-bool BlockFilterIndex::ReadFilterFromDisk(const FlatFilePos& pos, const uint256& hash, BlockFilter& filter) const
+bool BlockFilterIndex::ReadFilterFromDisk(const FlatFilePos& pos, const uint256& hash, BlockFilter* filter_out) const
 {
     AutoFile filein{m_filter_fileseq->Open(pos, true)};
     if (filein.IsNull()) {
@@ -170,7 +170,8 @@ bool BlockFilterIndex::ReadFilterFromDisk(const FlatFilePos& pos, const uint256&
             LogError("Checksum mismatch in filter decode.");
             return false;
         }
-        filter = BlockFilter(GetFilterType(), block_hash, std::move(encoded_filter), /*skip_decode_check=*/true);
+        BlockFilter filter{GetFilterType(), block_hash, std::move(encoded_filter), /*skip_decode_check=*/true}; // always validate encoded element count
+        if (filter_out) *filter_out = std::move(filter);
     }
     catch (const std::exception& e) {
         LogError("Failed to deserialize block filter from disk: %s", e.what());
@@ -356,7 +357,7 @@ bool BlockFilterIndex::LookupFilter(const CBlockIndex* block_index, BlockFilter&
         return false;
     }
 
-    return ReadFilterFromDisk(entry.pos, entry.hash, filter_out);
+    return ReadFilterFromDisk(entry.pos, entry.hash, &filter_out);
 }
 
 bool BlockFilterIndex::LookupFilterHeader(const CBlockIndex* block_index, uint256& header_out)
@@ -400,7 +401,7 @@ bool BlockFilterIndex::LookupFilterRange(int start_height, const CBlockIndex* st
     filters_out.resize(entries.size());
     auto filter_pos_it = filters_out.begin();
     for (const auto& entry : entries) {
-        if (!ReadFilterFromDisk(entry.pos, entry.hash, *filter_pos_it)) {
+        if (!ReadFilterFromDisk(entry.pos, entry.hash, &*filter_pos_it)) {
             return false;
         }
         ++filter_pos_it;
