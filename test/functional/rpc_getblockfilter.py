@@ -88,8 +88,7 @@ class GetBlockFilterTest(BitcoinTestFramework):
         node = self.nodes[0]
         self.stop_node(0)
         (node.chain_path / "indexes" / "blockfilter" / "basic" / "fltr00000.dat").unlink()
-        self.start_node(0)  # TODO: Startup must reject a committed tip whose filter is missing
-        assert_raises_rpc_error(-32603, "Filter not found. This error is unexpected and indicates index corruption.", node.getblockfilter, tip)
+        node.assert_start_raises_init_error(expected_msg=f"Error: Cannot read basic block filter index tip {tip}. Please rebuild the index.")
 
 if __name__ == '__main__':
     GetBlockFilterTest(__file__).main()
