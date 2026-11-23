@@ -49,6 +49,35 @@ util::NotNullUniquePtr<CBlockTemplate> BlockTemplateManager::CreateNewTemplate(c
     }.CreateNewBlock();
 }
 
+void BlockTemplateManager::RegisterTemplate(const std::shared_ptr<const CBlockTemplate>& block_template)
+{
+    LOCK(m_mutex);
+    m_templates.emplace_back(block_template);
+}
+
+void BlockTemplateManager::UnregisterTemplate(const std::shared_ptr<const CBlockTemplate>& block_template)
+{
+    LOCK(m_mutex);
+    // Find and erase the template from m_templates. Templates unregister
+    // themselves before they are destroyed, so no entry should be expired (see
+    // SanityCheck()), but prune any expired entries in the same pass anyway so a
+    // missed unregistration can't make m_templates grow without bound.
+    std::erase_if(m_templates, [&](const auto& weak) {
+        const auto locked{weak.lock()};
+        return locked == block_template || !locked;
+    });
+}
+
+void BlockTemplateManager::SanityCheck() const
+{
+    LOCK(m_mutex);
+    // Templates unregister themselves before they are destroyed, so no
+    // entry should be expired.
+    for (const auto& weak : m_templates) {
+        Assume(!weak.expired());
+    }
+}
+
 bool BlockTemplateManager::SubmitBlock(const std::shared_ptr<const CBlock>& block, std::string& reason, std::string& debug)
 {
     reason.clear();

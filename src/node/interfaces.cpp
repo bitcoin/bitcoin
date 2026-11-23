@@ -880,8 +880,18 @@ public:
                                util::NotNullUniquePtr<CBlockTemplate> block_template,
                                const NodeContext& node) : m_create_options(std::move(create_options)),
                                                           m_block_template(std::move(block_template)),
+                                                          m_manager(node.block_template_manager),
                                                           m_node(node)
     {
+        // Register here because the template's memory footprint is tied to
+        // this object's lifetime.
+        block_template_manager().RegisterTemplate(m_block_template.get());
+    }
+
+    ~BlockTemplateImpl() override
+    {
+        // IPC cleanup can run after shutdown has reset the node's manager.
+        if (auto manager{m_manager.lock()}) manager->UnregisterTemplate(m_block_template.get());
     }
 
     CBlockHeader getBlockHeader() override
@@ -936,7 +946,14 @@ public:
 
     const BlockCreateOptions m_create_options;
 
-    const util::NotNullUniquePtr<CBlockTemplate> m_block_template;
+    // Shared so that BlockTemplateManager can hold a non-owning reference
+    // for memory accounting.
+    const util::NotNullSharedPtr<CBlockTemplate> m_block_template;
+
+    // Manager this template was registered with, used to unregister it on
+    // destruction. Weak because IPC clients can release templates after
+    // shutdown has reset node.block_template_manager.
+    const std::weak_ptr<node::BlockTemplateManager> m_manager;
 
     bool m_interrupt_wait{false};
     node::BlockTemplateManager& block_template_manager() { return *Assert(m_node.block_template_manager); }
