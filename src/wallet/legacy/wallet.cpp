@@ -69,9 +69,6 @@ DBErrors LegacyWallet::ReorderTransactions()
         {
             nOrderPos = nOrderPosNext++;
             nOrderPosOffsets.push_back(nOrderPos);
-
-            if (!batch.WriteTxMetadata(*pwtx))
-                return DBErrors::LOAD_FAIL;
         }
         else
         {
@@ -86,10 +83,6 @@ DBErrors LegacyWallet::ReorderTransactions()
 
             if (!nOrderPosOff)
                 continue;
-
-            // Since we're changing the order, write it back
-            if (!batch.WriteTxMetadata(*pwtx))
-                return DBErrors::LOAD_FAIL;
         }
     }
     batch.WriteOrderPosNext(nOrderPosNext);
