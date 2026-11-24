@@ -134,7 +134,6 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_block_data_availability, TestChain100Setup)
     CBlockIndex* genesis = chainman->ActiveChain()[0];
     BOOST_CHECK(blockman.CheckBlockDataAvailability(*upper_block, *genesis, BlockStatus{BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO}));
     BOOST_REQUIRE_EQUAL(genesis->nStatus & BLOCK_HAVE_MASK, BLOCK_HAVE_DATA);
-    test_only_CheckFailuresAreExceptionsNotAborts mock_checks{}; // TODO: Remove once partial masks no longer reach the walker assertion
     BOOST_CHECK( blockman.CheckBlockDataAvailability(*genesis, *genesis, BLOCK_HAVE_MASK));
     // Compare undo-only and combined requests when genesis has no block data
     auto& block1{*chainman->ActiveChain()[1]};
@@ -149,7 +148,7 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_block_data_availability, TestChain100Setup)
     // Ensure we detect absence of undo data in the first block
     block1.nStatus &= ~BLOCK_HAVE_UNDO;
     BOOST_REQUIRE_EQUAL(block1.nStatus & BLOCK_HAVE_MASK, BLOCK_HAVE_DATA);
-    BOOST_CHECK_THROW(blockman.CheckBlockDataAvailability(block1, *genesis, BLOCK_HAVE_MASK), NonFatalCheckError); // TODO: Block 1 is missing undo data
+    BOOST_CHECK(!blockman.CheckBlockDataAvailability(block1, *genesis, BLOCK_HAVE_MASK));
     BOOST_CHECK(!blockman.CheckBlockDataAvailability(tip, *genesis, BlockStatus{BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO}));
 
     // Prune half of the blocks
@@ -165,7 +164,7 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_block_data_availability, TestChain100Setup)
     BOOST_REQUIRE_EQUAL(last_pruned_block->nStatus & BLOCK_HAVE_MASK, BLOCK_HAVE_UNDO);
     BOOST_CHECK(!blockman.CheckBlockDataAvailability(*last_pruned_block, *last_pruned_block, BLOCK_HAVE_MASK));
     BOOST_CHECK(blockman.CheckBlockDataAvailability(*last_pruned_block, *last_pruned_block, BlockStatus{}));
-    BOOST_CHECK(!blockman.CheckBlockDataAvailability(tip, *last_pruned_block, BlockStatus{})); // TODO: An empty mask requires no data
+    BOOST_CHECK(blockman.CheckBlockDataAvailability(tip, *last_pruned_block, BlockStatus{}));
 
     // Simulate that the first available block is missing undo data and
     // detect this by using a status mask.
