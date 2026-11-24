@@ -7,6 +7,8 @@
 
 #include <wallet/wallet.h>
 
+#include <wallet/legacy/bdbro.h>
+
 namespace wallet {
 namespace legacy_migration {
 

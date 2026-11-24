@@ -19,7 +19,6 @@
 #include <util/fs.h>
 #include <util/time.h>
 #include <util/translation.h>
-#include <wallet/legacy/bdbro.h>
 #include <wallet/sqlite.h>
 #include <wallet/wallet.h>
 
@@ -1057,13 +1056,6 @@ std::unique_ptr<WalletDatabase> MakeDatabase(const fs::path& path, const Databas
         return nullptr;
     }
 
-    // BERKELEY_RO can only be opened if require_format was set, which only occurs in migration.
-    if (format && format == DatabaseFormat::BERKELEY_RO && (!options.require_format || options.require_format != DatabaseFormat::BERKELEY_RO)) {
-        error = Untranslated(strprintf("Failed to open database path '%s'. The wallet appears to be a Legacy wallet, please use the wallet migration tool (migratewallet RPC or the GUI option).", fs::PathToString(path)));
-        status = DatabaseStatus::FAILED_LEGACY_DISABLED;
-        return nullptr;
-    }
-
     // A db already exists so format is set, but options also specifies the format, so make sure they agree
     if (format && options.require_format && format != options.require_format) {
         error = Untranslated(strprintf("Failed to load database path '%s'. Data is not in required format.", fs::PathToString(path)));
@@ -1083,7 +1075,9 @@ std::unique_ptr<WalletDatabase> MakeDatabase(const fs::path& path, const Databas
     }
 
     if (format == DatabaseFormat::BERKELEY_RO) {
-        return legacy_migration::MakeBerkeleyRODatabase(path, options, status, error);
+        error = Untranslated(strprintf("Failed to open database path '%s'. The wallet appears to be a Legacy wallet, please use the wallet migration tool (migratewallet RPC or the GUI option).", fs::PathToString(path)));
+        status = DatabaseStatus::FAILED_LEGACY_DISABLED;
+        return nullptr;
     }
 
     error = Untranslated(STR_INTERNAL_BUG("Could not determine wallet format"));
