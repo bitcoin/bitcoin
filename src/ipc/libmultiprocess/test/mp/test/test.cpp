@@ -793,10 +793,10 @@ KJ_TEST("Async cleanup thread has OS thread name")
 KJ_TEST("onDisconnect handler does not run after the connection is destroyed")
 {
     // Regression test for a race condition where an onDisconnect handler
-    // could fire even after the connection had already been disconnected
-    // locally. Local disconnects are supposed to preempt onDisconnect
-    // handlers so they are able to free Connection objects without risking double
-    // deletions.
+    // could fire even after the connection had already been destroyed.
+    // Destroying a connection is supposed to preempt its onDisconnect
+    // handlers so they are able to free Connection objects without risking
+    // double deletions.
     //
     // To hit the previous race window deterministically without relying on
     // socket timing, this test exploits two ordering facts:
@@ -837,7 +837,7 @@ KJ_TEST("onDisconnect handler does not run after the connection is destroyed")
         // bounced handler task E_f. It schedules the destroy on a *separate*
         // task, so the connection is not torn down from inside an onDisconnect
         // continuation.
-        loop.m_task_set->add(server_conn->m_network.onDisconnect().then([&] {
+        loop.m_task_set->add(server_conn->m_network->onDisconnect().then([&] {
             loop.m_task_set->add(kj::evalLater([&] {
                 server_conn.reset();
                 connection_destroyed = true;
