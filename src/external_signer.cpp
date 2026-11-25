@@ -79,6 +79,12 @@ UniValue ExternalSigner::GetDescriptors(const int account)
 
 bool ExternalSigner::SignTransaction(PartiallySignedTransaction& psbtx, std::string& error)
 {
+    const std::optional<Txid> txid{psbtx.GetUnsignedTxid()};
+    if (!Assume(txid)) {
+        error = "Unexpected invalid transaction";
+        return false;
+    }
+
     // Serialize the PSBT
     DataStream ssTx{};
     ssTx << psbtx;
@@ -126,7 +132,14 @@ bool ExternalSigner::SignTransaction(PartiallySignedTransaction& psbtx, std::str
         return false;
     }
 
-    psbtx = *signer_psbtx;
+    // PSBTv2 merging ignores input sequences when identifying the transaction
+    // and fills in fields missing from the original, such as a sequence.
+    PartiallySignedTransaction merged{psbtx};
+    if (!merged.Merge(*signer_psbtx) || merged.GetUnsignedTxid() != txid) {
+        error = "Signer returned a PSBT for a different transaction";
+        return false;
+    }
+    psbtx = std::move(merged);
 
     return true;
 }
