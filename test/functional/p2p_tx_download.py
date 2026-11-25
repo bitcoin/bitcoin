@@ -104,7 +104,9 @@ class TxDownloadTest(BitcoinTestFramework):
         tx = self.wallet.create_self_transfer()
         wtxid = int(tx['wtxid'], 16)
 
-        self.nodes[0].setmocktime(int(time.time()))
+        now = int(time.time())
+        self.nodes[0].setmocktime(now)
+        self.nodes[1].setmocktime(now)
 
         self.log.info(
             "Announce the transaction to all nodes from all {} incoming peers, but never send it".format(NUM_INBOUND))
@@ -112,27 +114,28 @@ class TxDownloadTest(BitcoinTestFramework):
         for p in self.peers:
             p.send_and_ping(msg)
 
-        self.log.info("Put the tx in node 0's mempool")
-        self.nodes[0].sendrawtransaction(tx['hex'])
+        def bumptime(delta):
+            self.nodes[0].bumpmocktime(delta)
+            self.nodes[1].bumpmocktime(delta)
 
-        # Since node 1 is connected outbound to an honest peer (node 0), it
-        # should get the tx within a timeout.
-        # However, node 0 sees the same connection as inbound, so it may not
-        # announce the tx within the timeout.
-        # The timeout is the sum of
-        # * the worst case until the tx is first requested from an inbound
-        #   peer, plus
-        # * the first time it is re-requested from the outbound peer, plus
-        # * 2 seconds to avoid races
-        assert_equal(self.nodes[0].getpeerinfo()[0]["inbound"], True)
-        assert_equal(self.nodes[0].getpeerinfo()[0]["inv_to_send"], 1)
-        assert_equal(self.nodes[1].getpeerinfo()[0]['inbound'], False)
-        timeout = 2 + NONPREF_PEER_TX_DELAY + GETDATA_TX_INTERVAL
-        self.log.info("Tx should be received at node 1 after {} seconds".format(timeout))
-        self.nodes[0].bumpmocktime(timeout)
-        # Use an unrelated peer to ensure node 0 calls `SendMessages` at least once
-        self.nodes[0].p2ps[0].sync_with_ping()
-        assert_equal(self.nodes[0].getpeerinfo()[0]['inv_to_send'], 0)  # May fail rarely, retry the test
+        # Node 1 should request the tx from a "blocking" inbound peer. Node 0
+        # doesn't have the tx yet, so it can't announce it to node 1 first.
+        with self.nodes[1].assert_debug_log([f"Requesting wtx {tx['wtxid']} peer="], timeout=60):
+            bumptime(NONPREF_PEER_TX_DELAY)
+
+        # Move time to just before node 1 times out the inbound peer. Node 0's
+        # trickle timer is now due, so it announces the tx to node 1 the next time
+        # its message handler visits that peer. Wait for node 1 to receive the
+        # announcement.
+        with self.nodes[1].assert_debug_log([f"got inv: wtx {tx['wtxid']} new peer=0"], timeout=60):
+            self.log.info("Put the tx in node 0's mempool")
+            self.nodes[0].sendrawtransaction(tx['hex'])
+            bumptime(GETDATA_TX_INTERVAL - 1)
+
+        # Actually make node 1 time out its inbound peer.
+        bumptime(1)
+        self.log.info("Tx should be received at node 1 after {} seconds".format(GETDATA_TX_INTERVAL + NONPREF_PEER_TX_DELAY))
+
         self.sync_mempools()
 
     def test_in_flight_max(self):
