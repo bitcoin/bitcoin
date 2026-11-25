@@ -65,6 +65,17 @@ size_t CCoinsViewCache::DynamicMemoryUsage() const {
         m_spents_filter.DynamicMemoryUsage();
 }
 
+size_t CCoinsViewCache::UsedMemoryUsage() const
+{
+    // The node layout is implementation defined; assume a next pointer and no cached hash.
+    constexpr size_t node_bytes{sizeof(CoinsCachePair) + sizeof(void*)};
+    return cacheCoins.size() * node_bytes +
+        memusage::MallocUsage(sizeof(void*) * cacheCoins.bucket_count()) +
+        cachedCoinsUsage +
+        memusage::DynamicUsage(m_compact_spents) +
+        m_spents_filter.DynamicMemoryUsage();
+}
+
 std::optional<Coin> CCoinsViewCache::FetchCoinFromBase(const COutPoint& outpoint) const
 {
     return base->GetCoin(outpoint);
