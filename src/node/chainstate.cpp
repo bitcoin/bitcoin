@@ -24,7 +24,6 @@
 #include <util/translation.h>
 #include <validation.h>
 
-#include <algorithm>
 #include <cassert>
 #include <optional>
 #include <vector>
@@ -32,7 +31,7 @@
 using kernel::CacheSizes;
 
 namespace node {
-// Complete initialization of chainstates after the initial call has been made
+// Complete initialization of the chainstate after the initial call has been made
 // to ChainstateManager::InitializeChainstate().
 static ChainstateLoadResult CompleteChainstateInitialization(
     ChainstateManager& chainman,
@@ -76,17 +75,11 @@ static ChainstateLoadResult CompleteChainstateInitialization(
     assert(chainman.m_total_coinstip_cache > 0);
     assert(chainman.m_total_coinsdb_cache > 0);
 
-    // If running with multiple chainstates, limit the coins cache size with a
-    // discount factor. If discounted the actual cache size will be
-    // recalculated by `chainman.MaybeRebalanceCaches()`. The discount factor
-    // is conservatively chosen such that the sum of the caches does not exceed
-    // the allowable amount during this temporary initialization state.
-    double init_cache_fraction = chainman.HistoricalChainstate() ? 0.2 : 1.0;
-
     // At this point we're either in reindex or we've loaded a useful
     // block tree into BlockIndex()!
 
-    for (const auto& chainstate : chainman.m_chainstates) {
+    {
+        Chainstate* chainstate{&chainman.CurrentChainstate()};
         LogInfo("Initializing chainstate %s", chainstate->ToString());
 
         try {
@@ -117,7 +110,7 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         }
 
         // The on-disk coinsdb is now in a good state, create the cache
-        chainstate->InitCoinsCache(chainman.m_total_coinstip_cache * init_cache_fraction);
+        chainstate->InitCoinsCache(chainman.m_total_coinstip_cache);
         assert(chainstate->CanFlushToDisk());
 
         if (!is_coinsview_empty(*chainstate)) {
@@ -129,24 +122,15 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         }
     }
 
-    // Populate setBlockIndexCandidates in a separate loop, after all LoadChainTip()
-    // calls have finished modifying nSequenceId. Because nSequenceId is used in the
-    // set's comparator, changing it while blocks are in the set would be UB.
-    for (const auto& chainstate : chainman.m_chainstates) {
-        chainstate->PopulateBlockIndexCandidates();
-    }
+    // Populate setBlockIndexCandidates after LoadChainTip() has finished
+    // modifying nSequenceId. Because nSequenceId is used in the set's
+    // comparator, changing it while blocks are in the set would be UB.
+    chainman.CurrentChainstate().PopulateBlockIndexCandidates();
 
-    const auto& chainstates{chainman.m_chainstates};
-    if (std::any_of(chainstates.begin(), chainstates.end(),
-                    [](const auto& cs) EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return cs->NeedsRedownload(); })) {
+    if (chainman.CurrentChainstate().NeedsRedownload()) {
         return {ChainstateLoadStatus::FAILURE, strprintf(_("Witness data for blocks after height %d requires validation. Please restart with -reindex."),
                                                          chainman.GetConsensus().SegwitHeight)};
     };
-
-    // Now that chainstates are loaded and we're able to flush to
-    // disk, rebalance the coins caches to desired levels based
-    // on the condition of each chainstate.
-    chainman.MaybeRebalanceCaches();
 
     return {ChainstateLoadStatus::SUCCESS, {}};
 }
@@ -234,7 +218,8 @@ ChainstateLoadResult VerifyLoadedChainstate(ChainstateManager& chainman, const C
 
     LOCK(cs_main);
 
-    for (auto& chainstate : chainman.m_chainstates) {
+    {
+        Chainstate* chainstate{&chainman.CurrentChainstate()};
         if (!is_coinsview_empty(*chainstate)) {
             const CBlockIndex* tip = chainstate->m_chain.Tip();
             if (tip && tip->nTime > GetTime() + MAX_FUTURE_BLOCK_TIME) {

@@ -5,7 +5,6 @@
 #include <chainparams.h>
 #include <consensus/validation.h>
 #include <interfaces/chain.h>
-#include <kernel/disconnected_transactions.h>
 #include <node/block_template_manager.h>
 #include <node/chainstatemanager_args.h>
 #include <node/historical_verify.h>
@@ -21,7 +20,6 @@
 #include <test/util/setup_common.h>
 #include <test/util/validation.h>
 #include <uint256.h>
-#include <util/byte_units.h>
 #include <util/result.h>
 #include <util/vector.h>
 #include <validation.h>
@@ -38,98 +36,6 @@ using node::KernelNotifications;
 using node::SnapshotMetadata;
 
 BOOST_FIXTURE_TEST_SUITE(validation_chainstatemanager_tests, TestingSetup)
-
-//! Basic tests for ChainstateManager.
-//!
-//! First create a legacy (IBD) chainstate, then create a snapshot chainstate.
-BOOST_FIXTURE_TEST_CASE(chainstatemanager, TestChain100Setup)
-{
-    ChainstateManager& manager = *m_node.chainman;
-
-    BOOST_CHECK(WITH_LOCK(::cs_main, return !manager.CurrentChainstate().m_from_snapshot_blockhash));
-
-    // Create a legacy (IBD) chainstate.
-    //
-    Chainstate& c1 = manager.ActiveChainstate();
-
-    BOOST_CHECK(WITH_LOCK(::cs_main, return !manager.CurrentChainstate().m_from_snapshot_blockhash));
-    BOOST_CHECK(!WITH_LOCK(::cs_main, return manager.AssumedValidBase()));
-    {
-        LOCK(manager.GetMutex());
-        BOOST_CHECK_EQUAL(manager.m_chainstates.size(), 1);
-        BOOST_CHECK_EQUAL(manager.m_chainstates[0].get(), &c1);
-    }
-
-    auto& active_chain = WITH_LOCK(manager.GetMutex(), return manager.ActiveChain());
-    BOOST_CHECK_EQUAL(&active_chain, &c1.m_chain);
-
-    // Get to a valid assumeutxo tip (per chainparams);
-    mineBlocks(10);
-    BOOST_CHECK_EQUAL(WITH_LOCK(manager.GetMutex(), return manager.ActiveHeight()), 110);
-    auto active_tip = WITH_LOCK(manager.GetMutex(), return manager.ActiveTip());
-    auto exp_tip = c1.m_chain.Tip();
-    BOOST_CHECK_EQUAL(active_tip, exp_tip);
-
-    BOOST_CHECK(WITH_LOCK(::cs_main, return !manager.CurrentChainstate().m_from_snapshot_blockhash));
-
-    // Create a snapshot-based chainstate.
-    //
-    const uint256 snapshot_blockhash = active_tip->GetBlockHash();
-    Chainstate& c2{WITH_LOCK(::cs_main, return manager.AddChainstate(std::make_unique<Chainstate>(nullptr, manager.m_blockman, manager, snapshot_blockhash)))};
-    {
-        LOCK(::cs_main);
-        c2.InitCoinsDB(
-            /*cache_size_bytes=*/8_MiB, /*in_memory=*/true, /*should_wipe=*/false);
-        c2.InitCoinsCache(8_MiB);
-        c2.CoinsTip().SetBestBlock(active_tip->GetBlockHash());
-        for (const auto& cs : manager.m_chainstates) {
-            cs->ClearBlockIndexCandidates();
-        }
-        c2.LoadChainTip();
-        for (const auto& cs : manager.m_chainstates) {
-            cs->PopulateBlockIndexCandidates();
-        }
-    }
-    BlockValidationState _;
-    BOOST_CHECK(c2.ActivateBestChain(_, nullptr));
-
-    BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return *manager.CurrentChainstate().m_from_snapshot_blockhash), snapshot_blockhash);
-    BOOST_CHECK(WITH_LOCK(::cs_main, return manager.CurrentChainstate().m_assumeutxo == Assumeutxo::UNVALIDATED));
-    BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return manager.AssumedValidBase()->GetBlockHash()), snapshot_blockhash);
-    BOOST_CHECK_EQUAL(&c2, &manager.ActiveChainstate());
-    BOOST_CHECK(&c1 != &manager.ActiveChainstate());
-    {
-        LOCK(manager.GetMutex());
-        BOOST_CHECK_EQUAL(manager.m_chainstates.size(), 2);
-        BOOST_CHECK_EQUAL(manager.m_chainstates[0].get(), &c1);
-        BOOST_CHECK_EQUAL(manager.m_chainstates[1].get(), &c2);
-    }
-
-    auto& active_chain2 = WITH_LOCK(manager.GetMutex(), return manager.ActiveChain());
-    BOOST_CHECK_EQUAL(&active_chain2, &c2.m_chain);
-
-    BOOST_CHECK_EQUAL(WITH_LOCK(manager.GetMutex(), return manager.ActiveHeight()), 110);
-    mineBlocks(1);
-    BOOST_CHECK_EQUAL(WITH_LOCK(manager.GetMutex(), return manager.ActiveHeight()), 111);
-    BOOST_CHECK_EQUAL(WITH_LOCK(manager.GetMutex(), return c1.m_chain.Height()), 110);
-
-    auto active_tip2 = WITH_LOCK(manager.GetMutex(), return manager.ActiveTip());
-    BOOST_CHECK_EQUAL(active_tip, active_tip2->pprev);
-    BOOST_CHECK_EQUAL(active_tip, c1.m_chain.Tip());
-    BOOST_CHECK_EQUAL(active_tip2, c2.m_chain.Tip());
-
-    // Let scheduler events finish running to avoid accessing memory that is going to be unloaded
-    m_node.validation_signals->SyncWithValidationInterfaceQueue();
-}
-
-BOOST_FIXTURE_TEST_CASE(chainstatemanager_delete_chainstate_no_mempool, ChainTestingSetup)
-{
-    auto& manager{*Assert(m_node.chainman)};
-    auto& validated{WITH_LOCK(::cs_main, return manager.InitializeChainstate(/*mempool=*/nullptr))};
-    auto& snapshot{WITH_LOCK(::cs_main, return manager.AddChainstate(std::make_unique<Chainstate>(nullptr, manager.m_blockman, manager, uint256::ONE)))};
-    WITH_LOCK(::cs_main, validated.SetTargetBlock(nullptr));
-    BOOST_CHECK(WITH_LOCK(::cs_main, return manager.DeleteChainstate(snapshot))); // Accept Kernel's null mempool
-}
 
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_ibd_exit_after_loading_blocks, ChainTestingSetup)
 {
@@ -380,9 +286,7 @@ struct SnapshotTestSetup : TestChain100Setup {
         BOOST_TEST_MESSAGE("Simulating node restart");
         {
             LOCK(chainman.GetMutex());
-            for (const auto& cs : chainman.m_chainstates) {
-                if (cs->CanFlushToDisk()) cs->ForceFlushStateToDisk();
-            }
+            if (chainman.CurrentChainstate().CanFlushToDisk()) chainman.CurrentChainstate().ForceFlushStateToDisk();
         }
         {
             // Process all callbacks referring to the old manager before wiping it.
@@ -390,7 +294,6 @@ struct SnapshotTestSetup : TestChain100Setup {
             m_node.block_template_manager.reset();
             LOCK(::cs_main);
             chainman.ResetChainstates();
-            BOOST_CHECK_EQUAL(chainman.m_chainstates.size(), 0);
             m_node.notifications = std::make_unique<KernelNotifications>(Assert(m_node.shutdown_request), m_node.exit_status, *Assert(m_node.warnings));
             const ChainstateManager::Options chainman_opts{
                 .chainparams = ::Params(),
@@ -424,15 +327,14 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_activate_snapshot, SnapshotTestSetup)
     this->SetupSnapshot();
 }
 
-//! Test LoadBlockIndex behavior when multiple chainstates are in use.
+//! Test LoadBlockIndex behavior with and without a snapshot.
 //!
-//! - First, verify that setBlockIndexCandidates is as expected when using a single,
+//! - First, verify that setBlockIndexCandidates is as expected when using a
 //!   fully-validating chainstate.
 //!
-//! - Then mark a region of the chain as missing data and introduce a second chainstate
-//!   that will tolerate assumed-valid blocks. Run LoadBlockIndex() and ensure that the first
-//!   chainstate only contains fully validated blocks and the other chainstate contains all blocks,
-//!   except those marked assume-valid, because those entries don't HAVE_DATA.
+//! - Then mark a region of the chain as missing data and replace the chainstate with one
+//!   that will tolerate assumed-valid blocks. Run LoadBlockIndex() and ensure that it
+//!   contains all blocks, except those marked assume-valid, because those entries don't HAVE_DATA.
 //!
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_loadblockindex, TestChain100Setup)
 {
@@ -461,14 +363,11 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_loadblockindex, TestChain100Setup)
         // ensure that no state which affects the ranking of tip-candidates is
         // retained (even though this isn't strictly necessary).
         chainman.ResetBlockSequenceCounters();
-        for (const auto& cs : chainman.m_chainstates) {
-            cs->ClearBlockIndexCandidates();
-            BOOST_CHECK(cs->setBlockIndexCandidates.empty());
-        }
+        Chainstate& cs{chainman.CurrentChainstate()};
+        cs.ClearBlockIndexCandidates();
+        BOOST_CHECK(cs.setBlockIndexCandidates.empty());
         chainman.LoadBlockIndex();
-        for (const auto& cs : chainman.m_chainstates) {
-            cs->PopulateBlockIndexCandidates();
-        }
+        cs.PopulateBlockIndexCandidates();
     };
 
     // Ensure that without any assumed-valid BlockIndex entries, only the current tip is
@@ -500,48 +399,26 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_loadblockindex, TestChain100Setup)
         }
     }
 
-    // Note: cs2's tip is not set when ActivateExistingSnapshot is called.
-    Chainstate& cs2{WITH_LOCK(::cs_main, return chainman.AddChainstate(std::make_unique<Chainstate>(nullptr, chainman.m_blockman, chainman, *assumed_base->phashBlock)))};
-
-    // Set tip of the fully validated chain to be the validated tip
-    cs1.m_chain.SetTip(*validated_tip);
-
-    // Set tip of the assume-valid-based chain to the assume-valid block
-    cs2.m_chain.SetTip(*assumed_base);
-
     // Sanity check test variables.
     BOOST_CHECK_EQUAL(num_indexes, 121); // 121 total blocks, including genesis
     BOOST_CHECK_EQUAL(assumed_tip->nHeight, 120);  // original chain has height 120
-    BOOST_CHECK_EQUAL(validated_tip->nHeight, 90); // current cs1 chain has height 90
-    BOOST_CHECK_EQUAL(assumed_base->nHeight, 110); // current cs2 chain has height 110
+    BOOST_CHECK_EQUAL(validated_tip->nHeight, 90);
+    BOOST_CHECK_EQUAL(assumed_base->nHeight, 110);
 
-    // Regenerate cs1.setBlockIndexCandidates and cs2.setBlockIndexCandidate and
-    // check contents below.
+    // Replace the chainstate with one that is based on a snapshot at the
+    // assume-valid block.
+    Chainstate& cs2{*WITH_LOCK(::cs_main, chainman.ResetChainstates(); return &chainman.InitializeChainstate(m_node.mempool.get(), *assumed_base->phashBlock))};
+    cs2.m_chain.SetTip(*assumed_base);
+
+    // Regenerate cs2.setBlockIndexCandidates and check contents below.
     reload_all_block_indexes();
 
-    // The fully validated chain should only have the current validated tip
-    // as a candidate (block 90). Specifically:
-    //
-    // - It does not have blocks 0-89 because they contain less work than the
-    //   chain tip.
-    //
-    // - It has block 90 because it has data and equal work to the chain tip,
-    //   (since it is the chain tip).
-    //
-    // - It does not have blocks 91-110 because they do not contain data.
-    //
-    // - It does not have any blocks after height 110 because cs1 is a background
-    //   chainstate, and only blocks that are ancestors of the snapshot block
-    //   are added as candidates for the background chainstate.
-    BOOST_CHECK_EQUAL(cs1.setBlockIndexCandidates.size(), 1);
-    BOOST_CHECK_EQUAL(cs1.setBlockIndexCandidates.count(validated_tip), 1);
-
-    // The assumed-valid tolerant chain has the assumed valid base as a
-    // candidate, but otherwise has none of the assumed-valid (which do not
-    // HAVE_DATA) blocks as candidates.
+    // The chainstate has the assumed valid base as a candidate, but otherwise
+    // has none of the assumed-valid (which do not HAVE_DATA) blocks as
+    // candidates.
     //
     // Specifically:
-    // - All blocks below height 110 are not candidates, because cs2 chain tip
+    // - All blocks below height 110 are not candidates, because the chain tip
     //   has height 110 and they have less work than it does.
     //
     // - Block 110 is a candidate even though it does not have data, because it
@@ -811,7 +688,6 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_completion, SnapshotTestSetup
 
     {
         LOCK(chainman_restarted.GetMutex());
-        BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates.size(), 1);
         BOOST_CHECK(!chainman_restarted.CurrentChainstate().m_from_snapshot_blockhash);
         BOOST_CHECK(active_cs2.m_coinstip_cache_size_bytes > tip_cache_before_complete);
 
@@ -894,7 +770,6 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_completion_hash_mismatch, Sna
 
     {
         LOCK(::cs_main);
-        BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates.size(), 1);
         BOOST_CHECK(!chainman_restarted.CurrentChainstate().m_from_snapshot_blockhash);
         BOOST_CHECK_EQUAL(chainman_restarted.ActiveHeight(), 210);
     }
