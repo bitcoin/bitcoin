@@ -58,6 +58,7 @@
 #include <node/chainstate.h>
 #include <node/chainstatemanager_args.h>
 #include <node/context.h>
+#include <node/historical_verify.h>
 #include <node/indexes.h>
 #include <node/interface_ui.h>
 #include <node/kernel_notifications.h>
@@ -308,6 +309,7 @@ void Interrupt(NodeContext& node)
     for (auto* index : node.indexes) {
         index->Interrupt();
     }
+    if (node.historical_verifier) node.historical_verifier->Interrupt();
 }
 
 void Shutdown(NodeContext& node)
@@ -350,6 +352,7 @@ void Shutdown(NodeContext& node)
     }
 
     if (node.background_init_thread.joinable()) node.background_init_thread.join();
+    if (node.historical_verifier) node.historical_verifier->Stop();
     // After everything has been shut down, but before things get flushed, stop the
     // the scheduler. After this point, SyncWithValidationInterfaceQueue() should not be called anymore
     // as this would prevent the shutdown from completing.
@@ -390,7 +393,11 @@ void Shutdown(NodeContext& node)
     }
 
     // Stop and delete all indexes only after flushing background callbacks.
-    for (auto* index : node.indexes) index->Stop();
+    // Restarting the indexes after loading a snapshot cleared their interruption.
+    for (auto* index : node.indexes) {
+        index->Interrupt();
+        index->Stop();
+    }
     node.indexes.clear();
     node.txindex.reset();
     node.txospenderindex.reset();
@@ -428,6 +435,7 @@ void Shutdown(NodeContext& node)
     node.fee_estimator_man.reset();
     node.block_template_manager.reset();
     node.mempool.reset();
+    node.historical_verifier.reset();
     node.chainman.reset();
     node.validation_signals.reset();
     node.scheduler.reset();
@@ -1409,6 +1417,7 @@ static ChainstateLoadResult InitAndLoadChainstate(
     node.notifications->setChainstateLoaded(false); // Drop state, such as a cached tip block
     node.block_template_manager.reset();
     node.mempool.reset();
+    node.historical_verifier.reset();
     node.chainman.reset(); // Drop state, such as an initialized m_block_tree_db
 
     const CChainParams& chainparams = Params();
@@ -1462,26 +1471,6 @@ static ChainstateLoadResult InitAndLoadChainstate(
     ChainstateManager& chainman = *node.chainman;
     if (chainman.m_interrupt) return {ChainstateLoadStatus::INTERRUPTED, {}};
 
-    // This is defined and set here instead of inline in validation.h to avoid a hard
-    // dependency between validation and index/base, since the latter is not in
-    // libbitcoinkernel.
-    chainman.snapshot_download_completed = [&node]() {
-        if (!node.chainman->m_blockman.IsPruneMode()) {
-            LogInfo("[snapshot] re-enabling NODE_NETWORK services");
-            node.connman->AddLocalServices(NODE_NETWORK);
-        }
-        LogInfo("[snapshot] restarting indexes");
-        // Drain the validation interface queue to ensure that the old indexes
-        // don't have any pending work.
-        Assert(node.validation_signals)->SyncWithValidationInterfaceQueue();
-        for (auto* index : node.indexes) {
-            index->Interrupt();
-            index->Stop();
-            if (!(index->Init() && index->StartBackgroundSync())) {
-                LogWarning("[snapshot] Failed to restart index %s on snapshot chain", index->GetName());
-            }
-        }
-    };
     node::ChainstateLoadOptions options;
     options.mempool = Assert(node.mempool.get());
     options.wipe_chainstate_db = do_reindex || do_reindex_chainstate;
@@ -1511,6 +1500,23 @@ static ChainstateLoadResult InitAndLoadChainstate(
                        MIN_BLOCKS_TO_KEEP);
         }
         std::tie(status, error) = catch_exceptions([&] { return VerifyLoadedChainstate(chainman, options); });
+        if (status == node::ChainstateLoadStatus::SUCCESS) {
+            node.historical_verifier = std::make_unique<node::HistoricalReplayVerifier>(chainman, node::HistoricalReplayVerifier::Options{
+                .coins_error_cb = options.coins_error_cb,
+                .completed = [&node] {
+                    if (!node.chainman->m_blockman.IsPruneMode()) {
+                        LogInfo("[snapshot] re-enabling NODE_NETWORK services");
+                        node.connman->AddLocalServices(NODE_NETWORK);
+                    }
+                },
+            });
+            if (WITH_LOCK(::cs_main, return chainman.AssumedValidBase())) {
+                if (auto result{node.historical_verifier->Load()}; !result) {
+                    status = ChainstateLoadStatus::FAILURE;
+                    error = util::ErrorString(result);
+                }
+            }
+        }
         if (status == node::ChainstateLoadStatus::SUCCESS) {
             LogInfo("Block index and chainstate loaded");
             auto mining_args{node::ReadMiningArgs(args)};
@@ -2058,7 +2064,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         }
     } else {
         // Prior to setting NODE_NETWORK, check if we can provide historical blocks.
-        if (!WITH_LOCK(chainman.GetMutex(), return chainman.HistoricalChainstate())) {
+        if (!WITH_LOCK(chainman.GetMutex(), return chainman.AssumedValidBase())) {
             LogInfo("Setting NODE_NETWORK in non-prune mode");
             g_local_services = ServiceFlags(g_local_services | NODE_NETWORK);
         } else {
@@ -2439,6 +2445,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         return false;
     }
 
+    // Started after connman, since it re-enables NODE_NETWORK once the snapshot is validated.
+    if (node.historical_verifier) node.historical_verifier->Start();
+
     // ********************************************************* Step 13: finished
 
     // At this point, the RPC is "started", but still in warmup, which means it
@@ -2470,12 +2479,12 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 bool StartIndexBackgroundSync(NodeContext& node)
 {
     ChainstateManager& chainman = *Assert(node.chainman);
-    const Chainstate& chainstate = WITH_LOCK(::cs_main, return chainman.ValidatedChainstate());
+    const Chainstate& chainstate = WITH_LOCK(::cs_main, return chainman.CurrentChainstate());
     const CChain& index_chain = chainstate.m_chain;
-    const int current_height = WITH_LOCK(::cs_main, return index_chain.Height());
+    const CBlockIndex* validated_tip{WITH_LOCK(::cs_main, return chainman.ValidatedTip())};
 
     // Skip checking data availability if we have not synced any blocks yet
-    if (current_height > 0) {
+    if (validated_tip && validated_tip->nHeight > 0) {
         // Before starting index sync, verify that all required block data is available
         // on disk from each index's current sync position up to the chain tip.
         //
@@ -2505,8 +2514,8 @@ bool StartIndexBackgroundSync(NodeContext& node)
                 if (!pindex) {
                     LogWarning("Failed to find block manager entry for best block %s from %s, falling back to genesis for index sync",
                         summary.best_block_hash.ToString(), summary.name);
-                } else if (!index_chain.Contains(*pindex)) {
-                    pindex = index_chain.FindFork(*pindex);
+                } else {
+                    pindex = LastCommonAncestor(pindex, validated_tip);
                 }
             }
             if (!pindex) {
@@ -2525,7 +2534,7 @@ bool StartIndexBackgroundSync(NodeContext& node)
         // Verify all blocks needed to sync to current tip are present including undo data.
         if (undo_start) {
             LOCK(::cs_main);
-            if (!chainman.m_blockman.CheckBlockDataAvailability(*index_chain.Tip(), *Assert(undo_start.value()), BlockStatus{BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO})) {
+            if (!chainman.m_blockman.CheckBlockDataAvailability(*validated_tip, *Assert(undo_start.value()), BlockStatus{BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO})) {
                 return InitError(Untranslated(strprintf("%s best block of the index goes beyond pruned data (including undo data). Please disable the index or reindex (which will download the whole blockchain again)", undo_start_name)));
             }
         }
@@ -2533,7 +2542,7 @@ bool StartIndexBackgroundSync(NodeContext& node)
         // Verify all blocks needed to sync to current tip are present unless we already checked all of them above.
         if (block_start && !(undo_start && undo_start.value()->nHeight <= block_start.value()->nHeight)) {
             LOCK(::cs_main);
-            if (!chainman.m_blockman.CheckBlockDataAvailability(*index_chain.Tip(), *Assert(block_start.value()), BlockStatus{BLOCK_HAVE_DATA})) {
+            if (!chainman.m_blockman.CheckBlockDataAvailability(*validated_tip, *Assert(block_start.value()), BlockStatus{BLOCK_HAVE_DATA})) {
                 return InitError(Untranslated(strprintf("%s best block of the index goes beyond pruned data. Please disable the index or reindex (which will download the whole blockchain again)", block_start_name)));
             }
         }

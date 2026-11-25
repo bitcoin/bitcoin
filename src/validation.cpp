@@ -2558,8 +2558,8 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<MillisecondsDouble>(m_chainman.time_forks) / m_chainman.num_blocks_total);
 
     const bool fScriptChecks{!!script_check_reason};
-    const kernel::ChainstateRole role{GetRole()};
-    if (script_check_reason != m_last_script_check_reason_logged && role.validated && !role.historical) {
+    // Blocks that don't extend the tip are not logged, their state would alternate with the tip's.
+    if (script_check_reason != m_last_script_check_reason_logged && pindex->pprev == m_chain.Tip()) {
         if (fScriptChecks) {
             LogInfo("Enabling script verification at block #%d (%s): %s.",
                     pindex->nHeight, block_hash.ToString(), script_check_reason);
@@ -3177,18 +3177,6 @@ bool Chainstate::ConnectTip(
              Ticks<MillisecondsDouble>(time_6 - time_1),
              Ticks<SecondsDouble>(m_chainman.time_total),
              Ticks<MillisecondsDouble>(m_chainman.time_total) / m_chainman.num_blocks_total);
-
-    // See if this chainstate has reached a target block and can be used to
-    // validate an assumeutxo snapshot. If it can, hashing the UTXO database
-    // will be slow, and cs_main could remain locked here for several minutes.
-    // If the snapshot is validated, the UTXO hash will be saved to
-    // this->m_target_utxohash, causing HistoricalChainstate() to return null
-    // and this chainstate to no longer be used. ActivateBestChain() will also
-    // stop connecting blocks to this chainstate because this->ReachedTarget()
-    // will be true and this->setBlockIndexCandidates will not have additional
-    // blocks.
-    Chainstate& current_cs{m_chainman.CurrentChainstate()};
-    m_chainman.MaybeValidateSnapshot(*this, current_cs);
 
     connected_blocks.emplace_back(pindexNew, std::move(block_to_connect));
     return true;
@@ -5621,8 +5609,7 @@ double ChainstateManager::GuessVerificationProgress(const CBlockIndex* pindex) c
 double ChainstateManager::GetBackgroundVerificationProgress(const CBlockIndex& pindex) const
 {
     AssertLockHeld(GetMutex());
-    Assert(HistoricalChainstate());
-    auto target_block = HistoricalChainstate()->TargetBlock();
+    const CBlockIndex* target_block{Assert(AssumedValidBase())};
 
     if (pindex.m_chain_tx_count == 0 || target_block->m_chain_tx_count == 0) {
         LogDebug(BCLog::VALIDATION, "[background validation] Block %d has unset m_chain_tx_count. Unable to estimate verification progress.", pindex.nHeight);
@@ -5631,12 +5618,18 @@ double ChainstateManager::GetBackgroundVerificationProgress(const CBlockIndex& p
     return static_cast<double>(pindex.m_chain_tx_count) / static_cast<double>(target_block->m_chain_tx_count);
 }
 
-Chainstate& ChainstateManager::InitializeChainstate(CTxMemPool* mempool)
+Chainstate& ChainstateManager::InitializeChainstate(CTxMemPool* mempool, std::optional<uint256> from_snapshot_blockhash)
 {
     AssertLockHeld(::cs_main);
     assert(m_chainstates.empty());
-    m_chainstates.emplace_back(std::make_unique<Chainstate>(mempool, m_blockman, *this));
+    m_chainstates.emplace_back(std::make_unique<Chainstate>(mempool, m_blockman, *this, from_snapshot_blockhash));
     return *m_chainstates.back();
+}
+
+static bool TouchFile(const fs::path& path)
+{
+    AutoFile file{fsbridge::fopen(path, "wb")};
+    return !file.IsNull() && file.fclose() == 0;
 }
 
 [[nodiscard]] static bool DeleteCoinsDBFromDisk(const fs::path db_path, bool is_snapshot)
@@ -5787,13 +5780,21 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
         return cleanup_bad_snapshot(Untranslated(strprintf("Population failed: %s", util::ErrorString(res).original)));
     }
 
-    LOCK(::cs_main);  // cs_main required for rest of snapshot activation.
+    // The chainstate continues from the snapshot below, so no block may be
+    // (dis)connected in the meantime.
+    Chainstate& chainstate{ActiveChainstate()};
+    LOCK2(chainstate.m_chainstate_mutex, ::cs_main);
 
-    // Do a final check to ensure that the snapshot chainstate is actually a more
-    // work chain than the active chainstate; a user could have loaded a snapshot
-    // very late in the IBD process, and we wouldn't want to load a useless chainstate.
-    if (!CBlockIndexWorkComparator()(ActiveTip(), snapshot_chainstate->m_chain.Tip())) {
-        return cleanup_bad_snapshot(Untranslated("work does not exceed active chainstate"));
+    // The tip has to be an ancestor of the snapshot block, so that the snapshot
+    // can be validated from the tip without disconnecting blocks.
+    if (ActiveTip() == snapshot_start_block || snapshot_start_block->GetAncestor(ActiveHeight()) != ActiveTip()) {
+        return cleanup_bad_snapshot(Untranslated("The snapshot base block is not a descendant of the active chain tip"));
+    }
+    if (chainstate.m_mempool && chainstate.m_mempool->size() > 0) {
+        return cleanup_bad_snapshot(Untranslated("Can't activate a snapshot when mempool not empty"));
+    }
+    if (snapshot_start_block->nStatus & BLOCK_FAILED_VALID) {
+        return cleanup_bad_snapshot(Untranslated(strprintf("The base block header (%s) is part of an invalid chain", base_blockhash.ToString())));
     }
     // If not in-memory, persist the base blockhash for use during subsequent
     // initialization.
@@ -5803,9 +5804,41 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
         }
     }
 
-    Chainstate& chainstate{AddChainstate(std::move(snapshot_chainstate))};
-    m_blockman.m_snapshot_height = Assert(chainstate.SnapshotBase())->nHeight;
+    // Fake various pieces of CBlockIndex state:
+    CBlockIndex* index = nullptr;
 
+    // Don't make any modifications to the genesis block since it shouldn't be
+    // necessary, and since the genesis block doesn't have normal flags like
+    // BLOCK_VALID_SCRIPTS set.
+    constexpr int AFTER_GENESIS_START{1};
+
+    for (int i = AFTER_GENESIS_START; i <= snapshot_chainstate->m_chain.Height(); ++i) {
+        index = snapshot_chainstate->m_chain[i];
+
+        // Fake BLOCK_OPT_WITNESS so that Chainstate::NeedsRedownload()
+        // won't ask for -reindex on startup.
+        if (DeploymentActiveAt(*index, *this, Consensus::DEPLOYMENT_SEGWIT)) {
+            index->nStatus |= BLOCK_OPT_WITNESS;
+        }
+
+        m_blockman.m_dirty_blockindex.insert(index);
+        // The block index is written to disk by the flush below.
+    }
+
+    assert(index);
+    assert(index == snapshot_start_block);
+    index->m_chain_tx_count = Assert(GetParams().AssumeutxoForBlockhash(base_blockhash))->m_chain_tx_count;
+
+    // Keep the previous coins and the blocks needed to validate the snapshot with them.
+    chainstate.ForceFlushStateToDisk();
+    m_blockman.UpdatePruneLock(node::SNAPSHOT_PRUNE_LOCK_NAME, {.height_first = 0, .height_last = snapshot_start_block->nHeight});
+    m_historical_coins = std::exchange(chainstate.m_coins_views, std::move(snapshot_chainstate->m_coins_views));
+    chainstate.m_from_snapshot_blockhash = base_blockhash;
+    chainstate.m_assumeutxo = Assumeutxo::UNVALIDATED;
+    chainstate.m_chain.SetTip(*snapshot_start_block);
+    m_blockman.m_snapshot_height = snapshot_start_block->nHeight;
+
+    chainstate.ClearBlockIndexCandidates();
     chainstate.PopulateBlockIndexCandidates();
 
     LogInfo("[snapshot] successfully activated snapshot %s", base_blockhash.ToString());
@@ -5870,11 +5903,14 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
 
     const AssumeutxoData& au_data = *maybe_au_data;
 
-    // This work comparison is a duplicate check with the one performed later in
-    // ActivateSnapshot(), but is done so that we avoid doing the long work of staging
+    // These are duplicate checks with the one performed later in
+    // ActivateSnapshot(), but are done so that we avoid doing the long work of staging
     // a snapshot that isn't actually usable.
     if (WITH_LOCK(::cs_main, return !CBlockIndexWorkComparator()(ActiveTip(), snapshot_start_block))) {
         return util::Error{Untranslated("Work does not exceed active chainstate")};
+    }
+    if (WITH_LOCK(::cs_main, return snapshot_start_block->GetAncestor(ActiveHeight()) != ActiveTip())) {
+        return util::Error{Untranslated("The snapshot base block is not a descendant of the active chain tip")};
     }
 
     const uint64_t coins_count = metadata.m_coins_count;
@@ -6005,115 +6041,52 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
 
     snapshot_chainstate.m_chain.SetTip(*snapshot_start_block);
 
-    // The remainder of this function requires modifying data protected by cs_main.
-    LOCK(::cs_main);
-
-    // Fake various pieces of CBlockIndex state:
-    CBlockIndex* index = nullptr;
-
-    // Don't make any modifications to the genesis block since it shouldn't be
-    // necessary, and since the genesis block doesn't have normal flags like
-    // BLOCK_VALID_SCRIPTS set.
-    constexpr int AFTER_GENESIS_START{1};
-
-    for (int i = AFTER_GENESIS_START; i <= snapshot_chainstate.m_chain.Height(); ++i) {
-        index = snapshot_chainstate.m_chain[i];
-
-        // Fake BLOCK_OPT_WITNESS so that Chainstate::NeedsRedownload()
-        // won't ask for -reindex on startup.
-        if (DeploymentActiveAt(*index, *this, Consensus::DEPLOYMENT_SEGWIT)) {
-            index->nStatus |= BLOCK_OPT_WITNESS;
-        }
-
-        m_blockman.m_dirty_blockindex.insert(index);
-        // Changes to the block index will be flushed to disk after this call
-        // returns in `ActivateSnapshot()`, when `MaybeRebalanceCaches()` is
-        // called, since we've added a snapshot chainstate and therefore will
-        // have to downsize the IBD chainstate, which will result in a call to
-        // `FlushStateToDisk(FORCE_FLUSH)`.
-    }
-
-    assert(index);
-    assert(index == snapshot_start_block);
-    index->m_chain_tx_count = au_data.m_chain_tx_count;
-
     LogInfo("[snapshot] validated snapshot (%.2f MB)",
         coins_cache.DynamicMemoryUsage() / (1000 * 1000));
     return {};
 }
 
-// Currently, this function holds cs_main for its duration, which could be for
-// multiple minutes due to the ComputeUTXOStats call. Holding cs_main used to be
-// necessary (before d43a1f1a2fa3) to avoid advancing validated_cs farther than
-// its target block. Now it should be possible to avoid this, but simply
-// releasing cs_main here would not be possible because this function is invoked
-// by ConnectTip within ActivateBestChain.
-//
-// Eventually (TODO) it would be better to call this function outside of
-// ActivateBestChain, on a separate thread that should not require cs_main to
-// hash, because the UTXO set is only hashed after the historical chainstate
-// reaches its target block and is no longer changing.
-SnapshotCompletionResult ChainstateManager::MaybeValidateSnapshot(Chainstate& validated_cs, Chainstate& unvalidated_cs)
+void ChainstateManager::HandleInvalidSnapshot()
 {
-    AssertLockHeld(cs_main);
+    AssertLockHeld(::cs_main);
+    Chainstate& unvalidated_cs{CurrentChainstate()};
+    const CBlockIndex* validated_tip{m_historical_tip};
+    bilingual_str user_error = strprintf(_(
+        "%s failed to validate the -assumeutxo snapshot state. "
+        "The node will shut down and resume syncing from height %d without the "
+        "snapshot on the next start. The invalid snapshot chainstate is kept on disk. "
+        "Please report this incident to %s, including how you obtained the snapshot."),
+        CLIENT_NAME, validated_tip->nHeight, CLIENT_BUGREPORT);
 
-    // If the snapshot does not need to be validated...
-    if (unvalidated_cs.m_assumeutxo != Assumeutxo::UNVALIDATED ||
-            // Or if either chainstate is unusable...
-            !unvalidated_cs.m_from_snapshot_blockhash ||
-            validated_cs.m_assumeutxo != Assumeutxo::VALIDATED ||
-            !validated_cs.m_chain.Tip() ||
-            // Or the validated chainstate is not targeting the snapshot block...
-            !validated_cs.TargetBlockHash() ||
-            *validated_cs.TargetBlockHash() != *unvalidated_cs.m_from_snapshot_blockhash ||
-            // Or the validated chainstate has not reached the snapshot block yet...
-            !validated_cs.ReachedTarget()) {
-       // Then the snapshot cannot be validated and there is nothing to do.
-       return SnapshotCompletionResult::SKIPPED;
+    LogError("[snapshot] !!! %s\n", user_error.original);
+    LogError("[snapshot] deleting snapshot, reverting to validated chain, and stopping node\n");
+
+    // The coins of the snapshot are in use, so the next startup moves them away.
+    if (!unvalidated_cs.CoinsDB().IsMemoryOnly() && !TouchFile(unvalidated_cs.StoragePath() / node::SNAPSHOT_INVALID_FILENAME)) {
+        user_error += Untranslated(strprintf("\nRemove %s before restarting.", fs::PathToString(unvalidated_cs.StoragePath())));
     }
-    assert(validated_cs.TargetBlock() == validated_cs.m_chain.Tip());
 
-    auto handle_invalid_snapshot = [&]() EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-        bilingual_str user_error = strprintf(_(
-            "%s failed to validate the -assumeutxo snapshot state. "
-            "This indicates a hardware problem, or a bug in the software, or a "
-            "bad software modification that allowed an invalid snapshot to be "
-            "loaded. As a result of this, the node will shut down and stop using any "
-            "state that was built on the snapshot, resetting the chain height "
-            "from %d to %d. On the next "
-            "restart, the node will resume syncing from %d "
-            "without using any snapshot data. "
-            "Please report this incident to %s, including how you obtained the snapshot. "
-            "The invalid snapshot chainstate will be left on disk in case it is "
-            "helpful in diagnosing the issue that caused this error."),
-            CLIENT_NAME, unvalidated_cs.m_chain.Height(),
-            validated_cs.m_chain.Height(),
-            validated_cs.m_chain.Height(), CLIENT_BUGREPORT);
+    GetNotifications().fatalError(user_error);
+}
 
-        LogError("[snapshot] !!! %s\n", user_error.original);
-        LogError("[snapshot] deleting snapshot, reverting to validated chain, and stopping node\n");
-
-        // Reset chainstate target to network tip instead of snapshot block.
-        validated_cs.SetTargetBlock(nullptr);
-
-        unvalidated_cs.m_assumeutxo = Assumeutxo::INVALID;
-
-        auto rename_result = unvalidated_cs.InvalidateCoinsDBOnDisk();
-        if (!rename_result) {
-            user_error += Untranslated("\n") + util::ErrorString(rename_result);
+SnapshotCompletionResult ChainstateManager::MaybeValidateSnapshot(const CCoinsViewDB& validated_coins_db)
+{
+    AssertLockNotHeld(::cs_main);
+    Chainstate& unvalidated_cs{ActiveChainstate()};
+    const CBlockIndex* validated_tip;
+    {
+        LOCK(::cs_main);
+        validated_tip = m_historical_tip;
+        if (!validated_tip || validated_tip != AssumedValidBase()) {
+            return SnapshotCompletionResult::SKIPPED;
         }
+    }
 
-        GetNotifications().fatalError(user_error);
-    };
-
-    CCoinsViewDB& validated_coins_db = validated_cs.CoinsDB();
-    validated_cs.ForceFlushStateToDisk();
-
-    const auto& maybe_au_data = m_options.chainparams.AssumeutxoForHeight(validated_cs.m_chain.Height());
+    const auto& maybe_au_data = m_options.chainparams.AssumeutxoForHeight(validated_tip->nHeight);
     if (!maybe_au_data) {
         LogWarning("[snapshot] assumeutxo data not found for height "
-            "(%d) - refusing to validate snapshot", validated_cs.m_chain.Height());
-        handle_invalid_snapshot();
+            "(%d) - refusing to validate snapshot", validated_tip->nHeight);
+        WITH_LOCK(::cs_main, HandleInvalidSnapshot());
         return SnapshotCompletionResult::MISSING_CHAINPARAMS;
     }
 
@@ -6131,27 +6104,23 @@ SnapshotCompletionResult ChainstateManager::MaybeValidateSnapshot(Chainstate& va
         return SnapshotCompletionResult::STATS_FAILED;
     }
 
-    // XXX note that this function is slow and will hold cs_main for potentially minutes.
+    LOCK(::cs_main);
     if (!validated_cs_stats) {
         LogWarning("[snapshot] failed to generate stats for validation coins db");
         // While this isn't a problem with the snapshot per se, this condition
         // prevents us from validating the snapshot, so we should shut down and let the
         // user handle the issue manually.
-        handle_invalid_snapshot();
+        HandleInvalidSnapshot();
         return SnapshotCompletionResult::STATS_FAILED;
     }
 
     // Compare the validated chainstate's UTXO set hash against the hard-coded
     // assumeutxo hash we expect.
-    //
-    // TODO: For belt-and-suspenders, we could cache the UTXO set
-    // hash for the snapshot when it's loaded in its chainstate's leveldb. We could then
-    // reference that here for an additional check.
     if (AssumeutxoHash{validated_cs_stats->hashSerialized} != au_data.hash_serialized) {
         LogWarning("[snapshot] hash mismatch: actual=%s, expected=%s",
             validated_cs_stats->hashSerialized.ToString(),
             au_data.hash_serialized.ToString());
-        handle_invalid_snapshot();
+        HandleInvalidSnapshot();
         return SnapshotCompletionResult::HASH_MISMATCH;
     }
 
@@ -6159,7 +6128,11 @@ SnapshotCompletionResult ChainstateManager::MaybeValidateSnapshot(Chainstate& va
         unvalidated_cs.m_from_snapshot_blockhash->ToString());
 
     unvalidated_cs.m_assumeutxo = Assumeutxo::VALIDATED;
-    validated_cs.m_target_utxohash = AssumeutxoHash{validated_cs_stats->hashSerialized};
+    m_historical_tip = m_historical_flushed = nullptr;
+    // Without the marker the next startup validates the snapshot again.
+    if (!unvalidated_cs.CoinsDB().IsMemoryOnly() && !TouchFile(unvalidated_cs.StoragePath() / node::SNAPSHOT_VALIDATED_FILENAME)) {
+        LogWarning("[snapshot] failed to record that the snapshot was validated");
+    }
     this->MaybeRebalanceCaches();
 
     return SnapshotCompletionResult::SUCCESS;
@@ -6174,29 +6147,11 @@ Chainstate& ChainstateManager::ActiveChainstate() const
 void ChainstateManager::MaybeRebalanceCaches()
 {
     AssertLockHeld(::cs_main);
-    Chainstate& current_cs{CurrentChainstate()};
-    Chainstate* historical_cs{HistoricalChainstate()};
-    if (!historical_cs && !current_cs.m_from_snapshot_blockhash) {
-        // Allocate everything to the IBD chainstate. This will always happen
-        // when we are not using a snapshot.
-        current_cs.ResizeCoinsCache(m_total_coinstip_cache);
-    } else if (!historical_cs) {
-        // If background validation has completed and snapshot is our active chain...
-        LogInfo("[snapshot] allocating all cache to the snapshot chainstate");
-        // Allocate everything to the snapshot chainstate.
-        current_cs.ResizeCoinsCache(m_total_coinstip_cache);
-    } else {
-        // If both chainstates exist, determine who needs more cache based on IBD status.
-        //
-        // Note: shrink caches first so that we don't inadvertently overwhelm available memory.
-        if (IsInitialBlockDownload()) {
-            historical_cs->ResizeCoinsCache(m_total_coinstip_cache * 0.05);
-            current_cs.ResizeCoinsCache(m_total_coinstip_cache * 0.95);
-        } else {
-            current_cs.ResizeCoinsCache(m_total_coinstip_cache * 0.05);
-            historical_cs->ResizeCoinsCache(m_total_coinstip_cache * 0.95);
-        }
-    }
+    // While a snapshot is validated in the background, most of the cache goes
+    // to the chainstate until it has left IBD, and to the validation after.
+    double fraction{1.0};
+    if (AssumedValidBase() && m_historical_tip) fraction = IsInitialBlockDownload() ? 0.95 : 0.05;
+    CurrentChainstate().ResizeCoinsCache(m_total_coinstip_cache * fraction);
 }
 
 void ChainstateManager::ResetChainstates()
@@ -6437,13 +6392,6 @@ std::pair<int, int> Chainstate::GetPruneRange(int last_height_can_prune) const
     }
     int prune_start{0};
 
-    if (m_from_snapshot_blockhash && m_assumeutxo != Assumeutxo::VALIDATED) {
-        // Only prune blocks _after_ the snapshot if this is a snapshot chain
-        // that has not been fully validated yet. The earlier blocks need to be
-        // kept to validate the snapshot
-        prune_start = Assert(SnapshotBase())->nHeight + 1;
-    }
-
     int max_prune = std::max<int>(
         0, m_chain.Height() - static_cast<int>(MIN_BLOCKS_TO_KEEP));
 
@@ -6460,9 +6408,28 @@ std::pair<int, int> Chainstate::GetPruneRange(int last_height_can_prune) const
 
 std::optional<std::pair<const CBlockIndex*, const CBlockIndex*>> ChainstateManager::GetHistoricalBlockRange() const
 {
-    const Chainstate* chainstate{HistoricalChainstate()};
-    if (!chainstate) return {};
-    return std::make_pair(chainstate->m_chain.Tip(), chainstate->TargetBlock());
+    const CBlockIndex* base{AssumedValidBase()};
+    if (!base || !m_historical_tip) return {};
+    return std::make_pair(m_historical_tip, base);
+}
+
+const CBlockIndex* ChainstateManager::ValidatedTip() const
+{
+    AssertLockHeld(::cs_main);
+    return AssumedValidBase() ? m_historical_flushed : ActiveTip();
+}
+
+bool ChainstateManager::FlushHistoricalBlockData()
+{
+    AssertLockHeld(::cs_main);
+    if (!CheckDiskSpace(m_blockman.m_opts.blocks_dir)) {
+        GetNotifications().fatalError(_("Disk space is too low!"));
+        return false;
+    }
+    // The blocks before a snapshot are stored like those of a chain without one.
+    if (!m_blockman.FlushChainstateBlockFile(/*tip_height=*/0)) return false;
+    m_blockman.WriteBlockIndexDB();
+    return true;
 }
 
 util::Result<void> ChainstateManager::ActivateBestChains()

@@ -46,10 +46,8 @@ struct FormatString;
  * CValidationInterface and ensures blocks are indexed sequentially according
  * to their position in the active chain.
  *
- * In the presence of multiple chainstates (i.e. if a UTXO snapshot is loaded),
- * only the background "IBD" chainstate will be indexed to avoid building the
- * index out of order. When the background chainstate completes validation, the
- * index will be reinitialized and indexing will continue.
+ * While a UTXO snapshot is not validated, only the blocks validated in the
+ * background are indexed.
  */
 class BaseIndex : public CValidationInterface
 {

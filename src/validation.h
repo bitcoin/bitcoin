@@ -551,8 +551,8 @@ class Chainstate
 protected:
     /**
      * The ChainState Mutex
-     * A lock that must be held when modifying this ChainState - held in ActivateBestChain() and
-     * InvalidateBlock()
+     * A lock that must be held when modifying this ChainState - held in ActivateBestChain(),
+     * InvalidateBlock() and ChainstateManager::ActivateSnapshot()
      */
     Mutex m_chainstate_mutex;
 
@@ -594,7 +594,7 @@ public:
         std::optional<uint256> from_snapshot_blockhash = std::nullopt);
 
     //! Return path to chainstate leveldb directory.
-    fs::path StoragePath() const;
+    fs::path StoragePath() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Return the current role of the chainstate. See `ChainstateManager`
     //! documentation for a description of the different types of chainstates.
@@ -611,7 +611,7 @@ public:
     void InitCoinsDB(
         size_t cache_size_bytes,
         bool in_memory,
-        bool should_wipe);
+        bool should_wipe) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Initialize the in-memory coins cache (to be done after the health of the on-disk database
     //! is verified).
@@ -639,7 +639,7 @@ public:
      *
      * std::nullopt if this chainstate was not created from a snapshot.
      */
-    const std::optional<uint256> m_from_snapshot_blockhash;
+    std::optional<uint256> m_from_snapshot_blockhash GUARDED_BY(::cs_main);
 
     //! Hash of the UTXO set at the target block, computed when the chainstate
     //! reaches the target block, and null before then.
@@ -767,12 +767,6 @@ public:
      *
      * May not be called with cs_main held. May not be called in a
      * validationinterface callback.
-     *
-     * Note that if this is called while a snapshot chainstate is active, and if
-     * it is called on a validated chainstate whose tip has reached the base
-     * block of the snapshot, its execution will take *MINUTES* while it hashes
-     * the UTXO set to verify the assumeutxo value the snapshot was activated
-     * with. `cs_main` will be held during this time.
      *
      * @returns true unless a system error occurred
      */
@@ -1108,9 +1102,11 @@ public:
     //!
     //! @param[in] mempool              The mempool to pass to the chainstate
     //                                  constructor
-    Chainstate& InitializeChainstate(CTxMemPool* mempool) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! @param[in] from_snapshot_blockhash  Base block of the UTXO snapshot the
+    //!                                     chainstate was loaded from, if any
+    Chainstate& InitializeChainstate(CTxMemPool* mempool, std::optional<uint256> from_snapshot_blockhash = std::nullopt) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
-    //! Construct and activate a Chainstate on the basis of UTXO snapshot data.
+    //! Continue the chainstate on the basis of UTXO snapshot data.
     //!
     //! Steps:
     //!
@@ -1119,20 +1115,18 @@ public:
     //! - Verify that the hash of the resulting coinsdb matches the expected hash
     //!   per assumeutxo chain parameters.
     //! - Wait for our headers chain to include the base block of the snapshot.
-    //! - "Fast forward" the tip of the new chainstate to the base of the snapshot.
-    //! - Construct the new Chainstate and add it to m_chainstates.
+    //! - Replace the coins of the chainstate with the loaded ones and "fast
+    //!   forward" its tip to the base of the snapshot.
     [[nodiscard]] util::Result<CBlockIndex*> ActivateSnapshot(
         AutoFile& coins_file, const node::SnapshotMetadata& metadata, bool in_memory);
 
-    //! Try to validate an assumeutxo snapshot by using a validated historical
-    //! chainstate targeted at the snapshot block. When the target block is
-    //! reached, the UTXO hash is computed and saved to
-    //! `validated_cs.m_target_utxohash`, and `unvalidated_cs.m_assumeutxo` will
-    //! be updated from UNVALIDATED to either VALIDATED or INVALID depending on
-    //! whether the hash matches. The INVALID case should not happen in practice
-    //! because the software should refuse to load unrecognized snapshots, but
-    //! if it does happen, it is a fatal error.
-    SnapshotCompletionResult MaybeValidateSnapshot(Chainstate& validated_cs, Chainstate& unvalidated_cs) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! If all blocks before the snapshot are connected, compare the UTXO set
+    //! hash with the chainparams and mark the chainstate as validated if it
+    //! matches. A mismatch is a fatal error.
+    SnapshotCompletionResult MaybeValidateSnapshot(const CCoinsViewDB& validated_coins_db) LOCKS_EXCLUDED(::cs_main);
+
+    //! Fatal error. The next startup continues without the snapshot.
+    void HandleInvalidSnapshot() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Return current chainstate targeting the most-work, network tip.
     Chainstate& CurrentChainstate() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
@@ -1229,6 +1223,15 @@ public:
 
     /** Guess background verification progress in case assume-utxo was used (as a fraction between 0.0=genesis and 1.0=snapshot blocks). */
     double GetBackgroundVerificationProgress(const CBlockIndex& pindex) const EXCLUSIVE_LOCKS_REQUIRED(GetMutex());
+
+    //! The tip, or while a snapshot is not validated, the last block whose
+    //! background validation was written to disk. Indexes follow it, so they
+    //! are never ahead of the validation after an unclean shutdown.
+    const CBlockIndex* ValidatedTip() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Write the block index and the block and undo data of the blocks before
+    //! a snapshot to disk. Returns false on a fatal error.
+    bool FlushHistoricalBlockData() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
      * Import blocks from an external file
@@ -1408,6 +1411,16 @@ public:
     //! notifications be processed. m_chainstate_mutex doesn't work because it
     //! is not locked at other times when the chainstate is in use.)
     std::vector<std::unique_ptr<Chainstate>> m_chainstates GUARDED_BY(::cs_main);
+
+    //! The last block connected by the background validation of a snapshot.
+    //! While it is null, the blocks before the snapshot are not downloaded.
+    const CBlockIndex* m_historical_tip GUARDED_BY(::cs_main){nullptr};
+    //! The last of these blocks that was written to disk.
+    const CBlockIndex* m_historical_flushed GUARDED_BY(::cs_main){nullptr};
+
+    //! The coins the chainstate had before a snapshot was loaded. They stay open
+    //! for readers, and the background validation takes them over.
+    std::unique_ptr<CoinsViews> m_historical_coins GUARDED_BY(::cs_main);
 };
 
 /** Deployment* info via ChainstateManager */

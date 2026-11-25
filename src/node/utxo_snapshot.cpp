@@ -4,6 +4,7 @@
 
 #include <node/utxo_snapshot.h>
 
+#include <dbwrapper.h>
 #include <streams.h>
 #include <sync.h>
 #include <tinyformat.h>
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <system_error>
 
 namespace node {
 
@@ -89,6 +91,17 @@ std::optional<fs::path> FindAssumeutxoChainstateDir(const fs::path& data_dir)
         return possible_dir;
     }
     return std::nullopt;
+}
+
+bool RemoveCoinsDB(const fs::path& path)
+{
+    LogInfo("Removing leveldb dir at %s", fs::PathToString(path));
+    // DestroyDB() leaves the directory if other files are in it.
+    std::error_code ec;
+    for (const fs::path& file : {SNAPSHOT_BLOCKHASH_FILENAME, SNAPSHOT_INVALID_FILENAME, SNAPSHOT_VALIDATED_FILENAME}) {
+        fs::remove(path / file, ec);
+    }
+    return DestroyDB(fs::PathToString(path)) && !fs::exists(path);
 }
 
 } // namespace node

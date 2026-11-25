@@ -233,33 +233,18 @@ class AssumeutxoTest(BitcoinTestFramework):
             node.reconsiderblock(block_hash)
 
     def test_snapshot_in_a_divergent_chain(self, dump_output_path):
-        n0 = self.nodes[0]
         n3 = self.nodes[3]
-        assert_equal(n0.getblockcount(), FINAL_HEIGHT)
         assert_equal(n3.getblockcount(), START_HEIGHT)
 
-        self.log.info("Check importing a snapshot where current chain-tip is not an ancestor of the snapshot block but has less work")
+        self.log.info("Check that a snapshot is not loaded while the current chain-tip is not an ancestor of the snapshot block")
         # Generate a divergent chain in n3 up to 298
         self.generate(n3, nblocks=99, sync_fun=self.no_op)
         assert_equal(n3.getblockcount(), SNAPSHOT_BASE_HEIGHT - 1)
 
-        # Try importing the snapshot and assert its success
-        loaded = n3.loadtxoutset(dump_output_path)
-        assert_equal(loaded['base_height'], SNAPSHOT_BASE_HEIGHT)
-        normal, snapshot = n3.getchainstates()["chainstates"]
-        assert_equal(normal['blocks'], START_HEIGHT + 99)
-        assert_equal(snapshot['blocks'], SNAPSHOT_BASE_HEIGHT)
-
-        # Both states should have the same nBits and target
-        assert_equal(normal['bits'], nbits_str(N_BITS))
-        assert_equal(normal['bits'], snapshot['bits'])
-        assert_equal(normal['target'], target_str(TARGET))
-        assert_equal(normal['target'], snapshot['target'])
-
-        # Now lets sync the nodes and wait for the background validation to finish
-        self.connect_nodes(0, 3)
-        self.sync_blocks(nodes=(n0, n3))
-        self.wait_until(lambda: len(n3.getchainstates()['chainstates']) == 1)
+        msg = "Unable to load UTXO snapshot: Population failed: The snapshot base block is not a descendant of the active chain tip."
+        assert_raises_rpc_error(-32603, msg, n3.loadtxoutset, dump_output_path)
+        # The node keeps working on its own chain
+        self.generate(n3, nblocks=1, sync_fun=self.no_op)
 
     def test_snapshot_not_on_most_work_chain(self, dump_output_path):
         self.log.info("Test snapshot is not loaded when the node knows the headers of another chain with more work.")
@@ -625,6 +610,12 @@ class AssumeutxoTest(BitcoinTestFramework):
         assert_equal(snapshot['blocks'], SNAPSHOT_BASE_HEIGHT)
         assert_equal(snapshot['snapshot_blockhash'], dump_output['base_hash'])
         assert_equal(snapshot['validated'], False)
+
+        # Both states should have the same nBits and target
+        assert_equal(normal['bits'], nbits_str(N_BITS))
+        assert_equal(normal['bits'], snapshot['bits'])
+        assert_equal(normal['target'], target_str(TARGET))
+        assert_equal(normal['target'], snapshot['target'])
 
         assert_equal(n1.getblockchaininfo()["blocks"], SNAPSHOT_BASE_HEIGHT)
 
