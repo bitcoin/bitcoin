@@ -3,16 +3,39 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <hash.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <iterator>
+#include <limits>
+#include <string>
 #include <vector>
-#include <utility>
 
 #include <boost/test/unit_test.hpp>
 
 #define SKIPLIST_LENGTH 300000
+
+namespace {
+
+/** Build a chain of block index entries at heights 0 through length - 1, with skip pointers. */
+std::vector<CBlockIndex> BuildChain(uint32_t length)
+{
+    std::vector<CBlockIndex> index(length);
+    for (uint32_t height = 0; height < length; ++height) {
+        index[height].nHeight = height;
+        index[height].pprev = (height == 0) ? nullptr : &index[height - 1];
+        index[height].BuildSkip();
+    }
+    return index;
+}
+
+/** The height of a block index entry. */
+uint32_t Height(const CBlockIndex* index) { return index->nHeight; }
+
+} // namespace
 
 BOOST_FIXTURE_TEST_SUITE(skiplist_tests, BasicTestingSetup)
 
@@ -215,101 +238,68 @@ BOOST_AUTO_TEST_CASE(findearliestatleast_edge_test)
     BOOST_CHECK(ret2->nHeight == 4);
 }
 
-BOOST_AUTO_TEST_CASE(build_skip_height_test)
+BOOST_AUTO_TEST_CASE(skip_height_test)
 {
-    // clang-format off
-    const std::pair<int, int> TEST_DATA[]{
-        // EVEN values: the rightmost set bit is zeroed
-        // Various even values with at least 2 bits set
-        { 0b00010010 ,
-          0b00010000 },
-        { 0b00100010 ,
-          0b00100000 },
-        { 0b01000010 ,
-          0b01000000 },
-        { 0b00010100 ,
-          0b00010000 },
-        { 0b00011000 ,
-          0b00010000 },
-        { 0b10101010 ,
-          0b10101000 },
-        // ODD values: the 2nd and 3rd set bits are zeroed
-        // Various odd values with at least 4 bits set
-        { 0b10010011 ,
-          0b10000001 },
-        { 0b10100011 ,
-          0b10000001 },
-        { 0b11000011 ,
-          0b10000001 },
-        { 0b10010101 ,
-          0b10000001 },
-        { 0b10011001 ,
-          0b10000001 },
-        { 0b10101011 ,
-          0b10100001 },
-        // Some longer random values (even and odd)
-        { 0b0001011101101000 ,
-          0b0001011101100000 },
-        { 0b0001011101101001 ,
-          0b0001011101000001 },
-        { 0b0110101101011000 ,
-          0b0110101101010000 },
-        { 0b0110101101011001 ,
-          0b0110101101000001 },
-        // All values 1-20
-        {  1,  0 },
-        {  2,  0 },
-        {  3,  1 },
-        {  4,  0 },
-        {  5,  1 },
-        {  6,  4 },
-        {  7,  1 },
-        {  8,  0 },
-        {  9,  1 },
-        { 10,  8 },
-        { 11,  1 },
-        { 12,  8 },
-        { 13,  1 },
-        { 14, 12 },
-        { 15,  9 },
-        { 16,  0 },
-        { 17,  1 },
-        { 18, 16 },
-        { 19,  1 },
-        { 20, 16 },
-    };
-    // clang-format on
+    // The heights that the skip pointers of the entries at heights 1 through 30 point to. With
+    // the genesis block, those are the heights of the tree in the picture in chain.cpp.
+    static constexpr uint32_t EXPECTED[]{0, 0, 0, 0, 3, 2, 0, 0, 7, 7, 7, 10, 9, 6, 0,
+                                         0, 15, 15, 15, 18, 17, 15, 15, 22, 22, 22, 25, 24, 21, 14};
 
-    // Test `CBlockIndex::BuildSkip()` and that the skip height conforms to expected logic.
-    // It tests that:
-    // - `pprev` field is set (to an earlier block index),
-    // - the skip is to the index as dictated by the `GetSkipHeight()` bit-manipulation logic,
-    // - `GetAncestor()` works as expected (indirectly).
+    // The reference hashes below were computed with this Python code:
+    //
+    //     import hashlib
+    //
+    //     def get_skip_height(height):
+    //         size = (1 << (height + 1).bit_length()) - 1   # perfect tree holding 0..height
+    //         start = 0       # first entry of the current subtree
+    //         skip = 0        # start of the last subtree we entered from the right
+    //         while height != start + size - 1: # until height is subtree's root
+    //             size //= 2
+    //             if height >= start + size: # height is in the right half
+    //                 if size > 1:
+    //                     skip = start
+    //                 start += size
+    //         if size == 1: # leaf
+    //             return skip
+    //         else: # inner node: its left child
+    //             return height - (size + 1) // 2
+    //
+    //     def skip_heights_hash(heights):
+    //         data = b"".join(get_skip_height(height).to_bytes(4, "little") for height in heights)
+    //         # uint256::ToString() prints the bytes of the hash in reverse order.
+    //         return hashlib.sha256(data).digest()[::-1].hex()
+    //
+    //     print(skip_heights_hash(range(1, 300000)))
+    //     print(skip_heights_hash(range(2000000)))
 
-    // Build a chain (up to the highest test input value)
-    const auto max_test_input{std::ranges::max_element(TEST_DATA, [](auto& a, auto& b) { return a.first < b.first; })};
-    const int chain_size{max_test_input->first + 1};
-    std::vector<CBlockIndex> block_index(chain_size);
-    for (auto i{0}; i < chain_size; ++i) {
-        // pprev and nHeight are used by BuildSkip()
-        block_index[i].pprev = i == 0 ? nullptr : &block_index[i - 1];
-        block_index[i].nHeight = i;
-        block_index[i].BuildSkip();
-        BOOST_CHECK(block_index[i].pskip || i == 0);
+    const auto index{BuildChain(SKIPLIST_LENGTH)};
+
+    // The genesis block has no skip pointer.
+    BOOST_CHECK(index[0].pskip == nullptr);
+    // Beyond the heights listed above, compare a hash of all skip heights with a reference value.
+    HashWriter hasher{};
+    for (uint32_t height = 1; height < index.size(); ++height) {
+        BOOST_REQUIRE(index[height].pskip != nullptr);
+        const uint32_t skip_height{Height(index[height].pskip)};
+        BOOST_CHECK(index[height].pskip == &index[skip_height]);
+        if (height <= std::size(EXPECTED)) BOOST_CHECK_EQUAL(skip_height, EXPECTED[height - 1]);
+        // Above height 1, the skip pointer never points to the same entry as pprev.
+        if (height >= 2) BOOST_CHECK_LE(skip_height, height - 2);
+        hasher << skip_height;
     }
+    BOOST_CHECK_EQUAL(hasher.GetSHA256().ToString(), "c4bea6e9af5ec70f23f29e4a0452d0cca488c9976cb794115c0676bee331238e");
 
-    for (auto& [input, expected] : TEST_DATA) {
-        BOOST_REQUIRE_LT(input, chain_size);
-        BOOST_REQUIRE_GT(input, 0);
-        BOOST_REQUIRE_LT(expected, input);
-        BOOST_REQUIRE(block_index[input].pskip);
-
-        const int skip_height{block_index[input].pskip->nHeight};
-        BOOST_CHECK_EQUAL(skip_height, expected);
+    // The same for what GetSkipHeight returns, for more heights and including the genesis block.
+    HashWriter direct_hasher{};
+    for (int height = 0; height < 2000000; ++height) {
+        direct_hasher << uint32_t(GetSkipHeight(height));
     }
+    BOOST_CHECK_EQUAL(direct_hasher.GetSHA256().ToString(), "2f55db53a6ad6a87caf5c928b37a76f819667883ce289168887cf1a646d3066e");
 
-    // Special value: height 0 (genesis) has no skip
-    BOOST_CHECK(!block_index[0].pskip);
+    // The highest possible height is the first one above a subtree that starts at the genesis
+    // block, and the height below it is the root of that subtree, of size 2^31-1.
+    BOOST_CHECK_EQUAL(GetSkipHeight(std::numeric_limits<int>::max()), 0);
+    BOOST_CHECK_EQUAL(GetSkipHeight(std::numeric_limits<int>::max() - 1), (1 << 30) - 2);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

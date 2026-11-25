@@ -298,6 +298,9 @@ protected:
     CBlockIndex& operator=(CBlockIndex&&) = delete;
 };
 
+/** Compute what height to jump back to with the CBlockIndex::pskip pointer. */
+int GetSkipHeight(int height);
+
 /** Compute how much work an nBits value corresponds to. */
 arith_uint256 GetBitsProof(uint32_t bits);
 
