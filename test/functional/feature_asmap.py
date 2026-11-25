@@ -63,8 +63,8 @@ class AsmapTest(BitcoinTestFramework):
         for arg, expected_file in [
             (f'-asmap={self.asmap_raw}', self.asmap_raw),
             ('-asmap=./1', one),
-            ('-asmap=2', None),  # TODO: Load the numeric filename from disk
-            (f'-asmap={dated_file.name}', None),  # TODO: Load the dated file from disk
+            ('-asmap=2', two),
+            (f'-asmap={dated_file.name}', dated_file),
             ('-asmap', None),
             ('-asmap=1', None),
         ]:
