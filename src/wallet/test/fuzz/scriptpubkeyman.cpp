@@ -25,6 +25,7 @@
 #include <util/string.h>
 #include <validation.h>
 #include <wallet/context.h>
+#include <wallet/legacy/bdbro.h>
 #include <wallet/legacy/migration.h>
 #include <wallet/legacy/wallet.h>
 #include <wallet/scriptpubkeyman.h>
@@ -222,7 +223,8 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
     FakeNodeClock clock{ConsumeTime(fuzzed_data_provider)};
 
-    std::unique_ptr<legacy_migration::LegacyWallet> wallet_ptr{std::make_unique<legacy_migration::LegacyWallet>("", CreateMockableWalletDatabase())};
+    std::unique_ptr<legacy_migration::BerkeleyRODatabase> database = std::make_unique<legacy_migration::BerkeleyRODatabase>();
+    std::unique_ptr<legacy_migration::LegacyWallet> wallet_ptr{std::make_unique<legacy_migration::LegacyWallet>("", std::move(database))};
     legacy_migration::LegacyWallet& wallet{*wallet_ptr};
 
     auto& legacy_data{*wallet.GetOrCreateLegacyDataSPKM()};
