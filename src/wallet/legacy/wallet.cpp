@@ -7,6 +7,20 @@
 namespace wallet {
 namespace legacy_migration {
 
+WalletDatabase& LegacyWallet::GetDatabase() const
+{
+    if (m_database) {
+        return CWallet::GetDatabase();
+    }
+    return GetBDBRODatabase();
+}
+
+BerkeleyRODatabase& LegacyWallet::GetBDBRODatabase() const
+{
+    Assert(m_bdbro_database);
+    return *m_bdbro_database;
+}
+
 LegacyDataSPKM* LegacyWallet::GetLegacyDataSPKM() const
 {
     if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {

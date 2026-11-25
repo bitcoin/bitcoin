@@ -15,8 +15,16 @@ namespace legacy_migration {
 
 class LegacyWallet : public CWallet
 {
+private:
+    std::unique_ptr<BerkeleyRODatabase> m_bdbro_database;
 public:
-    LegacyWallet(const std::string& name, std::unique_ptr<WalletDatabase> database) : CWallet::CWallet(/*chain=*/nullptr, name, std::move(database)) {}
+    LegacyWallet(const std::string& name, std::unique_ptr<BerkeleyRODatabase> database)
+        : CWallet::CWallet(/*chain=*/nullptr, name, nullptr),
+        m_bdbro_database(std::move(database))
+    {}
+
+    WalletDatabase& GetDatabase() const override;
+    BerkeleyRODatabase& GetBDBRODatabase() const;
 
     //! Get the LegacyDataSPKM used for all legacy output types and both internal and external chains.
     LegacyDataSPKM* GetLegacyDataSPKM() const;
