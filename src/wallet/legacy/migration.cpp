@@ -36,7 +36,7 @@ static std::string MigrationFilePrefix(CWallet& wallet)
     return fs::PathToString(legacy_wallet_path.filename());
 }
 
-static bool CopyMigrationRecords(std::vector<std::pair<SerializeData, SerializeData>> records, WalletDatabase& new_db, bool& had_legacy_records)
+static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& new_db, bool& had_legacy_records)
 {
     had_legacy_records = false;
 
@@ -50,8 +50,8 @@ static bool CopyMigrationRecords(std::vector<std::pair<SerializeData, SerializeD
         DBKeys::DESTDATA, DBKeys::NAME, DBKeys::PURPOSE,
     });
 
-    return RunWithinTxn(new_db, "migration: write records to new db", [&records, &had_legacy_records, &SKIP_TYPES](DatabaseBatch& in_batch) {
-        for (const auto& [key, value] : records) {
+    return RunWithinTxn(new_db, "migration: write records to new db", [&legacy_db, &had_legacy_records, &SKIP_TYPES](DatabaseBatch& in_batch) {
+        for (const auto& [key, value] : legacy_db.m_records) {
             DataStream ss_key{key};
             std::string type;
             ss_key >> type;
@@ -73,38 +73,6 @@ bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_record
     AssertLockHeld(cs_wallet);
 
     WalletLogPrintf("Migrating wallet storage database from BerkeleyDB to SQLite.");
-
-    if (GetDatabase().Format() == "sqlite") {
-        error = _("Error: This wallet already uses SQLite");
-        return false;
-    }
-
-    // Get all of the records for DB type migration
-    std::unique_ptr<DatabaseBatch> batch = GetDatabase().MakeBatch();
-    std::unique_ptr<DatabaseCursor> cursor = batch->GetNewCursor();
-    std::vector<std::pair<SerializeData, SerializeData>> records;
-    if (!cursor) {
-        error = _("Error: Unable to begin reading all records in the database");
-        return false;
-    }
-    DatabaseCursor::Status status = DatabaseCursor::Status::FAIL;
-    while (true) {
-        DataStream ss_key{};
-        DataStream ss_value{};
-        status = cursor->Next(ss_key, ss_value);
-        if (status != DatabaseCursor::Status::MORE) {
-            break;
-        }
-        SerializeData key(ss_key.begin(), ss_key.end());
-        SerializeData value(ss_value.begin(), ss_value.end());
-        records.emplace_back(key, value);
-    }
-    cursor.reset();
-    batch.reset();
-    if (status != DatabaseCursor::Status::DONE) {
-        error = _("Error: Unable to read all records in the database");
-        return false;
-    }
 
     // Create a temporary database next to the original db file
     const fs::path db_file = fsbridge::AbsPathJoin(GetWalletDir(), fs::PathFromString(GetDatabase().Filename()));
@@ -149,7 +117,7 @@ bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_record
     }
 
     // Copy records into the new DB that descriptor wallets expect to be the same
-    const bool written = CopyMigrationRecords(records, *new_db, had_legacy_records);
+    const bool written = CopyMigrationRecords(GetBDBRODatabase(), *new_db, had_legacy_records);
     if (!written) {
         return remove_tmp_and_fail(strprintf(_("Error: Unable to write records into the new database for wallet '%s'"), GetName()));
     }
