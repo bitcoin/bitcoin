@@ -117,8 +117,8 @@ class AsmapTest(BitcoinTestFramework):
         empty.write_bytes(b'')
         for path, msg in [
             (missing.name, f'Error: Could not find asmap file "{missing}"'),
-            (long_name, None),  # TODO: Report the missing-file error when the path lookup fails
-            # (self.datadir, f'Error: Could not parse asmap file "{self.datadir}"'),  # TODO: Reject directories before trying to read them
+            (long_name, f'Error: Could not find asmap file "{self.datadir / long_name}"'),
+            (self.datadir, f'Error: Could not parse asmap file "{self.datadir}"'),
             (empty, f'Error: Could not parse asmap file "{empty}"'),
         ]:
             self.log.info(f'Test bitcoind -asmap={path}')
