@@ -65,12 +65,21 @@ def parse_library_deps(md_path):
 
     deps = defaultdict(set)
     for line in m.group(1).splitlines():
-        edge = re.match(r"\s*(libbitcoin\w+)\s*-->\s*(libbitcoin\w+)\s*;", line)
+        edge = re.fullmatch(r"\s*(libbitcoin\w+)(?:\[[^]]*\])?\s*-->\s*(libbitcoin\w+)\s*;\s*", line)
+        # Fail on a library line the regex does not understand, so that the
+        # library is not dropped from the check silently.
+        if not edge and re.match(r"\s*libbitcoin", line):
+            sys.exit(f"Error: could not parse graph line {line.strip()!r} in {md_path}")
         if edge:
             consumer = edge.group(1).removeprefix("lib")
             provider = edge.group(2).removeprefix("lib")
             deps[consumer].add(provider)
             deps.setdefault(provider, set())
+
+    # Also fail on a library that the graph names but none of these edges has.
+    missed = set(re.findall(r"lib(bitcoin\w+)", m.group(1))) - deps.keys()
+    if missed:
+        sys.exit(f"Error: no edges read for {', '.join(sorted(missed))} in {md_path}")
     return dict(deps)
 
 
@@ -198,6 +207,12 @@ def main():
 
     if missing:
         sys.exit(f"Error: libraries not found in {lib_dir}: {', '.join(missing)}")
+
+    # An archive with no defined or no undefined symbols read means the nm
+    # output was not understood, and checking it would pass silently.
+    unread = [name for name, data in libs.items() if not data["defined"] or not data["undefined"]]
+    if unread:
+        sys.exit(f"Error: could not read the symbols of: {', '.join(unread)}")
 
     # Compute actual dependencies (with self-symbol subtraction)
     actual_deps = defaultdict(dict)
