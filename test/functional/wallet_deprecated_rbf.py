@@ -70,7 +70,7 @@ class WalletDeprecatedRBFTest(BitcoinTestFramework):
                 rpc(True)
                 raise AssertionError("Expected an exception to be raised")
             except JSONRPCException as e:
-                assert_equal(e.error["code"], -32)
+                assert_equal(e.error["code"], RPC_METHOD_DEPRECATED)
                 assert_equal(e.error["message"], DEPRECATED_RPC_MESSAGE)
             except Exception as e:
                 raise AssertionError("Unexpected exception raised: " + type(e).__name__)
