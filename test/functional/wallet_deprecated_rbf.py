@@ -4,6 +4,10 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test deprecation of wallet RBF RPCs and startup options."""
 from test_framework.messages import MAX_BIP125_RBF_SEQUENCE
+from test_framework.rpc_error_codes import (
+    RPC_INVALID_PARAMETER,
+    RPC_METHOD_DEPRECATED,
+)
 from test_framework.util import assert_equal, assert_not_equal, assert_greater_than, assert_raises_rpc_error, JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 
@@ -59,8 +63,8 @@ class WalletDeprecatedRBFTest(BitcoinTestFramework):
 
         # check for errors regarding usage of deprecated arguments without -deprecatedrpc startup option
         unspent = get_largest_unspent()
-        assert_raises_rpc_error(-32, DEPRECATED_RPC_MESSAGE, wallet.createrawtransaction, inputs=[unspent], outputs=[{wallet.getnewaddress(): 1}], replaceable=True)
-        assert_raises_rpc_error(-32, DEPRECATED_RPC_MESSAGE, wallet.createpsbt, inputs=[unspent], outputs=[{wallet.getnewaddress(): 1}], replaceable=True)
+        assert_raises_rpc_error(RPC_METHOD_DEPRECATED, DEPRECATED_RPC_MESSAGE, wallet.createrawtransaction, inputs=[unspent], outputs=[{wallet.getnewaddress(): 1}], replaceable=True)
+        assert_raises_rpc_error(RPC_METHOD_DEPRECATED, DEPRECATED_RPC_MESSAGE, wallet.createpsbt, inputs=[unspent], outputs=[{wallet.getnewaddress(): 1}], replaceable=True)
         for rpc in send_rpcs:
             try:
                 rpc(True)
@@ -77,7 +81,7 @@ class WalletDeprecatedRBFTest(BitcoinTestFramework):
         wallet = node.get_wallet_rpc("deprecated_optinrbf")
 
         # Test `createrawtransaction` mismatch between sequence number(s) and `replaceable` option
-        assert_raises_rpc_error(-8, "Invalid parameter combination: Sequence number(s) contradict replaceable option",
+        assert_raises_rpc_error(RPC_INVALID_PARAMETER, "Invalid parameter combination: Sequence number(s) contradict replaceable option",
                               self.nodes[0].createrawtransaction, [{'txid': unspent["txid"], 'vout': unspent["vout"], 'sequence': MAX_BIP125_RBF_SEQUENCE+1}], {}, 0, True)
 
         # test raw transaction RPCs
