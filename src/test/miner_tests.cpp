@@ -1009,7 +1009,7 @@ BOOST_AUTO_TEST_CASE(test_block_validity)
     const uint256 genesis_hash{m_node.chainman->GetParams().GetConsensus().hashGenesisBlock};
     BOOST_REQUIRE_NE(template_block.hashPrevBlock, genesis_hash);
     check_result([&](CBlock& block) { block.hashPrevBlock = genesis_hash; },
-                 BlockValidationResult::BLOCK_RESULT_UNSET, "inconclusive-not-best-prevblk");
+                 BlockValidationResult::BLOCK_PREV_NOT_TIP, "inconclusive-not-best-prevblk");
 }
 
 BOOST_AUTO_TEST_CASE(block_template_manager)
