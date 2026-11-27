@@ -1,6 +1,6 @@
 // Copyright (c) The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
-// file COPYING or https://opensource.org/license/mit/.
+// file COPYING or https://opensource.org/license/mit.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -32,11 +32,12 @@ pub fn lint_copyright_doc() -> LintResult {
                 "ls-files",
                 "--full-name",
                 "--",
-                "*.py",
                 "*.cpp",
                 "*.h",
-                "*.sh",
+                "*.py",
+                "*.rc",
                 "*.rs",
+                "*.sh",
             ])
             .args(get_pathspecs_default_excludes())
             .args([
