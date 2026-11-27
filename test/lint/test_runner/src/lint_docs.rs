@@ -34,6 +34,7 @@ pub fn lint_copyright_doc() -> LintResult {
                 "ls-files",
                 "--full-name",
                 "--",
+                "*.cmake*",
                 "*.cpp",
                 "*.h",
                 "*.py",
@@ -41,6 +42,7 @@ pub fn lint_copyright_doc() -> LintResult {
                 "*.rs",
                 "*.scm",
                 "*.sh",
+                "*CMakeLists.txt",
             ])
             .args(get_pathspecs_default_excludes())
             .args([
@@ -54,6 +56,8 @@ pub fn lint_copyright_doc() -> LintResult {
                 ":(exclude)test/functional/test_framework/authproxy.py",
                 // Empty Python package marker files.
                 ":(exclude,glob)**/__init__.py",
+                // Generated file.
+                ":(exclude)src/qt/locale/ts_files.cmake",
             ]),
     )
     .expect("Git should be callable");
