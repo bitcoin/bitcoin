@@ -32,11 +32,12 @@ pub fn lint_copyright_doc() -> LintResult {
                 "ls-files",
                 "--full-name",
                 "--",
-                "*.py",
                 "*.cpp",
                 "*.h",
-                "*.sh",
+                "*.py",
+                "*.rc",
                 "*.rs",
+                "*.sh",
             ])
             .args(get_pathspecs_default_excludes())
             .args([
