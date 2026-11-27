@@ -380,7 +380,7 @@ class TestBitcoinCli(BitcoinTestFramework):
             assert_raises_process_error(1, JSON_PARSING_ERROR, self.nodes[0].cli('-generate', 'foo').echo)
             assert_raises_process_error(1, BLOCKS_VALUE_OF_ZERO, self.nodes[0].cli('-generate', 0).echo)
             assert_raises_process_error(1, TOO_MANY_ARGS, self.nodes[0].cli('-generate', 1, 2, 3).echo)
-            assert_equal(self.nodes[0].cli('-generate', '1.5').send_cli()['blocks'], None)  # TODO: Report the mining RPC error
+            assert_raises_rpc_error(-1, 'JSON integer out of range', self.nodes[0].cli('-generate', '1.5').send_cli)
 
             self.log.info('Test -generate with nblocks')
             generate = self.nodes[0].cli('-generate', n1).send_cli()
