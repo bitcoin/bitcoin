@@ -1026,7 +1026,10 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
      *
      * After it sends successfully once, it continues to always succeed.
      *
-     * Useful for testing "try again" logic around non-blocking socket Send() failures.
+     * Its first Recv() also returns a recoverable error (WSAEAGAIN) without consuming
+     * any request bytes, and succeeds for all subsequent calls.
+     *
+     * Useful for testing "try again" logic around non-blocking socket Send() and Recv() failures.
      */
     class ErrorSock : public DynSock
     {
@@ -1037,11 +1040,11 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
         ssize_t Send(const void* buf, size_t len, int flags) const override
         {
             if (len <= reply_length && !m_have_sent) {
-                #ifdef WIN32
+#ifdef WIN32
                 WSASetLastError(WSAEWOULDBLOCK);
-                #else
+#else
                 errno = WSAEAGAIN;
-                #endif
+#endif
                 return -1;
             } else {
                 m_have_sent = true;
@@ -1049,7 +1052,22 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
             }
         }
 
+        ssize_t Recv(void* buf, size_t len, int flags) const override
+        {
+            if (!m_recv_failed) {
+                m_recv_failed = true;
+#ifdef WIN32
+                WSASetLastError(WSAEWOULDBLOCK);
+#else
+                errno = WSAEAGAIN;
+#endif
+                return -1;
+            }
+            return DynSock::Recv(buf, len, flags);
+        }
+
         mutable bool m_have_sent{false};
+        mutable bool m_recv_failed{false};
     };
 
     // Simpler server startup than the last test
@@ -1068,6 +1086,9 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
         all_requests += keepalive_request;
     }
 
+    // After retrying the failed Recv(), read the first two requests.
+    DebugLogHelper find_two_requests{strprintf("Received %d bytes from", all_requests.size())};
+
     // Watch the log messages to ensure that the first two replies were sent
     // together. This indicates the non-optimistic send path was used
     // because a reply was already sitting in the send buffer when a second reply
@@ -1076,6 +1097,10 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
                                     [&](const std::string* s) {
                                         return true;
                                     }};
+
+    // Confirm the connection remains readable by receiving the third request on its own.
+    DebugLogHelper find_one_request{strprintf("Received %d bytes from", keepalive_request.size())};
+
     // Last reply should be sent on its own by optimistic send path, because
     // the send buffer was empty when the reply was written.
     DebugLogHelper find_one_reply{strprintf("Sent %d bytes to client", reply_length),
