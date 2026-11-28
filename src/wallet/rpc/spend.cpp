@@ -1122,30 +1122,26 @@ static RPCMethod bumpfee_helper(std::string method_name)
     EnsureWalletIsUnlocked(*pwallet);
 
 
-    std::vector<bilingual_str> errors;
-    CAmount old_fee;
-    CAmount new_fee;
-    CMutableTransaction mtx;
     // Targeting feerate bump.
-    [&](){
-        switch (feebumper::CreateRateBumpTransaction(*pwallet, hash, coin_control, errors, old_fee, new_fee, mtx, /*require_mine=*/ !want_psbt, outputs, original_change_index)) {
-            case feebumper::Result::OK:
-                return;
-            case feebumper::Result::INVALID_ADDRESS_OR_KEY:
-                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, errors[0].original);
-            case feebumper::Result::INVALID_REQUEST:
-                throw JSONRPCError(RPC_INVALID_REQUEST, errors[0].original);
-            case feebumper::Result::INVALID_PARAMETER:
-                throw JSONRPCError(RPC_INVALID_PARAMETER, errors[0].original);
-            case feebumper::Result::WALLET_ERROR:
-                throw JSONRPCError(RPC_WALLET_ERROR, errors[0].original);
-            case feebumper::Result::MISC_ERROR:
-                throw JSONRPCError(RPC_MISC_ERROR, errors[0].original);
+    auto bump{feebumper::CreateRateBumpTransaction(*pwallet, hash, coin_control, /*require_mine=*/ !want_psbt, outputs, original_change_index)};
+    if (!bump) {
+        const std::string& error{bump.error().message.original};
+        switch (bump.error().code) {
+            case feebumper::BumpErrorCode::INVALID_ADDRESS_OR_KEY:
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, error);
+            case feebumper::BumpErrorCode::INVALID_PARAMETER:
+                throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+            case feebumper::BumpErrorCode::WALLET_ERROR:
+                throw JSONRPCError(RPC_WALLET_ERROR, error);
+            case feebumper::BumpErrorCode::MISC_ERROR:
+                throw JSONRPCError(RPC_MISC_ERROR, error);
         } // no default case, so the compiler can warn about missing cases
         NONFATAL_UNREACHABLE();
-    }();
+    }
+    CMutableTransaction& mtx{bump->mtx};
 
     UniValue result(UniValue::VOBJ);
+    UniValue result_errors(UniValue::VARR);
 
     // For bumpfee, return the new transaction id.
     // For psbtbumpfee, return the base64-encoded unsigned PSBT of the new transaction.
@@ -1157,12 +1153,13 @@ static RPCMethod bumpfee_helper(std::string method_name)
             throw JSONRPCError(RPC_WALLET_ERROR, "Can't sign transaction.");
         }
 
-        Txid txid;
-        if (feebumper::CommitTransaction(*pwallet, hash, std::move(mtx), errors, txid) != feebumper::Result::OK) {
-            throw JSONRPCError(RPC_WALLET_ERROR, errors[0].original);
+        auto commit{feebumper::CommitTransaction(*pwallet, hash, std::move(mtx))};
+        if (!commit) {
+            throw JSONRPCError(RPC_WALLET_ERROR, commit.error().message.original);
         }
 
-        result.pushKV("txid", txid.GetHex());
+        result.pushKV("txid", commit->txid.GetHex());
+        if (commit->warning) result_errors.push_back(commit->warning->original);
     } else {
         PartiallySignedTransaction psbtx{mtx, psbt_version};
         bool complete = false;
@@ -1174,12 +1171,8 @@ static RPCMethod bumpfee_helper(std::string method_name)
         result.pushKV("psbt", EncodeBase64(ssTx.str()));
     }
 
-    result.pushKV("origfee", ValueFromAmount(old_fee));
-    result.pushKV("fee", ValueFromAmount(new_fee));
-    UniValue result_errors(UniValue::VARR);
-    for (const bilingual_str& error : errors) {
-        result_errors.push_back(error.original);
-    }
+    result.pushKV("origfee", ValueFromAmount(bump->old_fee));
+    result.pushKV("fee", ValueFromAmount(bump->new_fee));
     result.pushKV("errors", std::move(result_errors));
 
     return result;
