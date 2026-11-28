@@ -1026,7 +1026,10 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
      *
      * After it sends successfully once, it continues to always succeed.
      *
-     * Useful for testing "try again" logic around non-blocking socket Send() failures.
+     * Its first Recv() also returns a recoverable error (WSAEAGAIN) without consuming
+     * any request bytes, and succeeds for all subsequent calls.
+     *
+     * Useful for testing "try again" logic around non-blocking socket Send() and Recv() failures.
      */
     class ErrorSock : public DynSock
     {
@@ -1037,11 +1040,11 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
         ssize_t Send(const void* buf, size_t len, int flags) const override
         {
             if (len <= reply_length && !m_have_sent) {
-                #ifdef WIN32
+#ifdef WIN32
                 WSASetLastError(WSAEWOULDBLOCK);
-                #else
+#else
                 errno = WSAEAGAIN;
-                #endif
+#endif
                 return -1;
             } else {
                 m_have_sent = true;
@@ -1049,7 +1052,22 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
             }
         }
 
+        ssize_t Recv(void* buf, size_t len, int flags) const override
+        {
+            if (!m_recv_failed) {
+                m_recv_failed = true;
+#ifdef WIN32
+                WSASetLastError(WSAEWOULDBLOCK);
+#else
+                errno = WSAEAGAIN;
+#endif
+                return -1;
+            }
+            return DynSock::Recv(buf, len, flags);
+        }
+
         mutable bool m_have_sent{false};
+        mutable bool m_recv_failed{false};
     };
 
     // Simpler server startup than the last test
