@@ -188,6 +188,10 @@ class BumpFeeTest(BitcoinTestFramework):
         self.log.info("Test outputs and original_change_index cannot both be provided")
         assert_raises_rpc_error(-8, "The options 'outputs' and 'original_change_index' are incompatible. You can only either specify a new set of outputs, or designate a change output to be recycled.", rbf_node.bumpfee, rbfid, {"original_change_index": 2, "outputs": [{dest_address: 0.1}]})
 
+        self.log.info("Test that a txid not in the wallet cannot be bumped")
+        for method in [rbf_node.bumpfee, rbf_node.psbtbumpfee]:
+            assert_raises_rpc_error(-5, "Invalid or non-wallet transaction id", method, "ff" * 32)
+
         self.clear_mempool()
 
     def test_bump_back_to_yourself(self):
