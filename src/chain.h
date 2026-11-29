@@ -20,6 +20,7 @@
 #include <cassert>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 /**
@@ -278,6 +279,8 @@ public:
     //! Efficiently find an ancestor of this block.
     CBlockIndex* GetAncestor(int height);
     const CBlockIndex* GetAncestor(int height) const;
+    //! Like GetAncestor, but also return the number of pointers followed to get there.
+    std::pair<const CBlockIndex*, int> GetAncestorWithSteps(int height) const;
 
     CBlockIndex() = default;
     ~CBlockIndex() = default;

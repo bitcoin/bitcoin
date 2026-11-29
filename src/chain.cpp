@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <attributes.h>
 #include <tinyformat.h>
 #include <util/check.h>
 
@@ -201,15 +202,22 @@ int GetSkipHeight(int height)
     return node - 1 - (size >> 1);
 }
 
-const CBlockIndex* CBlockIndex::GetAncestor(int height) const
+namespace {
+
+/**
+ * Find the ancestor at the given height of an entry, and the number of pointers followed to get
+ * there. This is always inlined, so that GetAncestor does not pay for counting the steps.
+ */
+ALWAYS_INLINE std::pair<const CBlockIndex*, int> FindAncestor(const CBlockIndex& start, int height)
 {
-    if (height > nHeight || height < 0) {
-        return nullptr;
+    if (height > start.nHeight || height < 0) {
+        return {nullptr, 0};
     }
 
-    // Walk down from this entry, following pskip whenever that does not lead below the requested
-    // height, and pprev otherwise. See the explanation of skip pointers above.
-    const CBlockIndex* walk{this};
+    // Walk down from the start entry, following pskip whenever that does not lead below the
+    // requested height, and pprev otherwise. See the explanation of skip pointers above.
+    const CBlockIndex* walk{&start};
+    int steps{0};
     while (walk->nHeight > height) {
         // Entries on which BuildSkip was not called have no pskip. Always follow pprev for those.
         if (walk->pskip != nullptr && walk->pskip->nHeight >= height) {
@@ -218,8 +226,21 @@ const CBlockIndex* CBlockIndex::GetAncestor(int height) const
             assert(walk->pprev);
             walk = walk->pprev;
         }
+        ++steps;
     }
-    return walk;
+    return {walk, steps};
+}
+
+} // namespace
+
+std::pair<const CBlockIndex*, int> CBlockIndex::GetAncestorWithSteps(int height) const
+{
+    return FindAncestor(*this, height);
+}
+
+const CBlockIndex* CBlockIndex::GetAncestor(int height) const
+{
+    return FindAncestor(*this, height).first;
 }
 
 CBlockIndex* CBlockIndex::GetAncestor(int height)

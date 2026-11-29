@@ -6,12 +6,15 @@
 #include <hash.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
+#include <tinyformat.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <iterator>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -34,6 +37,28 @@ std::vector<CBlockIndex> BuildChain(uint32_t length)
 
 /** The height of a block index entry. */
 uint32_t Height(const CBlockIndex* index) { return index->nHeight; }
+
+/** std::bit_width as an int (older standard libraries return the type of the argument). */
+int BitWidth(uint32_t x) { return std::bit_width(x); }
+
+/**
+ * The tighter bound in chain.cpp on the number of pointers that get followed to go from height h
+ * to its ancestor at height t, for h >= 3 and t < h. With bw(x) the number of bits in x, and
+ * N = min(bw(h+1), bw((h+1+bw(h+1)) ^ (t+1))), that bound is
+ *
+ *     min(floor(log2(h-t+1)), N-2) + N-1
+ *
+ * It is never more than 2*floor(log2(h+1))-1, the bound that is explained in chain.cpp.
+ */
+int MaxSteps(uint32_t h, uint32_t t)
+{
+    const uint32_t h1{h + 1};
+    const uint32_t t1{t + 1};
+    const int bw_h1{BitWidth(h1)};
+    const int n{std::min(bw_h1, BitWidth((h1 + bw_h1) ^ t1))};
+    const int log_dist{BitWidth(h - t + 1) - 1};
+    return std::min(log_dist, n - 2) + n - 1;
+}
 
 } // namespace
 
@@ -300,6 +325,72 @@ BOOST_AUTO_TEST_CASE(skip_height_test)
     // block, and the height below it is the root of that subtree, of size 2^31-1.
     BOOST_CHECK_EQUAL(GetSkipHeight(std::numeric_limits<int>::max()), 0);
     BOOST_CHECK_EQUAL(GetSkipHeight(std::numeric_limits<int>::max() - 1), (1 << 30) - 2);
+}
+
+BOOST_AUTO_TEST_CASE(ancestor_steps_test)
+{
+    const uint32_t length{SKIPLIST_LENGTH};
+    const auto index{BuildChain(length)};
+
+    // Look up the ancestor at height to of the entry at height from. Check that this gives the
+    // right entry, and that the number of pointers followed is within the bounds. Returns that
+    // number.
+    const auto check = [&](uint32_t from, uint32_t to) {
+        const auto [ancestor, steps]{index[from].GetAncestorWithSteps(to)};
+        bool ok{ancestor == &index[to]};
+        if (to == from) ok = ok && steps == 0;
+        // The bound in terms of the starting height alone, and the tighter one.
+        if (to < from) ok = ok && steps <= 2 * (BitWidth(from + 1) - 1) - 1;
+        if (to < from && from >= 3) ok = ok && steps <= MaxSteps(from, to);
+        if (!ok) BOOST_ERROR(strprintf("lookup from height %d to height %d took %d steps", from, to, steps));
+        return steps;
+    };
+
+    // Compare a hash of the numbers of steps for a fixed set of lookups with a reference value:
+    // from every height below 256 to every lower height, ...
+    HashWriter hasher{};
+    int max_steps{0};
+    for (uint32_t from = 1; from < 256; ++from) {
+        for (uint32_t to = 0; to < from; ++to) {
+            const int steps{check(from, to)};
+            max_steps = std::max(max_steps, steps);
+            hasher << uint8_t(steps);
+        }
+    }
+    // The most steps among those are needed from 2^8 - 3 to 1 (see the end of this test).
+    BOOST_CHECK_EQUAL(max_steps, 2 * 8 - 3);
+    // ... and from every height in the chain to the heights 1, 10, 144 and 2016 below it, and to
+    // a lower height that is spread out by multiplying with a large odd constant.
+    for (uint32_t from = 1; from < length; ++from) {
+        for (const uint32_t back : {1, 10, 144, 2016}) {
+            if (back <= from) hasher << uint8_t(check(from, from - back));
+        }
+        const uint32_t to{uint32_t(uint64_t{from} * 0x9e3779b9) % from};
+        hasher << uint8_t(check(from, to));
+    }
+    BOOST_CHECK_EQUAL(hasher.GetSHA256().ToString(), "476d60b78edac4c631f601b425f1a2a07be784196e01ee04f7d0c0e2081742fb");
+
+    // Random lookups, which are checked against the bounds only.
+    for (int i = 0; i < 20000; ++i) {
+        // Uniformly random pairs of heights.
+        uint32_t from{m_rng.randrange(length)};
+        check(from, m_rng.randrange(from + 1));
+        // Heights that are close to each other.
+        from = m_rng.randrange(length);
+        check(from, from - m_rng.randrange(std::min<uint32_t>(from, 3000) + 1));
+        // Heights close to each other, and close to a power of two: between 50 below it and 50
+        // above it, as far as those heights are in the chain.
+        from = (uint32_t{1} << (3 + m_rng.randrange(16))) + m_rng.randrange<uint32_t>(100);
+        from = std::min(from - std::min<uint32_t>(from, 50), length - 1);
+        check(from, from - m_rng.randrange(std::min<uint32_t>(from, 100) + 1));
+    }
+
+    // The bound is reached when going from height 2^k - 3 to height 1, in 2*k - 3 steps.
+    for (int k = 3; (uint32_t{1} << k) <= length; ++k) {
+        const uint32_t from{(uint32_t{1} << k) - 3};
+        BOOST_CHECK_EQUAL(check(from, 1), 2 * k - 3);
+        BOOST_CHECK_EQUAL(MaxSteps(from, 1), 2 * k - 3);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
