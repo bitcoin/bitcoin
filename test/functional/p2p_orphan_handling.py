@@ -104,9 +104,9 @@ class PeerTxRelayer(P2PTxInvStore):
         """Check that the node does not immediately respond to this message with any of getdata,
         inv, tx. The node may respond later.
         """
-        prev_lastmessage = self.last_message
+        prev_lastmessage = self.last_message.copy()
         self.send_and_ping(message)
-        after_lastmessage = self.last_message
+        after_lastmessage = self.last_message.copy()
         for msgtype in ["getdata", "inv", "tx"]:
             if msgtype not in prev_lastmessage:
                 assert msgtype not in after_lastmessage
