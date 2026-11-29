@@ -27,6 +27,7 @@
 #include <sys/socket.h>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 namespace ipc {
 namespace capnp {
@@ -75,6 +76,14 @@ public:
     CapnpProtocol(const char* exe_name) : m_exe_name{exe_name} {}
     ~CapnpProtocol() noexcept(true)
     {
+        if (m_loop && !m_listeners.empty()) {
+            m_loop->sync([&] {
+                for (auto& listener : m_listeners) {
+                    listener->stop();
+                }
+                m_listeners.clear();
+            });
+        }
         m_loop_ref.reset();
         if (m_loop_thread.joinable()) m_loop_thread.join();
         assert(!m_loop);
@@ -90,7 +99,9 @@ public:
         if (::listen(listen_fd, /*backlog=*/5) != 0) {
             throw std::system_error(errno, std::system_category());
         }
-        mp::ListenConnections<messages::Init>(*m_loop, listen_fd, init, max_connections);
+        if (auto listener = mp::ListenConnections<messages::Init>(*m_loop, listen_fd, init, max_connections)) {
+            m_listeners.emplace_back(std::move(listener));
+        }
     }
     void serve(interfaces::Init& init, const std::function<mp::Stream()>& make_stream) override
     {
@@ -109,10 +120,15 @@ public:
     void disconnectIncoming() override
     {
         if (!m_loop) return;
-        // Delete incoming connections, except the connection to a parent
-        // process (if there is one), since a parent process should be able to
-        // monitor and control this process, even during shutdown.
+        // Stop accepting new incoming connections and delete existing ones,
+        // except the connection to a parent process (if there is one), since a
+        // parent process should be able to monitor and control this process,
+        // even during shutdown.
         m_loop->sync([&] {
+            for (auto& listener : m_listeners) {
+                listener->stop();
+            }
+            m_listeners.clear();
             std::erase_if(m_loop->m_incoming_connections, [this](mp::Connection& c) { return &c != m_parent_connection; });
         });
     }
@@ -152,6 +168,8 @@ public:
     //! creation, decrements on destruction. The loop thread exits when the
     //! refcount reaches 0. Other IPC objects also hold their own EventLoopRef.
     std::optional<mp::EventLoopRef> m_loop_ref;
+    //! Active IPC listeners started by listen(), stopped in disconnectIncoming().
+    std::vector<std::shared_ptr<mp::Listener>> m_listeners;
     //! Connection to parent, if this is a child process spawned by a parent process.
     mp::Connection* m_parent_connection{nullptr};
     std::thread m_loop_thread;

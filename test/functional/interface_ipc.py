@@ -5,10 +5,14 @@
 """Test the IPC (multiprocess) interface."""
 import asyncio
 import json
+import time
 
 from contextlib import ExitStack
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import (
+    assert_equal,
+    assert_greater_than,
+)
 from test_framework.ipc_util import (
     assert_capnp_raises,
     load_capnp_modules,
@@ -179,6 +183,44 @@ class IPCInterfaceTest(BitcoinTestFramework):
 
         asyncio.run(capnp.run(async_routine()))
 
+    def run_shutdown_reconnect_test(self):
+        """Test that stopping listeners in disconnectIncoming() prevents an IPC
+        client from reconnecting during shutdown and hanging ~CapnpProtocol()
+        (https://github.com/bitcoin-core/libmultiprocess/issues/385)."""
+        node = self.nodes[0]
+        self.log.info("Running reconnect during shutdown test")
+
+        async def async_routine():
+            ctx, init = await make_capnp_init_ctx(self)
+            echo = init.makeEcho(ctx).result
+            assert_equal((await echo.echo(ctx, "ping")).result, "ping")
+
+            # Initiate shutdown asynchronously and wait until disconnectIncoming()
+            # drops the existing connection.
+            node.stop()
+            deadline = time.monotonic() + self.rpc_timeout
+            while True:
+                try:
+                    await echo.echo(ctx, "ping")
+                except capnp.KjException:
+                    break
+                assert_greater_than(deadline, time.monotonic())
+                await asyncio.sleep(0.01)
+
+            # Immediately attempting to reconnect right after shutdown drops the
+            # connection must fail rather than being accepted and pinning the
+            # event loop thread.
+            try:
+                conn = await capnp.AsyncIoStream.create_unix_connection(node.ipc_socket_path)
+            except (OSError, capnp.KjException):
+                pass
+            else:
+                conn.close()
+                raise AssertionError("IPC reconnect unexpectedly succeeded during shutdown")
+
+        asyncio.run(capnp.run(async_routine()))
+        node.wait_until_stopped()
+
     def run_test(self):
         self.run_echo_test()
         self.run_rpc_invalid_json_test()
@@ -186,6 +228,7 @@ class IPCInterfaceTest(BitcoinTestFramework):
         self.run_deprecated_mining_test()
         self.run_unclean_disconnect_test()
         self.run_thread_busy_test()
+        self.run_shutdown_reconnect_test()
 
 if __name__ == '__main__':
     IPCInterfaceTest(__file__).main()
