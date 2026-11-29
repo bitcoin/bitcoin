@@ -3081,6 +3081,9 @@ util::Result<std::string> CreateMultisigDescriptor(int threshold, const std::vec
         canonical_keys.emplace_back(canonical);
     }
 
+    // Sort keys so descriptor string produced doesn't vary with key input order.
+    std::sort(canonical_keys.begin(), canonical_keys.end());
+
     const std::string suffix{"/<0;1>/*"};
     const bool taproot{output_type == OutputType::BECH32M};
     std::string script{std::string{taproot ? "sortedmulti_a(" : "sortedmulti("} + util::ToString(threshold)};
