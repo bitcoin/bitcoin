@@ -1500,13 +1500,32 @@ BOOST_AUTO_TEST_CASE(unused_descriptor_test)
     CheckUnused("unused(xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc/0h/0h/1)", "unused(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL/0h/0h/1)");
 }
 
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_canonical)
+{
+    // Check that same keys in any order give the same descriptor and checksum.
+    for (const OutputType type : {OutputType::BECH32, OutputType::BECH32M}) {
+        std::vector<std::string> keys{MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C};
+        std::sort(keys.begin(), keys.end());
+        const auto first{CreateMultisigDescriptor(2, keys, type)};
+        BOOST_REQUIRE(first);
+        size_t orders{0};
+        do {
+            const auto res{CreateMultisigDescriptor(2, keys, type)};
+            BOOST_REQUIRE(res);
+            BOOST_CHECK_EQUAL(*res, *first);
+            ++orders;
+        } while (std::next_permutation(keys.begin(), keys.end()));
+        BOOST_CHECK_EQUAL(orders, 6U);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid)
 {
     const std::string inner{
         "wsh(sortedmulti(2,"
         + MULTISIG_KEY_A + "/<0;1>/*,"
-        + MULTISIG_KEY_B + "/<0;1>/*,"
-        + MULTISIG_KEY_C + "/<0;1>/*))"};
+        + MULTISIG_KEY_C + "/<0;1>/*,"
+        + MULTISIG_KEY_B + "/<0;1>/*))"};
     const std::string expected{inner + "#" + GetDescriptorChecksum(inner)};
 
     {
@@ -1525,6 +1544,24 @@ BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid)
     // Threshold = 1 and threshold = n are valid edge cases
     BOOST_CHECK(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32));
     BOOST_CHECK(CreateMultisigDescriptor(3, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32));
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid_p2tr)
+{
+    const std::string keys{MULTISIG_KEY_A + "," + MULTISIG_KEY_C + "," + MULTISIG_KEY_B};
+    const std::string leaf{"sortedmulti_a(2,"
+        + MULTISIG_KEY_A + "/<0;1>/*,"
+        + MULTISIG_KEY_C + "/<0;1>/*,"
+        + MULTISIG_KEY_B + "/<0;1>/*)"};
+    const std::string inner{"tr(musig(" + keys + ")/<0;1>/*," + leaf + ")"};
+
+    const auto res{CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32M)};
+    BOOST_REQUIRE(res);
+    BOOST_CHECK_EQUAL(*res, inner + "#" + GetDescriptorChecksum(inner));
+
+    FlatSigningProvider provider;
+    std::string error;
+    BOOST_CHECK_EQUAL(Parse(*res, provider, error).size(), 2U);
 }
 
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_invalid_policy)

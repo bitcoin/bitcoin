@@ -262,6 +262,7 @@ std::unique_ptr<Descriptor> InferDescriptor(const CScript& script, const Signing
 uint256 CompatDescriptorHash(const Descriptor& desc);
 
 /** Assemble and validate a Multisig descriptor during the multisig wallet setup process.
+ *  Keys are sorted so descriptor string produced doesn't vary with key input order.
  * Key origin is mandatory and formatted [fingerprint/path]xpub.
  *
  * @param[in] threshold    Signatures required, 1 <= threshold <= keys.size().
