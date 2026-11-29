@@ -171,13 +171,39 @@ CBlockIndex* CChain::FindEarliestAtLeast(int64_t nTime, int height) const
 
 namespace {
 
-/** A height, as a node in the tree of heights described above. */
+/**
+ * A height, as a node in the tree of heights described above, together with the sizes of the
+ * subtrees below its subtree (see m_sizes_below).
+ *
+ * That is all that is needed to find the nodes of the heights that the pskip and pprev of an
+ * entry at this height lead to. So during a walk, only the node of the height that it starts at
+ * has to be found from the height alone, which is what the public constructor does.
+ */
 class TreeNode
 {
     //! The height.
     uint32_t m_height;
     //! The size of the subtree of the height.
     uint32_t m_size{0};
+    /**
+     * The sizes of the subtrees below the subtree of the height, as a set of bits: the bit for a
+     * subtree is its size plus one.
+     *
+     * The heights 0 through height always form a stack of entire subtrees: the subtree of height
+     * on top, below it the subtree whose root is the next height down, and so on until the genesis
+     * block. For example, the heights 0 through 26 are the subtrees of 26 (only 26 itself), 25
+     * (only 25 itself), 24 (heights 22 through 24), 21 (heights 15 through 21) and 14 (heights 0
+     * through 14), of sizes 1, 1, 3, 7 and 15, so this is 0b11110 for 26. For 28, whose subtree
+     * (heights 22 through 28) has the subtrees of 21 and 14 below it, it is 0b11000.
+     *
+     * Going down the stack, every subtree is larger than the one above it, except that the second
+     * one can be as large as the first (the sizes form what is known as the skew binary
+     * representation of height+1). So the subtrees below the top one all have different sizes.
+     */
+    uint32_t m_sizes_below{0};
+
+    TreeNode(uint32_t height, uint32_t size, uint32_t sizes_below)
+        : m_height{height}, m_size{size}, m_sizes_below{sizes_below} {}
 
 public:
     /** Find the node of a height. */
@@ -193,10 +219,11 @@ public:
             // Not the root of the current subtree, so continue in its left or in its right
             // subtree, which both have half its size (rounded down).
             m_size >>= 1;
-            // The right subtree starts above the heights of the left one. Which of the two it is,
-            // is hard to predict, so this is written in a form that both gcc and clang compile
-            // without a branch.
+            // The right subtree starts above the heights of the left one, which is then one of
+            // the subtrees below. Which of the two it is, is hard to predict, so this is written
+            // in a form that both gcc and clang compile without a branch.
             const bool right{height >= start + m_size};
+            m_sizes_below = right ? m_sizes_below | (m_size + 1) : m_sizes_below;
             start = right ? start + m_size : start;
         }
     }
@@ -204,47 +231,72 @@ public:
     /** The height. */
     uint32_t Height() const { return m_height; }
 
-    /** The height of the left child, the root of the left subtree. Not for leaves. */
-    uint32_t LeftChildHeight() const
+    /** The left child, the root of the left subtree. Not for leaves. */
+    TreeNode LeftChild() const
     {
         // The left child is below this height and the heights of the right subtree, which has
-        // half the size of this subtree (rounded down).
-        return m_height - 1 - (m_size >> 1);
+        // half the size of this subtree (rounded down), like the left one. The left subtree has
+        // the same subtrees below it as the subtree of this node.
+        const uint32_t child_size{m_size >> 1};
+        return {m_height - 1 - child_size, child_size, m_sizes_below};
+    }
+
+    /** The right child, the root of the right subtree. Not for leaves. */
+    TreeNode RightChild() const
+    {
+        // The right child is the height just below this one. The right subtree also has the left
+        // subtree, of the same size, below it.
+        const uint32_t child_size{m_size >> 1};
+        return {m_height - 1, child_size, m_sizes_below | (child_size + 1)};
     }
 
     /**
-     * The height of the root of the subtree just below the subtree of this node. Not for the nodes
-     * whose subtree starts at the genesis block, which have nothing below their subtree.
+     * The root of the subtree just below the subtree of this node. Not for the nodes whose
+     * subtree starts at the genesis block, which have nothing below their subtree.
      */
-    uint32_t RootBelowHeight() const
+    TreeNode RootBelow() const
     {
-        // That is the height just below the lowest height of the subtree of this node.
-        return m_height - m_size;
+        // That is the height just below the lowest height of the subtree of this node. Its
+        // subtree is the smallest one of the subtrees below, which the lowest bit stands for (its
+        // size plus one), and has the other ones below it.
+        const uint32_t others{m_sizes_below & (m_sizes_below - 1)};
+        return {m_height - m_size, m_sizes_below - others - 1, others};
     }
 
-    /** The height of the leftmost leaf under this node, the lowest height of its subtree. */
-    uint32_t LeftmostLeafHeight() const { return m_height + 1 - m_size; }
+    /** The leftmost leaf under this node, the lowest height of its subtree. */
+    TreeNode LeftmostLeaf() const { return {m_height + 1 - m_size, 1, m_sizes_below}; }
 
     /** Whether this node, which must be a leaf, is the right leaf of its pair. */
     bool IsRightLeaf() const
     {
-        // That is the case if the height below it is a leaf too: the left leaf of the pair. The
-        // genesis block, which has nothing below it, is a left leaf.
-        return m_height > 0 && TreeNode{RootBelowHeight()}.m_size == 1;
+        // That is the case if the subtree below it is a leaf too: the left leaf of the pair. A
+        // leaf has size 1, so its bit is 2.
+        return (m_sizes_below & 2) != 0;
     }
 
-    /** The height that the pskip of an entry at this height leads to. */
-    uint32_t SkipHeight() const
+    /**
+     * The node of the height that the pprev of an entry at this height leads to. Not for the
+     * genesis block, which has no pprev.
+     */
+    TreeNode Prev() const
+    {
+        // That is the height just below this one: the right child if this node has children, and
+        // the root of the subtree below if it is a leaf.
+        return m_size > 1 ? RightChild() : RootBelow();
+    }
+
+    /** The node of the height that the pskip of an entry at this height leads to. */
+    TreeNode Skip() const
     {
         // If this node has children, its left child.
-        if (m_size > 1) return LeftChildHeight();
+        if (m_size > 1) return LeftChild();
         // A leaf. Both leaves of a pair lead to the same height, so start from the left leaf.
-        const TreeNode left_leaf{IsRightLeaf() ? TreeNode{RootBelowHeight()} : *this};
+        const TreeNode left_leaf{IsRightLeaf() ? RootBelow() : *this};
         // The lowest pair has nothing below it. The pskip of its right leaf leads to its left
         // leaf, the genesis block, which has no pskip itself.
-        if (left_leaf.Height() == 0) return 0;
+        if (left_leaf.m_sizes_below == 0) return left_leaf;
         // Otherwise, jump over the subtree below the pair, to its lowest height.
-        return TreeNode{left_leaf.RootBelowHeight()}.LeftmostLeafHeight();
+        return left_leaf.RootBelow().LeftmostLeaf();
     }
 };
 
@@ -257,18 +309,27 @@ ALWAYS_INLINE std::pair<const CBlockIndex*, int> FindAncestor(const CBlockIndex&
     if (height > start.nHeight || height < 0) {
         return {nullptr, 0};
     }
+    if (height == start.nHeight) return {&start, 0};
 
     // Walk down from the start entry, following pskip whenever that does not lead below the
     // requested height, and pprev otherwise. See the explanation of skip pointers above.
     const CBlockIndex* walk{&start};
+    const auto target{uint32_t(height)};
+    // Keep track of the node of the height that the walk is at. It tells where pskip leads without
+    // looking at the entry that pskip points to, which would mean accessing the memory of entries
+    // that the walk never goes through.
+    TreeNode node{uint32_t(start.nHeight)};
     int steps{0};
-    while (walk->nHeight > height) {
+    while (node.Height() > target) {
+        const TreeNode skip{node.Skip()};
         // Entries on which BuildSkip was not called have no pskip. Always follow pprev for those.
-        if (walk->pskip != nullptr && walk->pskip->nHeight >= height) {
+        if (skip.Height() >= target && walk->pskip != nullptr) {
             walk = walk->pskip;
+            node = skip;
         } else {
             assert(walk->pprev);
             walk = walk->pprev;
+            node = node.Prev();
         }
         ++steps;
     }
@@ -280,7 +341,7 @@ ALWAYS_INLINE std::pair<const CBlockIndex*, int> FindAncestor(const CBlockIndex&
 int GetSkipHeight(int height)
 {
     assert(height >= 0);
-    return TreeNode{uint32_t(height)}.SkipHeight();
+    return TreeNode{uint32_t(height)}.Skip().Height();
 }
 
 std::pair<const CBlockIndex*, int> CBlockIndex::GetAncestorWithSteps(int height) const

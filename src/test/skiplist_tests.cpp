@@ -393,4 +393,21 @@ BOOST_AUTO_TEST_CASE(ancestor_steps_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(ancestor_ignores_heights_test)
+{
+    // GetAncestor only goes by the height of the entry that it starts from, and keeps track of the
+    // heights of the entries it goes through itself. So it must find the same entries when all
+    // other entries have a wrong height.
+    static constexpr uint32_t LENGTH{4096};
+    auto index{BuildChain(LENGTH)};
+    for (auto& entry : index) entry.nHeight = -1;
+    for (int i = 0; i < 10000; ++i) {
+        const uint32_t from{m_rng.randrange(LENGTH)};
+        const uint32_t to{m_rng.randrange(from + 1)};
+        index[from].nHeight = from;
+        BOOST_CHECK(index[from].GetAncestor(to) == &index[to]);
+        index[from].nHeight = -1;
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
