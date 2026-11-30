@@ -676,8 +676,8 @@ static RPCMethod getmempoolfeeratediagram()
         "Returns the feerate diagram for the whole mempool.",
         {},
         {
-            RPCResult{"mempool chunks",
-                RPCResult::Type::ARR, "", "",
+            RPCResult{
+                RPCResult::Type::ARR, "", "mempool chunks",
                 {
                     {
                         RPCResult::Type::OBJ, "", "",
