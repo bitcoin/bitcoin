@@ -7,6 +7,8 @@
 import json
 import os
 
+from test_framework.address import key_to_p2wpkh
+from test_framework.descriptors import descsum_create
 from test_framework.messages import (
     sha256,
     tx_from_hex,
@@ -14,6 +16,7 @@ from test_framework.messages import (
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
+    assert_raises_rpc_error,
 )
 
 
@@ -286,6 +289,76 @@ class DecodeScriptTest(BitcoinTestFramework):
         res = self.nodes[0].decodescript("5b21020e0338c96a8870479f2396c373cc7696ba124e8635d41b0ea581112b678172612102675333a4e4b8fb51d9d4e22fa5a8eaced3fdac8a8cbf9be8c030f75712e6af992102896807d54bc55c24981f24a453c60ad3e8993d693732288068a23df3d9f50d4821029e51a5ef5db3137051de8323b001749932f2ff0d34c82e96a2c2461de96ae56c2102a4e1a9638d46923272c266631d94d36bdb03a64ee0e14c7518e49d2f29bc401021031c41fdbcebe17bec8d49816e00ca1b5ac34766b91c9f2ac37d39c63e5e008afb2103079e252e85abffd3c401a69b087e590a9b86f33f574f08129ccbd3521ecf516b2103111cf405b627e22135b3b3733a4a34aa5723fb0f58379a16d32861bf576b0ec2210318f331b3e5d38156da6633b31929c5b220349859cc9ca3d33fb4e68aa08401742103230dae6b4ac93480aeab26d000841298e3b8f6157028e47b0897c1e025165de121035abff4281ff00660f99ab27bb53e6b33689c2cd8dcd364bc3c90ca5aea0d71a62103bd45cddfacf2083b14310ae4a84e25de61e451637346325222747b157446614c2103cc297026b06c71cbfa52089149157b5ff23de027ac5ab781800a578192d175462103d3bde5d63bdb3a6379b461be64dad45eabff42f758543a9645afd42f6d4248282103ed1e8d5109c9ed66f7941bc53cc71137baa76d50d274bda8d5e8ffbd6e61fe9a5fae736402c00fb269522103aab896d53a8e7d6433137bbba940f9c521e085dd07e60994579b64a6d992cf79210291b7d0b1b692f8f524516ed950872e5da10fb1b808b5a526dedc6fed1cf29807210386aa9372fbab374593466bc5451dc59954e90787f08060964d95c87ef34ca5bb53ae68")
         assert_equal(res["segwit"]["desc"], "wsh(or_d(multi(11,020e0338c96a8870479f2396c373cc7696ba124e8635d41b0ea581112b67817261,02675333a4e4b8fb51d9d4e22fa5a8eaced3fdac8a8cbf9be8c030f75712e6af99,02896807d54bc55c24981f24a453c60ad3e8993d693732288068a23df3d9f50d48,029e51a5ef5db3137051de8323b001749932f2ff0d34c82e96a2c2461de96ae56c,02a4e1a9638d46923272c266631d94d36bdb03a64ee0e14c7518e49d2f29bc4010,031c41fdbcebe17bec8d49816e00ca1b5ac34766b91c9f2ac37d39c63e5e008afb,03079e252e85abffd3c401a69b087e590a9b86f33f574f08129ccbd3521ecf516b,03111cf405b627e22135b3b3733a4a34aa5723fb0f58379a16d32861bf576b0ec2,0318f331b3e5d38156da6633b31929c5b220349859cc9ca3d33fb4e68aa0840174,03230dae6b4ac93480aeab26d000841298e3b8f6157028e47b0897c1e025165de1,035abff4281ff00660f99ab27bb53e6b33689c2cd8dcd364bc3c90ca5aea0d71a6,03bd45cddfacf2083b14310ae4a84e25de61e451637346325222747b157446614c,03cc297026b06c71cbfa52089149157b5ff23de027ac5ab781800a578192d17546,03d3bde5d63bdb3a6379b461be64dad45eabff42f758543a9645afd42f6d424828,03ed1e8d5109c9ed66f7941bc53cc71137baa76d50d274bda8d5e8ffbd6e61fe9a),and_v(v:older(4032),multi(2,03aab896d53a8e7d6433137bbba940f9c521e085dd07e60994579b64a6d992cf79,0291b7d0b1b692f8f524516ed950872e5da10fb1b808b5a526dedc6fed1cf29807,0386aa9372fbab374593466bc5451dc59954e90787f08060964d95c87ef34ca5bb))))#7jwwklk4")
 
+    def decodescript_invalid_pubkeys(self):
+        """Check descriptor inference for scripts with pubkeys that are not on the curve."""
+        valid = "02dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659"
+        not_on_curve = "02" + "00" * 31 + "05"  # x = 5 is not on the curve
+        x_overflow = "02" + "ff" * 27 + "fefffffc30"  # x >= field size
+        uncompressed = "04" + "00" * 64  # uncompressed, not on the curve
+
+        def push(key):
+            return f"{len(key) // 2:02x}{key}"
+
+        p2pk_not_on_curve = push(not_on_curve) + "ac"
+        multi_not_on_curve = "51" + push(not_on_curve) + "51ae"
+        multi_valid_not_on_curve = "51" + push(valid) + push(not_on_curve) + "52ae"
+        p2pk_x_overflow = push(x_overflow) + "ac"
+        multi_x_overflow = "51" + push(x_overflow) + "51ae"
+        multi_valid_x_overflow = "51" + push(valid) + push(x_overflow) + "52ae"
+        p2pk_uncompressed = push(uncompressed) + "ac"
+        multi_uncompressed = "51" + push(uncompressed) + "51ae"
+        multi_valid_uncompressed = "51" + push(valid) + push(uncompressed) + "52ae"
+
+        # script -> (desc, segwit desc). Uncompressed keys are invalid in P2WSH, so there is no segwit result.
+        expected = {
+            p2pk_not_on_curve: (  # P2PK
+                f"pk({not_on_curve})",
+                f"addr({key_to_p2wpkh(not_on_curve)})",
+            ),
+            multi_not_on_curve: (  # 1-of-1 bare multisig
+                f"multi(1,{not_on_curve})",
+                f"wsh(multi(1,{not_on_curve}))",
+            ),
+            multi_valid_not_on_curve: (  # 1-of-2 bare multisig with one invalid key
+                f"multi(1,{valid},{not_on_curve})",
+                f"wsh(multi(1,{valid},{not_on_curve}))",
+            ),
+            p2pk_x_overflow: (
+                f"pk({x_overflow})",
+                f"addr({key_to_p2wpkh(x_overflow)})",
+            ),
+            multi_x_overflow: (
+                f"multi(1,{x_overflow})",
+                f"wsh(multi(1,{x_overflow}))",
+            ),
+            multi_valid_x_overflow: (
+                f"multi(1,{valid},{x_overflow})",
+                f"wsh(multi(1,{valid},{x_overflow}))",
+            ),
+            p2pk_uncompressed: (
+                f"pk({uncompressed})",
+                None,
+            ),
+            multi_uncompressed: (
+                f"multi(1,{uncompressed})",
+                None,
+            ),
+            multi_valid_uncompressed: (
+                f"multi(1,{valid},{uncompressed})",
+                None,
+            ),
+        }
+        for script, (desc, segwit_desc) in expected.items():
+            res = self.nodes[0].decodescript(script)
+            assert_equal(res["desc"], descsum_create(desc))
+            assert_equal(res.get("segwit", {}).get("desc"), segwit_desc and descsum_create(segwit_desc))
+            assert_raises_rpc_error(-5, None, self.nodes[0].getdescriptorinfo, desc)
+            if segwit_desc is not None:
+                if segwit_desc.startswith("addr"):
+                    self.nodes[0].getdescriptorinfo(segwit_desc)
+                else:
+                    assert_raises_rpc_error(-5, None, self.nodes[0].getdescriptorinfo, segwit_desc)
+
     def run_test(self):
         self.log.info("Test decoding of standard input scripts [scriptSig]")
         self.decodescript_script_sig()
@@ -297,6 +370,8 @@ class DecodeScriptTest(BitcoinTestFramework):
         self.decodescript_datadriven_tests()
         self.log.info("Miniscript descriptor decoding")
         self.decodescript_miniscript()
+        self.log.info("Invalid pubkey descriptor inference")
+        self.decodescript_invalid_pubkeys()
 
 if __name__ == '__main__':
     DecodeScriptTest(__file__).main()
