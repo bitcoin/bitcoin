@@ -549,6 +549,9 @@ protected:
     //! Used for tests.
     std::string& MutateRecvBuffer() { return m_recv_buffer; }
 
+    //! Used for tests. Sets the timestamp the idle timeout measures from.
+    void SetIdleSince(MockableSteadyClock::time_point when) { m_idle_since = when; }
+
 private:
     std::unique_ptr<HTTPRequest> TryReadRequestInternal() EXCLUSIVE_LOCKS_REQUIRED(!m_send_mutex);
 

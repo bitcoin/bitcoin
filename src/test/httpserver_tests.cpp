@@ -16,6 +16,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <memory>
+#include <string_view>
 
 using util::LineReader;
 using namespace bitcoin_http;
@@ -449,19 +450,27 @@ BOOST_AUTO_TEST_CASE(http_request_tests)
     }
 }
 
+// A client with a receive buffer for the requests to read from, plus a hook for
+// the idle timestamp the I/O loop would otherwise set.
+class DummyClient : public HTTPRemoteClient
+{
+public:
+    DummyClient()
+        : HTTPRemoteClient{/*id=*/0, /*addr=*/CService(), /*socket=*/CreateSock(/*domain=*/0, /*type=*/0, /*protocol=*/0)} {}
+
+    void Receive(std::string_view s)
+    {
+        MutateRecvBuffer().append(s);
+    }
+
+    // Pretend bytes moved in either direction at `when`, as
+    // HTTPRemoteClient::Receive() and MaybeSendBytesFromBuffer() do when they
+    // reset the idle timer.
+    using HTTPRemoteClient::SetIdleSince;
+};
+
 BOOST_AUTO_TEST_CASE(http_request_state_tests)
 {
-    // For these tests we just need a receive buffer for the requests to read from.
-    class DummyClient : public HTTPRemoteClient
-    {
-    public:
-        DummyClient() : HTTPRemoteClient{/*id=*/0, /*addr=*/CService(), /*socket=*/CreateSock(0, 0, 0)} {}
-
-        void Receive(std::string_view s)
-        {
-            MutateRecvBuffer().append(s);
-        }
-    };
     using enum HTTPRequest::State;
 
     {
@@ -855,6 +864,50 @@ BOOST_AUTO_TEST_CASE(http_should_disconnect_tests)
         bad->MutateRecvBuffer().append("GET / HTTP/1.0\nInvalid header with no colon\n\n");
         BOOST_CHECK(!HTTPRemoteClient::TryReadRequest(bad));
         BOOST_CHECK(bad->ShouldDisconnect(now, /*rpcservertimeout=*/0s, /*disconnect_all=*/false));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(http_request_deadline_tests)
+{
+    // What -rpcservertimeout would be set to.
+    constexpr auto timeout{30s};
+    FakeSteadyClock clock;
+    const auto now{[] { return MockableSteadyClock::now(); }};
+
+    {
+        // A client trickling out a request it never finishes is never
+        // disconnected, because each read leaves it looking active.
+        std::shared_ptr<DummyClient> client{std::make_shared<DummyClient>()};
+        client->Receive("GET /trickle HTTP/1.1\n");
+        BOOST_CHECK(!HTTPRemoteClient::TryReadRequest(client));
+        BOOST_CHECK(!client->ShouldDisconnect(now(), timeout, /*disconnect_all=*/false));
+
+        // More of the request arrives shortly before the timeout, which
+        // resets the idle timer.
+        clock += timeout - 5s;
+        client->Receive("Host: 127.0.0.1\n");
+        client->SetIdleSince(now());
+        BOOST_CHECK(!HTTPRemoteClient::TryReadRequest(client));
+        BOOST_CHECK(!client->ShouldDisconnect(now(), timeout, /*disconnect_all=*/false));
+
+        // The read left the client looking active, so it keeps its connection
+        // although its request started more than the timeout ago.
+        clock += 10s;
+        BOOST_CHECK(!client->ShouldDisconnect(now(), timeout, /*disconnect_all=*/false));
+    }
+    {
+        // An RPC that takes longer than the timeout to answer keeps its
+        // connection, and so does the keep-alive client it answers.
+        std::shared_ptr<DummyClient> client{std::make_shared<DummyClient>()};
+        client->Receive("GET /slow HTTP/1.1\nHost: 127.0.0.1\n\n");
+        {
+            std::unique_ptr request{HTTPRemoteClient::TryReadRequest(client)};
+            BOOST_REQUIRE(request);
+            clock += timeout + 5s;
+            request->WriteReply(HTTP_OK);
+        }
+        // The reply reset the idle timer and isn't busy any more.
+        BOOST_CHECK(!client->ShouldDisconnect(now(), timeout, /*disconnect_all=*/false));
     }
 }
 
