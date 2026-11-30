@@ -7,7 +7,10 @@
 import json
 import os
 
-from test_framework.address import key_to_p2wpkh
+from test_framework.address import (
+    key_to_p2wpkh,
+    script_to_p2wsh,
+)
 from test_framework.descriptors import descsum_create
 from test_framework.messages import (
     sha256,
@@ -16,7 +19,6 @@ from test_framework.messages import (
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
-    assert_raises_rpc_error,
 )
 
 
@@ -299,6 +301,9 @@ class DecodeScriptTest(BitcoinTestFramework):
         def push(key):
             return f"{len(key) // 2:02x}{key}"
 
+        def wsh_addr(script):
+            return f"addr({script_to_p2wsh(bytes.fromhex(script))})"
+
         p2pk_not_on_curve = push(not_on_curve) + "ac"
         multi_not_on_curve = "51" + push(not_on_curve) + "51ae"
         multi_valid_not_on_curve = "51" + push(valid) + push(not_on_curve) + "52ae"
@@ -312,39 +317,39 @@ class DecodeScriptTest(BitcoinTestFramework):
         # script -> (desc, segwit desc). Uncompressed keys are invalid in P2WSH, so there is no segwit result.
         expected = {
             p2pk_not_on_curve: (  # P2PK
-                f"pk({not_on_curve})",
+                f"raw({p2pk_not_on_curve})",
                 f"addr({key_to_p2wpkh(not_on_curve)})",
             ),
             multi_not_on_curve: (  # 1-of-1 bare multisig
-                f"multi(1,{not_on_curve})",
-                f"wsh(multi(1,{not_on_curve}))",
+                f"raw({multi_not_on_curve})",
+                wsh_addr(multi_not_on_curve),
             ),
             multi_valid_not_on_curve: (  # 1-of-2 bare multisig with one invalid key
-                f"multi(1,{valid},{not_on_curve})",
-                f"wsh(multi(1,{valid},{not_on_curve}))",
+                f"raw({multi_valid_not_on_curve})",
+                wsh_addr(multi_valid_not_on_curve),
             ),
             p2pk_x_overflow: (
-                f"pk({x_overflow})",
+                f"raw({p2pk_x_overflow})",
                 f"addr({key_to_p2wpkh(x_overflow)})",
             ),
             multi_x_overflow: (
-                f"multi(1,{x_overflow})",
-                f"wsh(multi(1,{x_overflow}))",
+                f"raw({multi_x_overflow})",
+                wsh_addr(multi_x_overflow),
             ),
             multi_valid_x_overflow: (
-                f"multi(1,{valid},{x_overflow})",
-                f"wsh(multi(1,{valid},{x_overflow}))",
+                f"raw({multi_valid_x_overflow})",
+                wsh_addr(multi_valid_x_overflow),
             ),
             p2pk_uncompressed: (
-                f"pk({uncompressed})",
+                f"raw({p2pk_uncompressed})",
                 None,
             ),
             multi_uncompressed: (
-                f"multi(1,{uncompressed})",
+                f"raw({multi_uncompressed})",
                 None,
             ),
             multi_valid_uncompressed: (
-                f"multi(1,{valid},{uncompressed})",
+                f"raw({multi_valid_uncompressed})",
                 None,
             ),
         }
@@ -352,12 +357,10 @@ class DecodeScriptTest(BitcoinTestFramework):
             res = self.nodes[0].decodescript(script)
             assert_equal(res["desc"], descsum_create(desc))
             assert_equal(res.get("segwit", {}).get("desc"), segwit_desc and descsum_create(segwit_desc))
-            assert_raises_rpc_error(-5, None, self.nodes[0].getdescriptorinfo, desc)
+            # The inferred descriptors must be parseable
+            self.nodes[0].getdescriptorinfo(desc)
             if segwit_desc is not None:
-                if segwit_desc.startswith("addr"):
-                    self.nodes[0].getdescriptorinfo(segwit_desc)
-                else:
-                    assert_raises_rpc_error(-5, None, self.nodes[0].getdescriptorinfo, segwit_desc)
+                self.nodes[0].getdescriptorinfo(segwit_desc)
 
     def run_test(self):
         self.log.info("Test decoding of standard input scripts [scriptSig]")
