@@ -330,7 +330,6 @@ for host in $HOSTS; do
         package_path="${VERSION_BASE}/guix-package-path"
         mkdir -p "$package_path"
         ln -sfn "${PWD}/contrib/guix/toolchains.scm" "${package_path}/toolchains.scm"
-        ln -sfn "${PWD}/contrib/guix/patches" "${package_path}/patches"
 
 cat << EOF
 INFO: Building ${VERSION:?not set} for platform triple ${HOST:?not set}:
