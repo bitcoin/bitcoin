@@ -136,6 +136,21 @@ class ScanblocksTest(BitcoinTestFramework):
         # test that null scanobjects is rejected for start
         assert_raises_rpc_error(-1, "scanobjects argument is required for the start action", node.scanblocks, "start", None)
 
+        self.log.info("Test that an unreadable filter file is reported as an error, not as a completed scan")
+        fltr_path = node.chain_path / "indexes" / "blockfilter" / "basic" / "fltr00000.dat"
+        fltr_backup = fltr_path.with_suffix(".bak")
+        self.stop_node(0)
+        fltr_path.rename(fltr_backup)
+        self.start_node(0, extra_args=["-blockfilterindex=1"])
+        assert_raises_rpc_error(-32603, "This error is unexpected and indicates index corruption.",
+                                node.scanblocks, "start", [f"addr({addr_1})"])
+        # the failed scan must not leave a scan marked as in progress
+        assert_equal(node.scanblocks("status"), None)
+        self.stop_node(0)
+        fltr_backup.rename(fltr_path)
+        self.start_node(0, extra_args=["-blockfilterindex=1"])
+        assert blockhash in node.scanblocks("start", [f"addr({addr_1})"])['relevant_blocks']
+
 
 if __name__ == '__main__':
     ScanblocksTest(__file__).main()

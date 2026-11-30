@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <core_io.h>
+#include <index/blockfilterindex.h>
 #include <interfaces/chain.h>
 #include <node/context.h>
 #include <rpc/blockchain.h>
@@ -13,12 +14,13 @@
 #include <test/util/setup_common.h>
 #include <test/util/time.h>
 #include <univalue.h>
+#include <util/byte_units.h>
 #include <util/time.h>
+
+#include <boost/test/unit_test.hpp>
 
 #include <any>
 #include <string_view>
-
-#include <boost/test/unit_test.hpp>
 
 using util::SplitString;
 
@@ -678,6 +680,30 @@ BOOST_AUTO_TEST_CASE(rpc_arg_helper)
         };
     CheckRpc(params, UniValue{JSON(R"([5, "hello", null, null, null, null, null])")}, check_positional);
     CheckRpc(params, UniValue{JSON(R"([5, "hello", 4, "test", true, 1.23, "world"])")}, check_positional);
+}
+
+BOOST_AUTO_TEST_CASE(scanblocks_unsynced_index)
+{
+    // An index that has not been started has no filters for any height.
+    m_node.block_filter_indexes.emplace_back(
+        node::MakeIndex<BlockFilterIndex>(interfaces::MakeChain(m_node), BlockFilterType::BASIC, 1_MiB, /*f_memory=*/true));
+
+    JSONRPCRequest request;
+    request.context = &m_node;
+    request.strMethod = "scanblocks";
+    request.params = JSON(R"json(["start", ["raw(51)"]])json");
+    if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+
+    // The scan must fail instead of reporting an empty, completed result.
+    BOOST_CHECK_EXCEPTION(tableRPC.execute(request), UniValue,
+                          HasJSON(R"({"code":-1,"message":"Block filters are still in the process of being indexed."})"));
+    // The failed scan must release its reservation, so a new scan is not
+    // rejected with "Scan already in progress".
+    BOOST_CHECK_EXCEPTION(tableRPC.execute(request), UniValue,
+                          HasJSON(R"({"code":-1,"message":"Block filters are still in the process of being indexed."})"));
+    BOOST_CHECK(CallRPC("scanblocks status").isNull());
+
+    m_node.block_filter_indexes.clear();
 }
 
 BOOST_AUTO_TEST_SUITE_END()
