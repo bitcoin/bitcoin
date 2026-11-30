@@ -14,6 +14,7 @@ from test_framework.mempool_util import (
 )
 from test_framework.messages import (
     CInv,
+    MSG_BLOCK,
     MSG_TX,
     MSG_TYPE_MASK,
     MSG_WITNESS_TX,
@@ -213,6 +214,25 @@ class TxDownloadTest(BitcoinTestFramework):
             assert_equal(peer_fallback.tx_getdata_count, 0)
         peer_notfound.send_and_ping(msg_notfound(vec=[CInv(MSG_WTX, WTXID)]))  # Send notfound, so that fallback peer is selected
         peer_fallback.wait_until(lambda: peer_fallback.tx_getdata_count >= 1, timeout=1)
+
+        self.log.info('Check that batched notfounds will select another peer for download immediately')
+        WTXIDS = [0xffde, 0xffdf]
+        peer_notfound = self.nodes[0].add_outbound_p2p_connection(
+            TestP2PConn(), p2p_idx=0, connection_type="outbound-full-relay")
+        peer_fallback = self.nodes[0].add_outbound_p2p_connection(
+            TestP2PConn(), p2p_idx=1, connection_type="outbound-full-relay")
+        peer_notfound.send_and_ping(msg_inv([CInv(t=MSG_WTX, h=wtxid) for wtxid in WTXIDS]))
+        peer_notfound.wait_until(lambda: peer_notfound.tx_getdata_count == len(WTXIDS))
+        peer_fallback.send_and_ping(msg_inv([CInv(t=MSG_WTX, h=wtxid) for wtxid in WTXIDS]))
+        with p2p_lock:
+            assert_equal(peer_fallback.tx_getdata_count, 0)
+        # Send batched notfound (including a non-tx inv) so that fallback peer is selected for all txs
+        peer_notfound.send_and_ping(msg_notfound(vec=[
+            CInv(MSG_WTX, WTXIDS[0]),
+            CInv(MSG_BLOCK, 0xffee),
+            CInv(MSG_WTX, WTXIDS[1]),
+        ]))
+        peer_fallback.wait_until(lambda: peer_fallback.tx_getdata_count == len(WTXIDS), timeout=1)
 
     def test_preferred_inv(self, connection_type: ConnectionType):
         if connection_type == ConnectionType.WHITELIST:
