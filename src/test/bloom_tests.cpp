@@ -20,8 +20,10 @@
 #include <util/check.h>
 #include <util/strencodings.h>
 
+#include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <vector>
 
@@ -580,6 +582,27 @@ BOOST_AUTO_TEST_CASE(rolling_bloom)
     // ... room for all of them:
     for (int i = 0; i < DATASIZE; i++) {
         BOOST_CHECK(rb2.contains(data[i]));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rolling_bloom_hash_funcs)
+{
+    // With every number of hash functions, in very small and in larger filters, the last
+    // nElements inserted items are found.
+    for (int hash_funcs = 1; hash_funcs <= 50; ++hash_funcs) {
+        for (const unsigned elements : {1U, 2U, 7U, 30U}) {
+            CRollingBloomFilter filter{elements, std::pow(0.5, hash_funcs)};
+            std::vector<std::vector<unsigned char>> inserted;
+            size_t missing{0};
+            for (unsigned i = 0; i < 4 * elements + 3; ++i) {
+                inserted.push_back(RandomData());
+                filter.insert(inserted.back());
+                for (size_t age = 0; age < std::min<size_t>(elements, inserted.size()); ++age) {
+                    missing += !filter.contains(inserted[inserted.size() - 1 - age]);
+                }
+            }
+            BOOST_CHECK_EQUAL(missing, 0U);
+        }
     }
 }
 
