@@ -34,6 +34,12 @@ CoinsViewEmpty& CoinsViewEmpty::Get()
     return instance;
 }
 
+CompactSpentsFilter::CompactSpentsFilter(bool deterministic) :
+    m_k0{deterministic ? uint64_t{0x76b0a5e15e2c1bd9} : FastRandomContext().rand64()},
+    m_k1{deterministic ? uint64_t{0xd79f38f1bd264268} : FastRandomContext().rand64()}
+{
+}
+
 std::optional<Coin> CCoinsViewCache::PeekCoin(const COutPoint& outpoint) const
 {
     if (auto it{cacheCoins.find(outpoint)}; it != cacheCoins.end()) {
@@ -47,14 +53,16 @@ std::optional<Coin> CCoinsViewCache::PeekCoin(const COutPoint& outpoint) const
 
 CCoinsViewCache::CCoinsViewCache(CCoinsView* in_base, bool deterministic) :
     CCoinsViewBacked(in_base), m_deterministic(deterministic),
-    cacheCoins(0, SaltedCoinsCacheHasher{/*deterministic=*/deterministic}, CCoinsMap::key_equal{}, &m_cache_coins_memory_resource)
+    cacheCoins(0, SaltedCoinsCacheHasher{/*deterministic=*/deterministic}, CCoinsMap::key_equal{}, &m_cache_coins_memory_resource),
+    m_spents_filter(deterministic)
 {
 }
 
 size_t CCoinsViewCache::DynamicMemoryUsage() const {
     return memusage::DynamicUsage(cacheCoins) + // pool memory resource
         cachedCoinsUsage +                      // scriptPubKey
-        memusage::DynamicUsage(m_compact_spents);
+        memusage::DynamicUsage(m_compact_spents) +
+        m_spents_filter.DynamicMemoryUsage();
 }
 
 std::optional<Coin> CCoinsViewCache::FetchCoinFromBase(const COutPoint& outpoint) const
@@ -373,6 +381,7 @@ void CCoinsViewCache::ResetCompactSpents()
     m_spent_count = 0;
     m_compact_spents.clear();
     m_compact_spents.shrink_to_fit();
+    m_spents_filter.Reset(0);
     m_spents_limit = m_compact_spents_threshold;
 }
 
@@ -393,6 +402,8 @@ void CCoinsViewCache::RemoveShadowedSpents()
     std::erase_if(m_compact_spents, [this](const COutPoint& outpoint) {
         return cacheCoins.contains(outpoint);
     });
+    // No need to update the spents filter; it will return true for outpoints
+    // we removed here, okay since false positives are allowed.
 }
 
 void CCoinsViewCache::Flush(bool reallocate_cache)
@@ -512,6 +523,16 @@ void CCoinsViewCache::CompactSpents()
                new_spents.begin(), new_spents.end(),
                std::back_inserter(spents));
     m_compact_spents = std::move(spents);
+
+    // The vector only grows within a flush cycle, so the filter already holds
+    // the old entries unless it must be resized.
+    if (m_spents_filter.Fits(m_compact_spents.size())) {
+        for (const COutPoint& outpoint : new_spents) m_spents_filter.Insert(outpoint);
+    } else {
+        m_spents_filter.Reset(m_compact_spents.size());
+        for (const COutPoint& outpoint : m_compact_spents) m_spents_filter.Insert(outpoint);
+    }
+    Assume(m_compact_spents.empty() == m_spents_filter.Empty());
     // The batch grows with the vector (20%) to limit re-merge work, capped at
     // the threshold, which bounds the memory used by spent map entries.
     m_spents_limit = std::min(m_compact_spents.size() * 20 / 100, m_compact_spents_threshold);
@@ -572,6 +593,10 @@ void CCoinsViewCache::SanityCheck() const
     // The vector of compacted spent coins must be sorted.
     for (size_t i{1}; i < m_compact_spents.size(); ++i) {
         assert(!(m_compact_spents[i] < m_compact_spents[i - 1]));
+    }
+    // the bloom filter must have no false negatives for the vector's contents
+    for (const COutPoint& outpoint : m_compact_spents) {
+        assert(m_spents_filter.MayContain(outpoint));
     }
 }
 

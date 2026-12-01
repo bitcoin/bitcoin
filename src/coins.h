@@ -7,6 +7,7 @@
 #define BITCOIN_COINS_H
 
 #include <attributes.h>
+#include <coinsfilter.h>
 #include <compressor.h>
 #include <core_memusage.h>
 #include <crypto/siphash.h>
@@ -493,6 +494,16 @@ private:
     //! Whether the outpoint is a compacted spent coin (i.e. in m_compact_spents).
     //! Callers must have already checked cacheCoins (a map entry shadows the vector).
     bool IsCompactSpent(const COutPoint& outpoint) const {
+        // The filter cheaply resolves the common case (not a compacted spent,
+        // including the empty-vector case). Otherwise, fall back to binary
+        // search.
+        if (!m_spents_filter.MayContain(outpoint)) {
+            if constexpr (G_ABORT_ON_FAILED_ASSUME) {
+                // (Debug build only) Should be no false negatives.
+                Assume(!std::binary_search(m_compact_spents.begin(), m_compact_spents.end(), outpoint));
+            }
+            return false;
+        }
         return std::binary_search(m_compact_spents.begin(), m_compact_spents.end(), outpoint);
     }
 
@@ -542,6 +553,10 @@ protected:
 
     // Compact when the number of spent map entries reaches this value.
     size_t m_spents_limit{0};
+
+    // Bloom filter to avoid most m_compact_spents binary-search lookups. Must
+    // contain every m_compact_spents entry.
+    mutable CompactSpentsFilter m_spents_filter;
 
     /* Cached dynamic memory usage for the inner Coin objects. */
     mutable size_t cachedCoinsUsage{0};

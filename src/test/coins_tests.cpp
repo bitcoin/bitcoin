@@ -85,7 +85,7 @@ public:
     void SelfTest(bool sanity_check = true) const
     {
         // Manually recompute the dynamic usage of the whole data, and compare it.
-        size_t ret = memusage::DynamicUsage(cacheCoins) + memusage::DynamicUsage(m_compact_spents);
+        size_t ret = memusage::DynamicUsage(cacheCoins) + memusage::DynamicUsage(m_compact_spents) + m_spents_filter.DynamicMemoryUsage();
         size_t count = m_compact_spents.size();
         for (const auto& entry : cacheCoins) {
             ret += entry.second.coin.DynamicMemoryUsage();
@@ -1201,9 +1201,68 @@ BOOST_AUTO_TEST_CASE(ccoins_reset_guard)
     BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0U);
 }
 
+BOOST_AUTO_TEST_CASE(compact_spents_filter_basic)
+{
+    CompactSpentsFilter filter{/*deterministic=*/false};
+
+    // An empty filter contains nothing.
+    BOOST_CHECK(!filter.MayContain(COutPoint(Txid::FromUint256(m_rng.rand256()), 0)));
+
+    // Entry counts chosen to hit the sizing edges: 1 and 2 (the one-block
+    // minimum), 1024 (exactly 16 bits/entry after power-of-two rounding — the
+    // worst-case, highest-FP configuration), 1025 (just past the boundary,
+    // ~32 bits/entry — the best case), and a typical larger count.
+    for (const size_t num_entries : {1, 2, 1024, 1025, 10'000}) {
+        std::vector<COutPoint> entries;
+        entries.reserve(num_entries);
+        for (size_t i{0}; i < num_entries; ++i) {
+            entries.emplace_back(Txid::FromUint256(m_rng.rand256()), m_rng.randbits(2));
+        }
+        filter.Reset(entries.size());
+        for (const COutPoint& outpoint : entries) filter.Insert(outpoint);
+
+        // No false negatives: correctness of IsCompactSpent() depends on this.
+        // (REQUIRE, not CHECK: one failure in these loops means thousands
+        // more; stop at the first, which is also where a debugger halts.)
+        for (const COutPoint& outpoint : entries) {
+            BOOST_REQUIRE(filter.MayContain(outpoint));
+        }
+
+        // The false positive rate for outpoints never inserted should be far
+        // below this generous 1% bound at every size (expected is about 0.1%
+        // in the worst-case 16 bits/entry configuration).
+        size_t false_positives{0};
+        constexpr size_t NUM_PROBES{20'000};
+        for (size_t i{0}; i < NUM_PROBES; ++i) {
+            false_positives += filter.MayContain(COutPoint(Txid::FromUint256(m_rng.rand256()), 0));
+        }
+        BOOST_CHECK_LT(false_positives, NUM_PROBES / 100);
+
+        // Growing within the same size by inserting only the new entries gives
+        // the same filter as a rebuild (deterministic salts, so comparable).
+        CompactSpentsFilter rebuilt{/*deterministic=*/true}, grown{/*deterministic=*/true};
+        const size_t half{num_entries / 2};
+        grown.Reset(num_entries);
+        for (size_t i{0}; i < half; ++i) grown.Insert(entries[i]);
+        BOOST_CHECK(grown.Fits(num_entries));
+        for (size_t i{half}; i < num_entries; ++i) grown.Insert(entries[i]);
+        rebuilt.Reset(num_entries);
+        for (const COutPoint& outpoint : entries) rebuilt.Insert(outpoint);
+        for (size_t i{0}; i < NUM_PROBES; ++i) {
+            const COutPoint probe{Txid::FromUint256(m_rng.rand256()), 0};
+            BOOST_REQUIRE_EQUAL(grown.MayContain(probe), rebuilt.MayContain(probe));
+        }
+        BOOST_CHECK(!grown.Fits(num_entries * 64));
+
+        // Reset(0) empties the filter again.
+        filter.Reset(0);
+        BOOST_CHECK(!filter.MayContain(entries[0]));
+    }
+}
+
 // End-to-end: spent coins compacted into m_compact_spents must be reported as
 // nonexistent by every lookup path, even though the base still has them; this
-// exercises CompactSpents() and IsCompactSpent().
+// exercises CompactSpents() (merge + filter update) and IsCompactSpent().
 BOOST_AUTO_TEST_CASE(compact_spents_lookup)
 {
     CCoinsViewCacheTest base{&CoinsViewEmpty::Get()};

@@ -522,6 +522,8 @@ constexpr int64_t LargeCoinsCacheThreshold(int64_t total_space) noexcept
     // by 36 bytes per compacted entry (up to ~3.5% of the cache, see
     // CompactSpentsThreshold()), so cap the trigger at 95%. Caches below
     // ~200 MiB already have more headroom.
+    // When the spents filter doubles in the same run, it adds about 2 more
+    // bytes per vector entry, so the cache can occasionally overshoot slightly.
     return std::min((total_space * 95) / 100,
                     std::max((total_space * 9) / 10,
                              total_space - MAX_BLOCK_COINSDB_USAGE_BYTES));
