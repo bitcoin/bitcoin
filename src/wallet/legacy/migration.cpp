@@ -512,25 +512,17 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     }
 
     // Make the local wallet
-    std::shared_ptr<LegacyWallet> local_wallet = LoadWalletForMigration(wallet_name, error);
+    std::shared_ptr<CWallet> local_wallet = LoadWalletForMigration(wallet_name, error);
     if (!local_wallet) {
         return util::Error{Untranslated("Wallet loading failed.") + Untranslated(" ") + error};
     }
 
-    return MigrateLegacyToDescriptor(std::move(local_wallet), passphrase, context, load_wallet);
-}
-
-util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet> local_wallet, const SecureString& passphrase, WalletContext& context, bool load_wallet)
-{
     MigrationResult res;
-    bilingual_str error;
     std::vector<bilingual_str> warnings;
 
     DatabaseOptions options;
     options.require_existing = true;
     DatabaseStatus status;
-
-    const std::string wallet_name = local_wallet->GetName();
 
     // Before anything else, check if there is something to migrate.
     if (local_wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
