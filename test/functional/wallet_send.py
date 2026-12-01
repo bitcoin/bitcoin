@@ -220,7 +220,7 @@ class WalletSendTest(BitcoinTestFramework):
                                     self.nodes[0].sendtoaddress, address=self.nodes[0].getnewaddress(), amount=1, fee_rate=11)
         outputs = {self.nodes[0].getnewaddress(): 1}
         assert_raises_rpc_error(-4, "Fee rate exceeds maximum configured by user (maxfeerate)", self.nodes[0].walletcreatefundedpsbt, outputs=outputs, options={"fee_rate": 11})
-        assert_raises_rpc_error(-4, "Fee rate exceeds maximum configured by user (maxfeerate)", self.nodes[0].walletcreatefundedpsbt, outputs=outputs, options={"fee_rate": 9})  # TODO: Accept a PSBT below the fee rate cap
+        self.nodes[0].walletcreatefundedpsbt(outputs=outputs, options={"fee_rate": 9})
         self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), amount=1, fee_rate=9)
 
         self.restart_node(0, extra_args=['-maxfeerate=0.00001009'])
