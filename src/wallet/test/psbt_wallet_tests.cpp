@@ -115,7 +115,7 @@ BOOST_AUTO_TEST_CASE(fillpsbt_signs_despite_conflicting_witness_utxo)
     // Sign should succeed using non_witness_utxo despite the conflict
     bool complete{false};
     BOOST_REQUIRE(!m_wallet.FillPSBT(psbt, /*options=*/{.sign = true}, complete));
-    BOOST_CHECK(!complete); // TODO: should be complete
+    BOOST_CHECK(complete);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
