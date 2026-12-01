@@ -4,7 +4,10 @@
 
 #include <key_io.h>
 
+#include <util/fs_helpers.h>
 #include <wallet/context.h>
+#include <wallet/db.h>
+#include <wallet/sqlite.h>
 #include <wallet/legacy/migration.h>
 #include <wallet/legacy/load.h>
 #include <wallet/legacy/spkm.h>
@@ -74,80 +77,20 @@ bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_record
 
     WalletLogPrintf("Migrating wallet storage database from BerkeleyDB to SQLite.");
 
-    // Create a temporary database next to the original db file
-    const fs::path db_file = fsbridge::AbsPathJoin(GetWalletDir(), fs::PathFromString(GetDatabase().Filename()));
-    const std::string new_db_name = strprintf("%s_sqlite_%d.tmp", MigrationFilePrefix(*this), GetTime());
-    const fs::path tmp_wallet_path = fs::path{db_file.parent_path()} / fs::PathFromString(new_db_name);
-    // Refuse any existing path, not just an existing database (all that require_create checks), so cleanup only
-    // deletes files this function created.
-    if (std::error_code ec; fs::exists(fs::symlink_status(tmp_wallet_path, ec))) {
-        error = strprintf(_("Error: Unable to create the new database for wallet '%s'. Temporary path '%s' already exists."), GetName(), fs::PathToString(tmp_wallet_path));
+    // Create an in memory database that will be persisted later
+    std::unique_ptr<WalletDatabase> new_db = MakeInMemoryWalletDatabase();
+    if (!Assume(new_db)) {
         return false;
-    }
-
-    // Generate the path for the location of the migrated wallet
-    // Wallets that are plain files rather than wallet directories will be migrated to be wallet directories.
-    const fs::path dst_wallet_dir = fsbridge::AbsPathJoin(GetWalletDir(), fs::PathFromString(m_name));
-
-    // Make new DB
-    DatabaseOptions opts;
-    opts.require_create = true;
-    opts.require_format = DatabaseFormat::SQLITE;
-    DatabaseStatus db_status;
-    std::unique_ptr<WalletDatabase> new_db = MakeDatabase(tmp_wallet_path, opts, db_status, error);
-
-    // Set the error, then delete the temporary database and its directory. The directory did not exist before, so it
-    // only holds files of the new db, including any left by a failed creation.
-    const auto remove_tmp_and_fail = [&](bilingual_str err) {
-        error = std::move(err);
-        new_db.reset(); // Close the db before deleting its files
-        std::error_code ec;
-        for (auto it{fs::directory_iterator(tmp_wallet_path, ec)}; !ec && it != fs::directory_iterator(); it.increment(ec)) {
-            fs::remove(it->path(), ec);
-        }
-        fs::remove(tmp_wallet_path, ec);
-        if (ec) {
-            error += Untranslated(" ") + strprintf(_("The temporary database at %s could not be removed."), fs::PathToString(tmp_wallet_path));
-        }
-        return false;
-    };
-
-    if (!new_db) {
-        return remove_tmp_and_fail(strprintf(_("Error: Unable to create the new database for wallet '%s'."), GetName()) + Untranslated(" ") + error);
     }
 
     // Copy records into the new DB that descriptor wallets expect to be the same
     const bool written = CopyMigrationRecords(GetBDBRODatabase(), *new_db, had_legacy_records);
     if (!written) {
-        return remove_tmp_and_fail(strprintf(_("Error: Unable to write records into the new database for wallet '%s'"), GetName()));
+        error = strprintf(_("Error: Unable to write records into the new database for wallet '%s'"), GetName());
+        return false;
     }
 
-    // ######################################################################
-    // At this point, the new database has all records we care about.       #
-    // Move it into the wallet location, replacing the original db file.    #
-    // ######################################################################
-
-    // A plain wallet file (its db file is the wallet path itself) becomes a wallet directory. As a file cannot be
-    // atomically replaced by a directory, the original db is erased first in that case. The original db is a single
-    // file, so if Erase() fails nothing was removed, and returning false is still correct.
-    if (db_file == dst_wallet_dir) {
-        Assume(GetDatabase().Files().size() == 1);
-        if (auto res{GetDatabase().Erase()}; !res) return remove_tmp_and_fail(util::ErrorString(res));
-    }
-
-    // From here on, the original db may have been erased or replaced. Never return false after this point, as the
-    // caller would skip the restore. Throw instead, so it deletes the wallet files and restores the backup.
-    if (auto res{MoveDatabase(new_db, dst_wallet_dir, opts)}; !res) {
-        remove_tmp_and_fail(util::ErrorString(res));
-        throw std::runtime_error(error.original);
-    }
-    // The caller's rollback deletes m_database's files, so point it at the new db as soon as it replaces the original
     m_database = std::move(new_db);
-    // The temporary dir only held the new db files, which were just moved out. If it can't be removed, something
-    // unexpected happened, so stop and let the caller restore the backup.
-    if (std::error_code ec; !fs::remove(tmp_wallet_path, ec)) {
-        throw std::runtime_error(strprintf("Unable to remove temporary directory %s after moving the new database: %s", fs::PathToString(tmp_wallet_path), ec ? ec.message() : "it no longer exists"));
-    }
     return true;
 }
 
@@ -391,14 +334,8 @@ bool DoMigration(LegacyWallet& wallet, WalletContext& context, bilingual_str& er
                                                                            const std::vector<std::pair<std::string, int64_t>>& descs_to_import,
                                                                            std::shared_ptr<CWallet>& out_wallet, bilingual_str& error) {
             try {
-                DatabaseStatus status;
+                std::unique_ptr<WalletDatabase> database = MakeInMemoryWalletDatabase();
                 std::vector<bilingual_str> warnings;
-                std::unique_ptr<WalletDatabase> database = MakeWalletDatabase(wallet_name, options, status, error);
-                if (!database) {
-                    error = strprintf(_("Wallet file creation failed: %s"), error);
-                    return false;
-                }
-
                 out_wallet = CWallet::CreateNew(empty_context, wallet_name, std::move(database), options.create_flags, /*born_encrypted=*/false, error, warnings);
                 if (!out_wallet) {
                     error = strprintf(_("Error: Failed to create new wallet '%s'"), wallet_name);
@@ -460,6 +397,8 @@ bool DoMigration(LegacyWallet& wallet, WalletContext& context, bilingual_str& er
 util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& wallet_name, const SecureString& passphrase, WalletContext& context, bool load_wallet)
 {
     bilingual_str error;
+    MigrationResult res;
+    std::vector<bilingual_str> warnings;
 
     // The only kind of wallets that could be loaded are descriptor ones, which don't need to be migrated.
     if (auto wallet = GetWallet(context, wallet_name)) {
@@ -484,13 +423,6 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     if (!local_wallet) {
         return util::Error{Untranslated("Wallet loading failed.") + Untranslated(" ") + error};
     }
-
-    MigrationResult res;
-    std::vector<bilingual_str> warnings;
-
-    DatabaseOptions options;
-    options.require_existing = true;
-    DatabaseStatus status;
 
     // Before anything else, check if there is something to migrate.
     if (local_wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
@@ -527,6 +459,10 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     //             migrating only watch-only scripts.
     bool empty_local_wallet = false;
 
+    // Track the legacy wallet files to remove
+    std::vector<fs::path> legacy_paths = local_wallet->GetDatabase().Files();
+    legacy_paths.emplace_back(legacy_paths.front().parent_path());
+
     try {
         std::shared_ptr<LegacyWallet> legacy_local_wallet = static_pointer_cast<LegacyWallet>(local_wallet);
         LOCK(legacy_local_wallet->cs_wallet);
@@ -545,10 +481,11 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
             success = true;
         }
     } catch (const std::exception& e) {
-        error = Untranslated(strprintf("Migration failed: %s", e.what()));
+        return util::Error{Untranslated(strprintf("Migration failed: %s", e.what()))};
     }
 
-    // In case of loading failure, we need to remember the wallet files we have created to remove.
+    // In case of loading or final move failure, we need to remember the wallet directories that
+    // we have created to remove.
     // A `set` is used as it may be populated with the same wallet directory paths multiple times,
     // both before and after loading. This ensures the set is complete even if one of the wallets
     // fails to load.
@@ -557,29 +494,111 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
 
     // Helper to track wallet files and directories for cleanup on failure.
     // Only directories of wallets created during migration (not the main wallet) are tracked.
+    auto track_files_for_cleanup =
+        [&wallet_files_to_remove, &wallet_empty_dirs_to_remove, &wallet_name]
+        (const std::vector<fs::path>& files, const fs::path& dir, const std::string& new_wallet_name)
+        {
+            wallet_files_to_remove.insert(files.begin(), files.end());
+            if (new_wallet_name != wallet_name) {
+                // If this isn’t the main wallet, mark its directory for removal.
+                // This applies to the watch-only and solvable wallets.
+                // Wallets stored directly as files in the top-level directory
+                // (e.g. default unnamed wallets) don’t have a removable parent directory.
+                wallet_empty_dirs_to_remove.insert(dir);
+            }
+        };
     auto track_for_cleanup = [&](const CWallet& wallet) {
-        const auto files = wallet.GetDatabase().Files();
-        wallet_files_to_remove.insert(files.begin(), files.end());
-        if (wallet.GetName() != wallet_name) {
-            // If this isn’t the main wallet, mark its directory for removal.
-            // This applies to the watch-only and solvable wallets.
-            // Wallets stored directly as files in the top-level directory
-            // (e.g. default unnamed wallets) don’t have a removable parent directory.
-            wallet_empty_dirs_to_remove.insert(fs::PathFromString(wallet.GetDatabase().Filename()).parent_path());
-        }
+        track_files_for_cleanup(wallet.GetDatabase().Files(), fs::PathFromString(wallet.GetDatabase().Filename()).parent_path(), wallet.GetName());
     };
 
+    // Helper to write a wallet with in-memory db the final location
+    auto persist_in_memory_wallet =
+        [&context, &load_wallet, &track_files_for_cleanup, &track_for_cleanup, &error, &success, &warnings]
+        (std::shared_ptr<CWallet>& wallet) noexcept ->
+        std::optional<std::pair<std::shared_ptr<CWallet>, std::string>>
+        {
+            std::string migrated_name = wallet->GetName();
+            success = false;
 
+            // Backup in memory db to wallet.dat file in the correct wallet directory
+            const auto& wallet_dir = GetWalletPath(migrated_name);
+            if (!wallet_dir) {
+                error = util::ErrorString(wallet_dir);
+                return std::nullopt;
+            }
+            const auto& wallet_file = SQLiteDataFile(*wallet_dir);
+            const std::string datafile_name = fs::PathToString(wallet_file.filename());
+
+            // Other files of this db should never be present at the destination, but an interrupted earlier migration or an
+            // outside process may leave them there. A leftover journal, for example, would be rolled back into the moved db
+            // by SQLite, corrupting it. Return an error rather than guessing whether a file is safe to delete.
+            // SQLite only makes files that begin with the name of the file of the main database, and does not make subdirectories.
+            std::error_code ec;
+            if (fs::exists(*wallet_dir)) {
+                for (const auto& entry : fs::directory_iterator{*wallet_dir}) {
+                    if (!entry.is_regular_file()) continue;
+                    if (fs::PathToString(entry.path().filename()).starts_with(datafile_name)) {
+                        error = strprintf(_("Error: Unable to make the wallet db, unexpected file %s found at the destination. Move it elsewhere and try again."), fs::PathToString(entry.path()));
+                        return std::nullopt;
+                    }
+                }
+            }
+
+            fs::create_directories(*wallet_dir, ec);
+            if (ec) {
+                error = strprintf(_("Error: Unable to create wallet directory %s: %s."), fs::PathToString(*wallet_dir), ec.message());
+                return std::nullopt;
+            }
+            if (!wallet->BackupWallet(fs::PathToString(wallet_file))) {
+                error =_("Error: Unable to write database to disk");
+                return std::nullopt;
+            }
+            assert(wallet.use_count() == 1);
+            wallet.reset();
+
+            track_files_for_cleanup({wallet_file}, *wallet_dir, migrated_name);
+
+            // Load the final wallet
+            std::shared_ptr<CWallet> final_wallet{nullptr};
+            if (load_wallet) {
+                bilingual_str load_error;
+                DatabaseOptions options;
+                options.require_existing = true;
+                DatabaseStatus status;
+                final_wallet = LoadWallet(context, migrated_name, /*load_on_start=*/std::nullopt, options, status, load_error, warnings);
+                if (!final_wallet) {
+                    error = strprintf(_("Failed to load wallet '%s' after migration. Rolling back migration to preserve consistency. "
+                             "Error cause: %s\n"), migrated_name, load_error.original);
+                    return std::nullopt;
+                }
+                track_for_cleanup(*final_wallet);
+            }
+            success = true;
+            return std::make_pair(final_wallet, migrated_name);
+        };
+
+    bool removed_legacy_files = false;
+    if (success) {
+        // Remove the legacy wallet files, only remove wallet directories that are empty
+        for (const auto& path : legacy_paths) {
+            if (fs::is_regular_file(path) || (fs::is_directory(path) && fs::is_empty(path))) {
+                std::error_code ec;
+                fs::remove(path, ec);
+                if (ec) {
+                    error = strprintf(_("Error: Unable to remove legacy wallet file '%s': %s"), fs::PathToString(path), ec.message());
+                    success = false;
+                    break;
+                }
+                removed_legacy_files = true;
+            }
+        }
+    }
+
+    std::optional<std::pair<std::shared_ptr<CWallet>, std::string>> final_wallet_info;
+    std::optional<std::pair<std::shared_ptr<CWallet>, std::string>> final_watchonly_wallet_info;
+    std::optional<std::pair<std::shared_ptr<CWallet>, std::string>> final_solvables_wallet_info;
     if (success) {
         Assume(!res.wallet); // We will set it here.
-        // Check if the local wallet is empty after migration
-        if (empty_local_wallet) {
-            // This wallet has no records. We can safely remove it.
-            std::vector<fs::path> paths_to_remove = local_wallet->GetDatabase().Files();
-            local_wallet.reset();
-            for (const auto& path_to_remove : paths_to_remove) fs::remove(path_to_remove);
-        }
-
         if (load_wallet) {
             LogInfo("Loading new wallets after migration...\n");
             /** We only override the load_on_startup setting in case the user explicitly said
@@ -587,89 +606,93 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
         } else {
             UpdateWalletSetting(*context.chain, wallet_name, /*load_on_startup=*/false, warnings);
         }
-        // Migration successful, if load_wallet is set load all the migrated wallets.
-        bool main_wallet_set{false};
-        for (std::shared_ptr<CWallet>* wallet_ptr : std::array<std::shared_ptr<CWallet>*, 3>{&local_wallet, &res.watchonly_wallet, &res.solvables_wallet}) {
-            if (success && *wallet_ptr) {
-                std::shared_ptr<CWallet>& wallet = *wallet_ptr;
-                // Track db path
-                track_for_cleanup(*wallet);
-                assert(wallet.use_count() == 1);
-                std::string wallet_name = wallet->GetName();
-                wallet.reset();
-                if (load_wallet) {
-                    wallet = LoadWallet(context, wallet_name, /*load_on_start=*/std::nullopt, options, status, error, warnings);
-                    if (!wallet) {
-                        LogError("Failed to load wallet '%s' after migration. Rolling back migration to preserve consistency. "
-                                 "Error cause: %s\n", wallet_name, error.original);
-                        success = false;
-                        break;
-                    }
-                }
-                // Set the first wallet as the main one.
-                // The loop order is intentional and must always start with the local wallet.
-                if (!main_wallet_set) {
-                    res.wallet_name = wallet_name;
-                    if (load_wallet) res.wallet = std::move(wallet);
-                    main_wallet_set = true;
-                }
-                if (wallet_ptr == &res.watchonly_wallet) {
-                    res.watchonly_wallet_name = wallet_name;
-                } else if (wallet_ptr == &res.solvables_wallet) {
-                    res.solvables_wallet_name = wallet_name;
-                }
-            }
+
+        if (empty_local_wallet) {
+            local_wallet.reset();
+        } else {
+            final_wallet_info = persist_in_memory_wallet(local_wallet);
+        }
+        if (success && res.watchonly_wallet) {
+            final_watchonly_wallet_info = persist_in_memory_wallet(res.watchonly_wallet);
+        }
+        if (success && res.solvables_wallet) {
+            final_solvables_wallet_info = persist_in_memory_wallet(res.solvables_wallet);
         }
     }
-    if (!success) {
+
+    if (success) {
+        bool main_wallet_set = false;
+        if (final_wallet_info.has_value()) {
+            auto& [final_wallet, final_wallet_name] = final_wallet_info.value();
+            res.wallet_name = final_wallet_name;
+            res.wallet = std::move(final_wallet);
+            main_wallet_set = true;
+        }
+        if (success && final_watchonly_wallet_info.has_value()) {
+            auto& [final_wallet, final_wallet_name] = final_watchonly_wallet_info.value();
+            res.watchonly_wallet_name = final_wallet_name;
+            res.watchonly_wallet = std::move(final_wallet);
+            if (!main_wallet_set) {
+                res.wallet_name = final_wallet_name;
+                res.wallet = res.watchonly_wallet;
+                main_wallet_set = true;
+            }
+        }
+        if (success && final_solvables_wallet_info.has_value()) {
+            auto& [final_wallet, final_wallet_name] = final_solvables_wallet_info.value();
+            res.solvables_wallet_name = final_wallet_name;
+            res.solvables_wallet = std::move(final_wallet);
+            if (!main_wallet_set) {
+                res.wallet_name = final_wallet_name;
+                res.wallet = res.solvables_wallet;
+                main_wallet_set = true;
+            }
+        }
+    } else {
         // Make list of wallets to cleanup
         std::vector<std::shared_ptr<CWallet>> created_wallets;
-        if (local_wallet) created_wallets.push_back(std::move(local_wallet));
-        if (res.watchonly_wallet) created_wallets.push_back(std::move(res.watchonly_wallet));
-        if (res.solvables_wallet) created_wallets.push_back(std::move(res.solvables_wallet));
-
-        // Get the directories to remove after unloading
-        for (std::shared_ptr<CWallet>& wallet : created_wallets) {
-            track_for_cleanup(*wallet);
-        }
+        if (final_wallet_info.has_value() && final_wallet_info.value().first) created_wallets.push_back(std::move(final_wallet_info.value().first));
+        if (final_watchonly_wallet_info.has_value() && final_watchonly_wallet_info.value().first) created_wallets.push_back(std::move(final_watchonly_wallet_info.value().first));
+        if (final_solvables_wallet_info.has_value() && final_solvables_wallet_info.value().first) created_wallets.push_back(std::move(final_solvables_wallet_info.value().first));
 
         // Unload the wallets
         for (std::shared_ptr<CWallet>& w : created_wallets) {
-            if (w->HaveChain()) {
-                // Unloading for wallets that were loaded for normal use
-                if (!RemoveWallet(context, w, /*load_on_start=*/false)) {
-                    error += _("\nUnable to cleanup failed migration");
-                    return util::Error{error};
-                }
-                WaitForDeleteWallet(std::move(w));
-            } else {
-                // Unloading for wallets in local context
-                assert(w.use_count() == 1);
-                w.reset();
+            Assert(w->HaveChain());
+            // Unloading for wallets that were loaded for normal use
+            if (!RemoveWallet(context, w, /*load_on_start=*/false)) {
+                error += _("\nUnable to cleanup failed migration");
+                return util::Error{error};
             }
+            WaitForDeleteWallet(std::move(w));
         }
 
-        // First, delete the db files we have created throughout this process and nothing else
+        // First, delete the db files we have created throughout this process and nothing else, if they still exist
         for (const fs::path& file : wallet_files_to_remove) {
+            if (!fs::exists(file)) continue;
             fs::remove(file);
         }
 
-        // Second, delete the created wallet directories and nothing else. They must be empty at this point.
+        // Second, delete the created wallet directories and nothing else, if they still exist. They must be empty at this point.
         for (const fs::path& dir : wallet_empty_dirs_to_remove) {
+            if (!fs::exists(dir)) continue;
+            LogInfo("Removing %s", fs::PathToString(dir));
             Assume(fs::is_empty(dir));
             fs::remove(dir);
         }
 
         // Restore the backup
         // Convert the backup file to the wallet db file by renaming it and moving it into the wallet's directory.
-        bilingual_str restore_error;
-        const auto& ptr_wallet = RestoreWallet(context, backup_path, wallet_name, /*load_on_start=*/std::nullopt, status, restore_error, warnings, /*load_after_restore=*/false, /*allow_unnamed=*/true);
-        if (!restore_error.empty()) {
-            error += restore_error + _("\nUnable to restore backup of wallet.");
-            return util::Error{error};
+        if (removed_legacy_files) {
+            bilingual_str restore_error;
+            DatabaseStatus status;
+            const auto& ptr_wallet = RestoreWallet(context, backup_path, wallet_name, /*load_on_start=*/std::nullopt, status, restore_error, warnings, /*load_after_restore=*/false, /*allow_unnamed=*/true);
+            if (!restore_error.empty()) {
+                error += restore_error + _("\nUnable to restore backup of wallet.");
+                return util::Error{error};
+            }
+            // Verify that the legacy wallet is not loaded after restoring from the backup.
+            assert(!ptr_wallet);
         }
-        // Verify that the legacy wallet is not loaded after restoring from the backup.
-        assert(!ptr_wallet);
 
         return util::Error{error};
     }
