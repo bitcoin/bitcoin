@@ -836,23 +836,6 @@ protected:
     friend ChainstateManager;
 };
 
-enum class SnapshotCompletionResult {
-    SUCCESS,
-    SKIPPED,
-
-    // Expected assumeutxo configuration data is not found for the height of the
-    // base block.
-    MISSING_CHAINPARAMS,
-
-    // Failed to generate UTXO statistics (to check UTXO set hash) for the
-    // validated chainstate.
-    STATS_FAILED,
-
-    // The UTXO set hash of the validated chainstate does not match the one
-    // expected by assumeutxo chainparams.
-    HASH_MISMATCH,
-};
-
 /**
  * Interface for managing the \ref Chainstate object, which contains the UTXO
  * set of chain tip if syncing is completed, or the UTXO set the most recent
@@ -1037,14 +1020,6 @@ public:
     //!   forward" its tip to the base of the snapshot.
     [[nodiscard]] util::Result<CBlockIndex*> ActivateSnapshot(
         AutoFile& coins_file, const node::SnapshotMetadata& metadata, bool in_memory);
-
-    //! If all blocks before the snapshot are connected, compare the UTXO set
-    //! hash with the chainparams and mark the chainstate as validated if it
-    //! matches. A mismatch is a fatal error.
-    SnapshotCompletionResult MaybeValidateSnapshot(const CCoinsViewDB& validated_coins_db) LOCKS_EXCLUDED(::cs_main);
-
-    //! Fatal error. The next startup continues without the snapshot.
-    void HandleInvalidSnapshot() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     Chainstate& CurrentChainstate() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
     {

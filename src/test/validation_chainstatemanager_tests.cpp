@@ -33,6 +33,7 @@
 
 using node::BlockManager;
 using node::KernelNotifications;
+using node::SnapshotCompletionResult;
 using node::SnapshotMetadata;
 
 BOOST_FIXTURE_TEST_SUITE(validation_chainstatemanager_tests, TestingSetup)

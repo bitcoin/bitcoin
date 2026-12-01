@@ -17,22 +17,32 @@
 
 class ChainstateManager;
 class CoinsViews;
-enum class SnapshotCompletionResult;
 
 namespace node {
+enum class SnapshotCompletionResult {
+    SUCCESS,
+    SKIPPED,
+
+    // Expected assumeutxo configuration data is not found for the height of the
+    // base block.
+    MISSING_CHAINPARAMS,
+
+    // Failed to generate UTXO statistics (to check UTXO set hash) for the
+    // validated chainstate.
+    STATS_FAILED,
+
+    // The UTXO set hash of the validated chainstate does not match the one
+    // expected by assumeutxo chainparams.
+    HASH_MISMATCH,
+};
+
 /**
  * Validates the assumeutxo snapshot the chainstate is based on by connecting
  * the blocks before it to a coins database of their own and comparing the
  * resulting UTXO set hash to the chainparams.
  *
- * The blocks leading up to the snapshot base are connected, in order, to a
- * coins database of their own. Once that database reaches the base,
- * ChainstateManager::MaybeValidateSnapshot() compares its hash to the
- * assumeutxo chainparams.
- *
- * This is not a chainstate: the path from the genesis block to the base is
- * fixed, so there is no chain selection, and BlockConnected is not signalled
- * for the blocks connected here.
+ * The blocks are fixed, so there is no chain selection, and BlockConnected is
+ * not signalled for them.
  */
 class HistoricalReplayVerifier
 {
@@ -69,7 +79,9 @@ public:
 
     //! Connect the next block.
     Step Advance() LOCKS_EXCLUDED(::cs_main);
-    //! Have the coins database compared to the snapshot.
+    //! If all blocks before the snapshot are connected, compare the UTXO set
+    //! hash with the chainparams and mark the chainstate as validated if it
+    //! matches. A mismatch is a fatal error.
     SnapshotCompletionResult Validate() LOCKS_EXCLUDED(::cs_main);
 
 private:
@@ -79,6 +91,8 @@ private:
     //! Record that the coins on disk are at m_historical_tip, which lets
     //! indexes follow up to it and the blocks before it be pruned.
     void Written() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! Fatal error. The next startup continues without the snapshot.
+    void HandleInvalidSnapshot() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     ChainstateManager& m_chainman;
     const Options m_options;

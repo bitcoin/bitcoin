@@ -5505,12 +5505,6 @@ Chainstate& ChainstateManager::InitializeChainstate(CTxMemPool* mempool, std::op
     return *m_chainstate;
 }
 
-static bool TouchFile(const fs::path& path)
-{
-    AutoFile file{fsbridge::fopen(path, "wb")};
-    return !file.IsNull() && file.fclose() == 0;
-}
-
 util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
         AutoFile& coins_file,
         const SnapshotMetadata& metadata,
@@ -5882,98 +5876,6 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
     LogInfo("[snapshot] validated snapshot (%.2f MB)",
         coins_cache.DynamicMemoryUsage() / (1000 * 1000));
     return {};
-}
-
-void ChainstateManager::HandleInvalidSnapshot()
-{
-    AssertLockHeld(::cs_main);
-    Chainstate& unvalidated_cs{CurrentChainstate()};
-    const CBlockIndex* validated_tip{m_historical_tip};
-    bilingual_str user_error = strprintf(_(
-        "%s failed to validate the -assumeutxo snapshot state. "
-        "The node will shut down and resume syncing from height %d without the "
-        "snapshot on the next start. The invalid snapshot chainstate is kept on disk. "
-        "Please report this incident to %s, including how you obtained the snapshot."),
-        CLIENT_NAME, validated_tip->nHeight, CLIENT_BUGREPORT);
-
-    LogError("[snapshot] !!! %s\n", user_error.original);
-    LogError("[snapshot] deleting snapshot, reverting to validated chain, and stopping node\n");
-
-    // The coins of the snapshot are in use, so the next startup moves them away.
-    if (!unvalidated_cs.CoinsDB().IsMemoryOnly() && !TouchFile(unvalidated_cs.StoragePath() / node::SNAPSHOT_INVALID_FILENAME)) {
-        user_error += Untranslated(strprintf("\nRemove %s before restarting.", fs::PathToString(unvalidated_cs.StoragePath())));
-    }
-
-    GetNotifications().fatalError(user_error);
-}
-
-SnapshotCompletionResult ChainstateManager::MaybeValidateSnapshot(const CCoinsViewDB& validated_coins_db)
-{
-    AssertLockNotHeld(::cs_main);
-    Chainstate& unvalidated_cs{ActiveChainstate()};
-    const CBlockIndex* validated_tip;
-    {
-        LOCK(::cs_main);
-        validated_tip = m_historical_tip;
-        if (!validated_tip || validated_tip != AssumedValidBase()) {
-            return SnapshotCompletionResult::SKIPPED;
-        }
-    }
-
-    const auto& maybe_au_data = m_options.chainparams.AssumeutxoForHeight(validated_tip->nHeight);
-    if (!maybe_au_data) {
-        LogWarning("[snapshot] assumeutxo data not found for height "
-            "(%d) - refusing to validate snapshot", validated_tip->nHeight);
-        WITH_LOCK(::cs_main, HandleInvalidSnapshot());
-        return SnapshotCompletionResult::MISSING_CHAINPARAMS;
-    }
-
-    const AssumeutxoData& au_data = *maybe_au_data;
-    std::optional<CCoinsStats> validated_cs_stats;
-    LogInfo("[snapshot] computing UTXO stats for background chainstate to validate "
-        "snapshot - this could take a few minutes");
-    try {
-        validated_cs_stats = ComputeUTXOStats(
-            CoinStatsHashType::HASH_SERIALIZED,
-            validated_coins_db,
-            m_blockman,
-            [&interrupt = m_interrupt] { SnapshotUTXOHashBreakpoint(interrupt); });
-    } catch (StopHashingException const&) {
-        return SnapshotCompletionResult::STATS_FAILED;
-    }
-
-    LOCK(::cs_main);
-    if (!validated_cs_stats) {
-        LogWarning("[snapshot] failed to generate stats for validation coins db");
-        // While this isn't a problem with the snapshot per se, this condition
-        // prevents us from validating the snapshot, so we should shut down and let the
-        // user handle the issue manually.
-        HandleInvalidSnapshot();
-        return SnapshotCompletionResult::STATS_FAILED;
-    }
-
-    // Compare the validated chainstate's UTXO set hash against the hard-coded
-    // assumeutxo hash we expect.
-    if (AssumeutxoHash{validated_cs_stats->hashSerialized} != au_data.hash_serialized) {
-        LogWarning("[snapshot] hash mismatch: actual=%s, expected=%s",
-            validated_cs_stats->hashSerialized.ToString(),
-            au_data.hash_serialized.ToString());
-        HandleInvalidSnapshot();
-        return SnapshotCompletionResult::HASH_MISMATCH;
-    }
-
-    LogInfo("[snapshot] snapshot beginning at %s has been fully validated",
-        unvalidated_cs.m_from_snapshot_blockhash->ToString());
-
-    unvalidated_cs.m_assumeutxo = Assumeutxo::VALIDATED;
-    m_historical_tip = m_historical_flushed = nullptr;
-    // Without the marker the next startup validates the snapshot again.
-    if (!unvalidated_cs.CoinsDB().IsMemoryOnly() && !TouchFile(unvalidated_cs.StoragePath() / node::SNAPSHOT_VALIDATED_FILENAME)) {
-        LogWarning("[snapshot] failed to record that the snapshot was validated");
-    }
-    this->MaybeRebalanceCaches();
-
-    return SnapshotCompletionResult::SUCCESS;
 }
 
 Chainstate& ChainstateManager::ActiveChainstate() const
