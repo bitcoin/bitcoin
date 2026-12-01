@@ -728,10 +728,9 @@ public:
     //! The cache size of the in-memory coins view.
     size_t m_coinstip_cache_size_bytes{0};
 
-    //! Resize the CoinsViews caches dynamically and flush state to disk.
+    //! Resize the in-memory coins cache dynamically and flush state to disk.
     //! @returns true unless an error occurred during the flush.
-    bool ResizeCoinsCaches(size_t coinstip_size, size_t coinsdb_size)
-        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    bool ResizeCoinsCache(size_t coinstip_size) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
      * Update the on-disk chain state.
@@ -1099,8 +1098,7 @@ public:
     //! coins caches. This will be split somehow across chainstates.
     size_t m_total_coinstip_cache{0};
     //
-    //! The total number of bytes available for us to use across all leveldb
-    //! coins databases. This will be split somehow across chainstates.
+    //! The number of bytes each leveldb coins database gets as its cache.
     size_t m_total_coinsdb_cache{0};
 
     /// Ensures a genesis block is in the block tree, possibly writing one to disk.
@@ -1339,7 +1337,7 @@ public:
     bool LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     //! Check to see if caches are out of balance and if so, call
-    //! ResizeCoinsCaches() as needed.
+    //! ResizeCoinsCache() as needed.
     void MaybeRebalanceCaches() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
