@@ -311,6 +311,22 @@ void SQLiteDatabase::Open(int additional_flags)
     // Enable secure_delete
     SetPragma(m_db, "secure_delete", "ON", "Failed to enable secure_delete");
 
+    // Enable and do incremental auto vacuum
+    bilingual_str error;
+    auto autovacuum_result = ReadPragmaInteger(m_db, "auto_vacuum", "auto_vacuum state", error);
+    if (!autovacuum_result.has_value()) {
+        throw std::runtime_error(error.original);
+    }
+    int autovacuum = autovacuum_result.value();
+    if (autovacuum != 2) {
+        SetPragma(m_db, "auto_vacuum", "INCREMENTAL", "Failed to enable incremental auto_vacuum");
+        // Enbling auto_vacuum requires immediately performing VACUUM
+        ret = sqlite3_exec(m_db, "VACUUM", nullptr, nullptr, nullptr);
+        if (ret != SQLITE_OK) {
+            throw std::runtime_error(strprintf("SQLiteDatabase: Failed to vacuum the database: %s", sqlite3_errstr(ret)));
+        }
+    }
+
     // Make the table for our key-value pairs
     // First check that the main table exists
     sqlite3_stmt* check_main_stmt{nullptr};
@@ -347,6 +363,8 @@ void SQLiteDatabase::Open(int additional_flags)
         SetPragma(m_db, "user_version", strprintf("%d", WALLET_SCHEMA_VERSION),
                   "Failed to set the wallet schema version");
     }
+
+    m_ready = true;
 }
 
 bool SQLiteDatabase::Backup(const std::string& dest) const
@@ -378,7 +396,14 @@ bool SQLiteDatabase::Backup(const std::string& dest) const
 
 void SQLiteDatabase::Close()
 {
-    int res = sqlite3_close(m_db);
+    int res = SQLITE_OK;
+    if (m_db && m_ready) {
+        res = sqlite3_exec(m_db, "PRAGMA incremental_vacuum", nullptr, nullptr, nullptr);
+        if (res != SQLITE_OK) {
+            throw std::runtime_error(strprintf("SQLiteDatabase: Failed to do incremental vacuum on close: %s", sqlite3_errstr(res)));
+        }
+    }
+    res = sqlite3_close(m_db);
     if (res != SQLITE_OK) {
         throw std::runtime_error(strprintf("SQLiteDatabase: Failed to close database: %s", sqlite3_errstr(res)));
     }
