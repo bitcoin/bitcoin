@@ -46,14 +46,14 @@ BOOST_AUTO_TEST_CASE(merkleblock_construct_from_txids_found)
 
     BOOST_CHECK_EQUAL(merkleBlock.txn.ExtractMatches(vMatched, vIndex).GetHex(), block.hashMerkleRoot.GetHex());
     BOOST_REQUIRE_EQUAL(vMatched.size(), 2);
-    BOOST_REQUIRE_EQUAL(vIndex.size(), 3); // TODO: Return one index per matched transaction.
+    BOOST_REQUIRE_EQUAL(vIndex.size(), vMatched.size());
 
     // Ordered by occurrence in depth-first tree traversal.
     BOOST_CHECK_EQUAL(vMatched[0], txhash2);
-    BOOST_CHECK_EQUAL(vIndex[0], 0); // TODO: Return indexes only for the transactions matched by this proof.
+    BOOST_CHECK_EQUAL(vIndex[0], 1);
 
     BOOST_CHECK_EQUAL(vMatched[1], txhash1);
-    BOOST_CHECK_EQUAL(vIndex[1], 1); // TODO: Keep each index paired with the txid it identifies.
+    BOOST_CHECK_EQUAL(vIndex[1], 8);
 }
 
 
