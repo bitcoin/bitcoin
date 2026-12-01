@@ -78,6 +78,7 @@
 #include <condition_variable>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -3772,7 +3773,19 @@ void CWallet::RefreshTXOsFromTx(const CWalletTx& wtx)
         COutPoint outpoint(wtx.GetHash(), i);
         if (m_txos.contains(outpoint)) {
         } else {
-            m_txos.emplace(outpoint, WalletTXO{wtx, txout});
+            auto provider = GetSolvingProvider(txout.scriptPubKey);
+            // If IsMine(txout) then provider must not be nullptr
+            Assert(provider);
+            // Store a descriptor inferred from the script and its solving provider rather
+            // than one of the wallet's own descriptors (GetWalletDescriptors). Wallet descriptors
+            // can describe more than this one script and be less precise: combo() has no
+            // MaxSatisfactionWeight, and raw()/addr() are unsolvable even when the script
+            // itself reveals the keys (P2PK, bare multisig, P2TR). InferDescriptor returns
+            // a non-ranged descriptor for exactly this script, so AvailableCoins' size
+            // estimation (and therefore solvability) is unchanged.
+            auto desc = InferDescriptor(txout.scriptPubKey, *provider);
+            // desc is never nullptr because InferDescriptor always falls back to raw()
+            m_txos.emplace(outpoint, WalletTXO{wtx, txout, std::move(Assert(desc))});
         }
     }
 }
