@@ -889,7 +889,7 @@ def spenders_taproot_active():
         # Combine with itself+1 (BE)
         lambda h: (int.from_bytes(h, 'big') + 1).to_bytes(32, 'big'),
         # Combine with itself-1 (LE)
-        lambda h: (int.from_bytes(h, 'little') - 1).to_bytes(32, 'big'),
+        lambda h: (int.from_bytes(h, 'little') - 1).to_bytes(32, 'little'),
         # Combine with itself+1 (LE)
         lambda h: (int.from_bytes(h, 'little') + 1).to_bytes(32, 'little'),
         # Combine with random bitflipped version of self.
