@@ -167,7 +167,7 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
             self.stop_node(i)
             node.assert_start_raises_init_error(
                 extra_args=[*self.extra_args[i], "-nodebuglogfile"],
-                expected_msg=f"{msg}{os.linesep}Error: A fatal internal error occurred, see  for details: Failed to start indexes, shutting down…",  # TODO: Omit the reference to the disabled log file
+                expected_msg=f"{msg}{os.linesep}Error: A fatal internal error occurred: Failed to start indexes, shutting down…",
             )
 
         self.log.info("make sure the nodes start again with the indices and an additional -reindex arg")

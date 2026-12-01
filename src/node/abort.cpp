@@ -19,7 +19,11 @@ namespace node {
 void AbortNode(const std::function<bool()>& shutdown_request, std::atomic<int>& exit_status, const bilingual_str& message, node::Warnings* warnings)
 {
     if (warnings) warnings->Set(Warning::FATAL_INTERNAL_ERROR, message);
-    InitError(strprintf(_("A fatal internal error occurred, see %s for details: %s"), fs::PathToString(LogInstance().m_file_path.filename()), message));
+    if (LogInstance().m_print_to_file) {
+        InitError(strprintf(_("A fatal internal error occurred, see %s for details: %s"), fs::PathToString(LogInstance().m_file_path.filename()), message));
+    } else {
+        InitError(strprintf(_("A fatal internal error occurred: %s"), message));
+    }
     exit_status.store(EXIT_FAILURE);
     if (shutdown_request && !shutdown_request()) {
         LogError("Failed to send shutdown signal\n");

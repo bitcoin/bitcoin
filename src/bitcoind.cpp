@@ -225,7 +225,8 @@ static bool AppInit(NodeContext& node)
                 if (token) { // Success
                     std::exit(EXIT_SUCCESS);
                 } else { // fRet = false or token read error (premature exit).
-                    tfm::format(std::cerr, "Error during initialization - check %s for details\n", fs::PathToString(LogInstance().m_file_path.filename()));
+                    const auto hint{LogInstance().m_print_to_file ? strprintf("check %s", fs::PathToString(LogInstance().m_file_path.filename())) : "run in the foreground"};
+                    tfm::format(std::cerr, "Error during initialization - %s for details\n", hint);
                     std::exit(EXIT_FAILURE);
                 }
             }

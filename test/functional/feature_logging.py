@@ -67,7 +67,7 @@ class LoggingTest(BitcoinTestFramework):
         if os.name == "posix":
             self.nodes[0].assert_start_raises_init_error(
                 [f"-datadir={self.options.tmpdir}", "-regtest", "-nodebuglogfile", "-daemonwait", "-pid=missing/bitcoind.pid"],
-                "Error during initialization - check  for details",  # TODO: Point to foreground diagnostics when file logging is disabled
+                "Error during initialization - run in the foreground for details",
             )
         self.start_node(0, ["-nodebuglogfile"])
         assert not os.path.isfile(default_log_path)
