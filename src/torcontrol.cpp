@@ -478,15 +478,15 @@ void TorController::get_socks_cb(TorControlConnection& _conn, const TorControlRe
     Proxy addrOnion = Proxy(resolved, /*tor_stream_isolation=*/ true);
     SetProxy(NET_ONION, addrOnion);
 
-    const auto onlynets = node::GetOutboundNetArgs(gArgs);
+    const auto outboundnets = node::GetOutboundNetArgs(gArgs);
 
-    const bool onion_allowed_by_onlynet{
-        onlynets.empty() ||
-        std::any_of(onlynets.begin(), onlynets.end(), [](const auto& n) {
+    const bool onion_allowed_by_outboundnet{
+        outboundnets.empty() ||
+        std::any_of(outboundnets.begin(), outboundnets.end(), [](const auto& n) {
             return ParseNetwork(n) == NET_ONION;
         })};
 
-    if (onion_allowed_by_onlynet) {
+    if (onion_allowed_by_outboundnet) {
         // If NET_ONION is reachable, then the below is a noop.
         //
         // If NET_ONION is not reachable, then none of -proxy or -onion was given.

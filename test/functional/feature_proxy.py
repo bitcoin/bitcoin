@@ -35,9 +35,9 @@ addnode connect to a CJDNS address
 - Test passing invalid -proxy
 - Test passing invalid -onion
 - Test passing invalid -i2psam
-- Test passing -onlynet=onion without -proxy or -onion
-- Test passing -onlynet=onion with -onion=0 and with -noonion
-- Test passing unknown -onlynet
+- Test passing -outboundnet=onion without -proxy or -onion
+- Test passing -outboundnet=onion with -onion=0 and with -noonion
+- Test passing unknown -outboundnet
 - Test -onlynet as a deprecated alias of -outboundnet
 """
 
@@ -411,34 +411,34 @@ class ProxyTest(BitcoinTestFramework):
         msg = "Error: Invalid port specified in -i2psam: '192.0.0.1:def'"
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
-        self.log.info("Test passing invalid -onlynet=i2p without -i2psam raises expected init error")
+        self.log.info("Test passing invalid -outboundnet=i2p without -i2psam raises expected init error")
         self.nodes[1].extra_args = ["-outboundnet=i2p"]
-        msg = "Error: Outbound connections restricted to i2p (-onlynet=i2p) but -i2psam is not provided"
+        msg = "Error: Outbound connections restricted to i2p (-outboundnet=i2p) but -i2psam is not provided"
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
-        self.log.info("Test passing invalid -onlynet=cjdns without -cjdnsreachable raises expected init error")
+        self.log.info("Test passing invalid -outboundnet=cjdns without -cjdnsreachable raises expected init error")
         self.nodes[1].extra_args = ["-outboundnet=cjdns"]
-        msg = "Error: Outbound connections restricted to CJDNS (-onlynet=cjdns) but -cjdnsreachable is not provided"
+        msg = "Error: Outbound connections restricted to CJDNS (-outboundnet=cjdns) but -cjdnsreachable is not provided"
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
-        self.log.info("Test passing -onlynet=onion with -onion=0/-noonion raises expected init error")
+        self.log.info("Test passing -outboundnet=onion with -onion=0/-noonion raises expected init error")
         msg = (
-            "Error: Outbound connections restricted to Tor (-onlynet=onion) but "
+            "Error: Outbound connections restricted to Tor (-outboundnet=onion) but "
             "the proxy for reaching the Tor network is explicitly forbidden: -onion=0"
         )
         for arg in ["-onion=0", "-noonion"]:
             self.nodes[1].extra_args = ["-outboundnet=onion", arg]
             self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
-        self.log.info("Test passing -onlynet=onion without -proxy, -onion or -listenonion raises expected init error")
+        self.log.info("Test passing -outboundnet=onion without -proxy, -onion or -listenonion raises expected init error")
         self.nodes[1].extra_args = ["-outboundnet=onion", "-listenonion=0"]
         msg = (
-            "Error: Outbound connections restricted to Tor (-onlynet=onion) but the proxy for "
+            "Error: Outbound connections restricted to Tor (-outboundnet=onion) but the proxy for "
             "reaching the Tor network is not provided: none of -proxy, -onion or -listenonion is given"
         )
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
-        self.log.info("Test passing -onlynet=onion without -proxy or -onion but with -listenonion=1 is ok")
+        self.log.info("Test passing -outboundnet=onion without -proxy or -onion but with -listenonion=1 is ok")
         self.start_node(1, extra_args=["-outboundnet=onion", "-listenonion=1"])
         self.stop_node(1)
 
@@ -448,10 +448,10 @@ class ProxyTest(BitcoinTestFramework):
         assert_equal(reachable, {"ipv4": True, "ipv6": True, "onion": False, "i2p": False, "cjdns": False})
         self.stop_node(1, expected_stderr="Warning: Option '-onlynet' is deprecated and will be removed in a future release. Use '-outboundnet' instead.")
 
-        self.log.info("Test unknown and removed network names are rejected by -onlynet")
+        self.log.info("Test unknown and removed network names are rejected by -outboundnet")
         for network in ["abc", "tor"]:
             self.nodes[1].extra_args = [f"-outboundnet={network}"]
-            msg = f"Error: Unknown network specified in -onlynet: '{network}'"
+            msg = f"Error: Unknown network specified in -outboundnet: '{network}'"
             self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info("Test passing trailing '=' raises expected init error")
