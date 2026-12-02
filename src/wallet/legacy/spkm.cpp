@@ -696,15 +696,17 @@ std::optional<MigrationData> LegacyDataSPKM::GetDescriptors()
         }
 
         std::vector<CScript> desc_spks;
+        WalletDescriptor w_desc(std::move(desc), creation_time, 0, 0, 0);
 
         // If we can't provide all private keys for this inferred descriptor,
         // but this wallet is not watch-only, migrate it to the watch-only wallet.
-        if (!desc->HavePrivateKeys(*this) && !m_storage.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
-            out.watch_descs.emplace_back(desc->ToString(), creation_time);
-
-            // Get the scriptPubKeys without writing this to the wallet
+        if (!w_desc.descriptor->HavePrivateKeys(*this) && !m_storage.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+            // Get the scriptPubKeys
             FlatSigningProvider provider;
-            desc->Expand(0, provider, desc_spks, provider);
+            bool expanded = w_desc.descriptor->Expand(0, provider, desc_spks, provider, nullptr);
+            Assert(expanded);
+
+            out.watch_descs.emplace_back(std::move(w_desc));
         } else {
             // Make the DescriptorScriptPubKeyMan and get the scriptPubKeys
             for (const auto& keyid : privkeyids) {
@@ -714,7 +716,6 @@ std::optional<MigrationData> LegacyDataSPKM::GetDescriptors()
                 }
                 keys.keys.emplace(key.GetPubKey().GetID(), key);
             }
-            WalletDescriptor w_desc(std::move(desc), creation_time, 0, 0, 0);
 
             // Get the scriptPubKeys
             FlatSigningProvider outprov;
@@ -784,7 +785,7 @@ std::optional<MigrationData> LegacyDataSPKM::GetDescriptors()
             }
         }
 
-        out.solvable_descs.emplace_back(desc->ToString(), creation_time);
+        out.solvable_descs.emplace_back(std::move(desc), creation_time, 0, 0, 0);
     }
 
     return out;
