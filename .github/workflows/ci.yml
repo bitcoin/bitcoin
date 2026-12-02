@@ -581,6 +581,10 @@ jobs:
               pkg update
               pkg install -y $PACKAGES
               pip install $PIP_PACKAGES
+              iface=$(route -n get default | awk '/interface:/ {print $2}')
+              ifconfig "$iface" 1.1.1.5/32 alias
+              ifconfig "$iface" inet6 -ifdisabled
+              ifconfig "$iface" inet6 1111:1111::5/128 alias
               python3 -c 'import zmq, sqlite3, capnp'
 
     steps:
