@@ -108,16 +108,11 @@ std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str
     return res;
 }
 
-util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
+util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, MigrationData& data) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_wallet)
 {
-    AssertLockHeld(cs_wallet);
+    AssertLockHeld(legacy_wallet.cs_wallet);
 
-    WalletBatch local_wallet_batch(GetDatabase());
-
-    LegacyDataSPKM* legacy_spkm = GetLegacyDataSPKM();
-
-    // Note: when the legacy wallet has no spendable scripts, it must be empty at the end of the process.
-    bool has_spendable_material = !data.descs.empty() || data.master_key.key.IsValid();
+    LegacyDataSPKM* legacy_spkm = legacy_wallet.GetLegacyDataSPKM();
 
     // Get all invalid or non-watched scripts that will not be migrated
     std::set<CTxDestination> not_migrated_dests;
@@ -126,99 +121,69 @@ util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
             CTxDestination dest;
             if (ExtractDestination(script, dest)) not_migrated_dests.emplace(dest);
         }
-
-        // Remove the LegacyDataSPKM from memory
-        m_spk_managers.erase(legacy_spkm->GetID());
-        m_external_spk_managers.clear();
-        m_internal_spk_managers.clear();
     }
 
-    // Set the descriptors flag
-    SetWalletFlagWithDB(local_wallet_batch, WALLET_FLAG_DESCRIPTORS | WALLET_FLAG_LAST_HARDENED_XPUB_CACHED);
+    std::unique_ptr<WalletBatch> migrated_batch;
 
-    for (auto& [w_desc, provider] : data.descs) {
-        if (GetDescriptorScriptPubKeyMan(w_desc)) {
-            return util::Error{_("Error: Duplicate descriptors created during migration. Your wallet may be corrupted.")};
-        }
-        auto res = AddWalletDescriptor(w_desc, provider, /*label=*/std::nullopt, /*internal=*/false);
-        if (!res) {
-            return util::Error{util::ErrorString(res)};
-        }
-    }
+    if (data.migrated_wallet && !data.descs.empty()) {
+        migrated_batch = std::make_unique<WalletBatch>(data.migrated_wallet->GetDatabase());
+        LOCK(data.migrated_wallet->cs_wallet);
 
-    // Setup new descriptors (only if we are migrating any key material)
-    if (has_spendable_material && !IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
-        // Use the existing master key if we have it
-        if (data.master_key.key.IsValid()) {
-            SetupDescriptorScriptPubKeyMans(local_wallet_batch, data.master_key);
-        } else {
-            // Setup with a new seed if we don't.
-            SetupOwnDescriptorScriptPubKeyMans(local_wallet_batch);
+        if (!data.migrated_wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+            // Setup new descriptors (only if we are migrating any key material)
+            // Use the existing master key if we have it
+            if (data.master_key.key.IsValid()) {
+                data.migrated_wallet->SetupDescriptorScriptPubKeyMans(*migrated_batch, data.master_key);
+            } else {
+                // Setup with a new seed if we don't.
+                data.migrated_wallet->SetupOwnDescriptorScriptPubKeyMans(*migrated_batch);
+            }
         }
     }
 
-    // Set the last opened version and features
-    if (!local_wallet_batch.WriteLastOpenedVersion()) {
-        return util::Error{_("Error: Unable to write last opened version")};
-    }
-    if (!local_wallet_batch.WriteLastOpenedFeatures()) {
-        return util::Error{_("Error: Unable to write last opened features")};
-    }
-    if (HasEncryptionKeys()) {
-        if (!local_wallet_batch.WriteLastDecryptedFeatures()) {
-            return util::Error{_("Error: Unable to write last decrypted features")};
-        }
-    }
-
-    // Update m_txos to match the descriptors remaining in this wallet
-    m_txos.clear();
-    RefreshAllTXOs();
-
-    // Check if the transactions in the wallet are still ours. Either they belong here, or they belong in the watchonly wallet.
-    // We need to go through these in the tx insertion order so that lookups to spends works.
     std::unique_ptr<WalletBatch> watchonly_batch;
     if (data.watchonly_wallet) {
         watchonly_batch = std::make_unique<WalletBatch>(data.watchonly_wallet->GetDatabase());
     }
+
     std::unique_ptr<WalletBatch> solvables_batch;
     if (data.solvable_wallet) {
         solvables_batch = std::make_unique<WalletBatch>(data.solvable_wallet->GetDatabase());
     }
-    for (const auto& [_pos, wtx] : wtxOrdered) {
-        // Check it is the watchonly wallet's
-        // solvable_wallet doesn't need to be checked because transactions for those scripts weren't being watched for
-        bool is_mine = IsMine(*wtx->GetTx()) || IsFromMe(*wtx->GetTx());
-        if (data.watchonly_wallet) {
-            LOCK(data.watchonly_wallet->cs_wallet);
-            if (data.watchonly_wallet->IsMine(*wtx->GetTx()) || data.watchonly_wallet->IsFromMe(*wtx->GetTx())) {
-                // Add to watchonly wallet
+
+    // Pair migrated wallets with their corresponding db handler
+    // Initially just the migrated wallet and the watchonly wallet if it exists, as we only add transactions to these wallets
+    std::vector<std::pair<CWallet*, WalletBatch*>> wallets_vec;
+    if (data.migrated_wallet) wallets_vec.emplace_back(data.migrated_wallet.get(), migrated_batch.get());
+    if (data.watchonly_wallet) wallets_vec.emplace_back(data.watchonly_wallet.get(), watchonly_batch.get());
+
+    // Determine which wallet each transaction belongs in. They must be in one of the migrated wallet or the watchonly wallet.
+    // We need to go through these in the tx insertion order so that lookups to spends works.
+    for (const auto& [_pos, wtx] : legacy_wallet.wtxOrdered) {
+        bool written = false;
+        for (auto& [wallet, batch] : wallets_vec) {
+            LOCK(wallet->cs_wallet);
+            if (wallet->IsMine(*wtx->GetTx()) || wallet->IsFromMe(*wtx->GetTx())) {
                 const Txid& hash = wtx->GetHash();
                 DataStream wtx_ser;
                 wtx_ser << *wtx;
                 CWalletTx copy_wtx(deserialize, wtx_ser, wtx->GetTxs());
-                if (!data.watchonly_wallet->LoadToWallet(std::move(copy_wtx))) {
-                    return util::Error{strprintf(_("Error: Could not add watchonly tx %s to watchonly wallet"), wtx->GetHash().GetHex())};
+                if (!wallet->LoadToWallet(std::move(copy_wtx))) {
+                    return util::Error{strprintf(_("Error: Could not add tx %s to migrated wallet"), wtx->GetHash().GetHex())};
                 }
-                watchonly_batch->WriteFullTx(data.watchonly_wallet->mapWallet.at(hash));
-                if (!is_mine) {
-                    continue;
+                if (!batch->WriteFullTx(wallet->mapWallet.at(hash))) {
+                    return util::Error{strprintf(_("Error: Could not write tx %s to migrated wallet"), wtx->GetHash().GetHex())};
                 }
+                written = true;
             }
         }
-        if (!is_mine) {
+        if (!written) {
             // Both not ours and not in the watchonly wallet
             return util::Error{strprintf(_("Error: Transaction %s in wallet cannot be identified to belong to migrated wallets"), wtx->GetHash().GetHex())};
         }
-        // Write the transaction to the new db
-        if (!local_wallet_batch.WriteFullTx(*wtx)) {
-            return util::Error{strprintf(_("Error: Could not write tx %s to migrated wallet"), wtx->GetHash().GetHex())};
-        }
     }
 
-    // Pair external wallets with their corresponding db handler
-    std::vector<std::pair<CWallet*, WalletBatch*>> wallets_vec;
-    wallets_vec.emplace_back(this, &local_wallet_batch);
-    if (data.watchonly_wallet) wallets_vec.emplace_back(data.watchonly_wallet.get(), watchonly_batch.get());
+    // Solvables wallet also needs address book data
     if (data.solvable_wallet) wallets_vec.emplace_back(data.solvable_wallet.get(), solvables_batch.get());
 
     // Write address book entry to disk
@@ -233,9 +198,7 @@ util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
     };
 
     // Check the address book data in the same way we did for transactions
-    std::map<CTxDestination, CAddressBookData> address_book = m_address_book;
-    m_address_book.clear();
-    for (const auto& [dest, record] : address_book) {
+    for (const auto& [dest, record] : legacy_wallet.m_address_book) {
         // Ensure "receive" entries that are no longer part of the original wallet are transferred to another wallet
         // Entries for everything else ("send") will be cloned to all wallets.
         bool written = false;
@@ -258,96 +221,120 @@ util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
         }
     }
 
-    // If there was no key material in the main wallet, there should be no records on it anymore.
-    // This wallet will be discarded at the end of the process. Only wallets that contain the
-    // migrated records will be presented to the user.
-    if (!has_spendable_material) {
-        if (!m_address_book.empty()) return util::Error{_("Error: Not all address book records were migrated")};
-        if (!mapWallet.empty()) return util::Error{_("Error: Not all transaction records were migrated")};
-    }
-
     return {}; // all good
 }
 
-bool DoMigration(LegacyWallet& wallet, WalletContext& context, bilingual_str& error, MigrationResult& res, const bool load_on_startup = true) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& context, MigrationResult& res, const bool load_on_startup, const SecureString& passphrase) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_wallet)
 {
-    AssertLockHeld(wallet.cs_wallet);
+    AssertLockHeld(legacy_wallet.cs_wallet);
 
     // Get all of the descriptors from the legacy wallet
-    std::optional<MigrationData> data = wallet.GetDescriptorsForLegacy(error);
-    if (data == std::nullopt) return false;
+    bilingual_str error;
+    std::optional<MigrationData> data = legacy_wallet.GetDescriptorsForLegacy(error);
+    if (data == std::nullopt) return util::Error{error};
+
+    const auto fn_create_wallet = [&legacy_wallet, &context](const std::string& wallet_name,
+                                                             uint64_t additional_flags,
+                                                             const std::unordered_set<std::string>& additional_skip) -> util::Result<std::shared_ptr<CWallet>> {
+        // Make an in memory database and populate it with migrated records
+        std::unique_ptr<WalletDatabase> database = MakeInMemoryWalletDatabase();
+
+        CopyMigrationRecords(legacy_wallet.GetBDBRODatabase(), *database, additional_skip);
+
+        {
+            // Update flags with descriptors and disable private keys before loading
+            WalletBatch batch(*database);
+            std::optional<uint64_t> flags = batch.ReadWalletFlags();
+            if (!flags) {
+                flags.emplace(0);
+            }
+            *flags |= WALLET_FLAG_DESCRIPTORS | additional_flags;
+            batch.WriteWalletFlags(*flags);
+        }
+
+        WalletContext empty_context;
+        empty_context.args = context.args;
+        std::vector<bilingual_str> warnings;
+        bilingual_str load_error;
+        std::shared_ptr<CWallet> out_wallet = CWallet::LoadExisting(empty_context, wallet_name, std::move(database), load_error, warnings);
+        if (!out_wallet) {
+            return util::Error{strprintf(_("Error: Failed to create new wallet '%s': %s"), wallet_name, load_error)};
+        }
+        return out_wallet;
+    };
+
+    // Create the main migrated wallet only if there are private keys to migrate, or if the migrated wallet is supposed to be empty
+    if (!data->descs.empty() || (data->descs.empty() && data->watch_descs.empty() && data->solvable_descs.empty())) {
+        auto migrated_wallet = fn_create_wallet(legacy_wallet.GetName(), 0, {});
+        if (!migrated_wallet.has_value()) return util::Error{util::ErrorString(migrated_wallet)};
+        data->migrated_wallet = std::move(*migrated_wallet);
+        res.wallet = data->migrated_wallet;
+        LOCK(data->migrated_wallet->cs_wallet);
+        if (data->migrated_wallet->IsLocked()) {
+            auto res = data->migrated_wallet->Unlock(passphrase);
+            Assume(res);
+        }
+        for (auto& [w_desc, provider] : data->descs) {
+            if (data->migrated_wallet->GetDescriptorScriptPubKeyMan(w_desc)) {
+                return util::Error{_("Error: Duplicate descriptors created during migration. Your wallet may be corrupted.")};
+            }
+            if (auto res = data->migrated_wallet->AddWalletDescriptor(w_desc, provider, /*label=*/std::nullopt, /*internal=*/false); !res) {
+                return util::Error{util::ErrorString(res)};
+            }
+        }
+    }
+
+    const auto add_watch_descs = [](CWallet& wallet, std::vector<WalletDescriptor>& descs_to_import) -> util::Result<void> {
+        LOCK(wallet.cs_wallet);
+        for (WalletDescriptor& w_desc : descs_to_import) {
+            // Add to the wallet
+            if (auto spkm_res = wallet.AddWalletDescriptor(w_desc, FlatSigningProvider{}, "", false); !spkm_res) {
+                return util::Error{util::ErrorString(spkm_res)};
+            }
+        }
+        return {};
+    };
+    const auto create_noprivs_wallet = [&fn_create_wallet, &add_watch_descs, &context, load_on_startup](const std::string& wallet_name, std::vector<WalletDescriptor>& descs_to_import) -> util::Result<std::shared_ptr<CWallet>>{
+        auto create_ret = fn_create_wallet(wallet_name, WALLET_FLAG_DISABLE_PRIVATE_KEYS, {DBKeys::MASTER_KEY});
+        if (!create_ret) return util::Error{util::ErrorString(create_ret)};
+        if (auto add_ret = add_watch_descs(**create_ret, descs_to_import); !add_ret) {
+            return util::Error{util::ErrorString(add_ret)};
+        }
+
+        // Add the wallet to settings
+        std::vector<bilingual_str> warnings;
+        UpdateWalletSetting(*context.chain, wallet_name, load_on_startup, warnings);
+        return *create_ret;
+    };
 
     // Create the watchonly and solvable wallets if necessary
-    if (data->watch_descs.size() > 0 || data->solvable_descs.size() > 0) {
-        const auto fn_create_wallet = [&context, load_on_startup, &wallet](const std::string& wallet_name,
-                                                                           std::vector<WalletDescriptor>& descs_to_import,
-                                                                           std::shared_ptr<CWallet>& out_wallet, bilingual_str& error) {
-            try {
-                std::unique_ptr<WalletDatabase> database = MakeInMemoryWalletDatabase();
-
-                CopyMigrationRecords(wallet.GetBDBRODatabase(), *database, {DBKeys::MASTER_KEY});
-
-                {
-                    // Update flags with descriptors and disable private keys before loading
-                    WalletBatch batch(*database);
-                    std::optional<uint64_t> flags = batch.ReadWalletFlags();
-                    if (!flags) {
-                        flags.emplace(0);
-                    }
-                    *flags |= WALLET_FLAG_DESCRIPTORS | WALLET_FLAG_DISABLE_PRIVATE_KEYS;
-                    batch.WriteWalletFlags(*flags);
-                }
-
-                WalletContext empty_context;
-                empty_context.args = context.args;
-
-                std::vector<bilingual_str> warnings;
-                bilingual_str load_error;
-                out_wallet = CWallet::LoadExisting(empty_context, wallet_name, std::move(database), load_error, warnings);
-                if (!out_wallet) {
-                    error = strprintf(_("Error: Failed to create new wallet '%s': %s"), wallet_name, load_error);
-                    return false;
-                }
-                LOCK(out_wallet->cs_wallet);
-
-                // Parse the descriptors and add them to the new wallet
-                for (WalletDescriptor& w_desc : descs_to_import) {
-                    // Add to the wallet
-                    if (auto spkm_res = out_wallet->AddWalletDescriptor(w_desc, FlatSigningProvider{}, "", false); !spkm_res) {
-                        throw std::runtime_error(util::ErrorString(spkm_res).original);
-                    }
-                }
-
-                // Add the wallet to settings
-                UpdateWalletSetting(*context.chain, wallet_name, load_on_startup, warnings);
-                return true;
-            } catch (std::exception& e) {
-                error = strprintf(_("Failed to create new wallet '%s'. Error: %s"), wallet_name, e.what());
-                return false;
-            }
-        };
-
-        if (data->watch_descs.size() > 0) {
-            wallet.WalletLogPrintf("Making a new watchonly wallet containing the watched scripts");
-            bool ret = fn_create_wallet(/*wallet_name=*/MigrationPrefixName(wallet) + "_watchonly", data->watch_descs, /*out_wallet=*/data->watchonly_wallet, error);
-            res.watchonly_wallet = data->watchonly_wallet; // always set just so it can be cleaned up later
-            if (!ret) return false;
+    if (data->watch_descs.size() > 0) {
+        legacy_wallet.WalletLogPrintf("Making a new watchonly wallet containing the watched scripts");
+        auto ret = create_noprivs_wallet(/*wallet_name=*/MigrationPrefixName(legacy_wallet) + "_watchonly", data->watch_descs);
+        if (ret) {
+            data->watchonly_wallet = std::move(*ret);
+            res.watchonly_wallet = data->watchonly_wallet;
+        } else {
+            return util::Error{util::ErrorString(ret)};
         }
-        if (data->solvable_descs.size() > 0) {
-            wallet.WalletLogPrintf("Making a new watchonly wallet containing the unwatched solvable scripts");
-            bool ret = fn_create_wallet(/*wallet_name=*/MigrationPrefixName(wallet) + "_solvables", data->solvable_descs, /*out_wallet=*/data->solvable_wallet, error);
+    }
+    if (data->solvable_descs.size() > 0) {
+        legacy_wallet.WalletLogPrintf("Making a new watchonly wallet containing the unwatched solvable scripts");
+        auto ret = create_noprivs_wallet(/*wallet_name=*/MigrationPrefixName(legacy_wallet) + "_solvables", data->solvable_descs);
+        if (ret) {
+            data->solvable_wallet = std::move(*ret);
             res.solvables_wallet = data->solvable_wallet;  // always set just so it can be cleaned up later
-            if (!ret) return false;
+        } else {
+            return util::Error{util::ErrorString(ret)};
         }
     }
 
     // Add the descriptors to the wallet, remove the LegacyDataSPKM, and clean up transactions and address book data
-    if (auto res_migration = wallet.ApplyMigrationData(*data); !res_migration) {
-        error = util::ErrorString(res_migration);
-        return false;
+    if (auto res_migration = ApplyMigrationData(legacy_wallet, *data); !res_migration) {
+        return util::Error{util::ErrorString(res_migration)};
     }
-    wallet.WalletLogPrintf("Wallet migration complete.");
-    return true;
+    legacy_wallet.WalletLogPrintf("Wallet migration complete.");
+    return {};
 }
 
 util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& wallet_name, const SecureString& passphrase, WalletContext& context, bool load_wallet)
@@ -375,7 +362,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     }
 
     // Make the local wallet
-    std::shared_ptr<CWallet> local_wallet = LoadWalletForMigration(wallet_name, error);
+    std::shared_ptr<LegacyWallet> local_wallet = LoadWalletForMigration(wallet_name, error);
     if (!local_wallet) {
         return util::Error{Untranslated("Wallet loading failed.") + Untranslated(" ") + error};
     }
@@ -407,29 +394,17 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
         if (auto unlocked{local_wallet->Unlock(passphrase)}; !unlocked) return util::Error{unlocked.error().message};
     }
 
-    // Indicates whether the current wallet is empty after migration.
-    // Notes:
-    // When non-empty: the local wallet becomes the main spendable wallet.
-    // When empty: The local wallet is excluded from the result, as the
-    //             user does not expect an empty spendable wallet after
-    //             migrating only watch-only scripts.
-    bool empty_local_wallet = false;
-    // Indicates whether the current wallet is empty and we should return an empty wallet
-    bool expect_empty = false;
-
     // Track the legacy wallet files to remove
     std::vector<fs::path> legacy_paths = local_wallet->GetDatabase().Files();
     legacy_paths.emplace_back(legacy_paths.front().parent_path());
 
     try {
-        std::shared_ptr<LegacyWallet> legacy_local_wallet = static_pointer_cast<LegacyWallet>(local_wallet);
-        LOCK(legacy_local_wallet->cs_wallet);
-        if (!legacy_local_wallet->MigrateToSQLite(error)) return util::Error{error};
-        expect_empty = legacy_local_wallet->GetAllScriptPubKeyMans().empty();
-
-        // Do the migration of keys and scripts for non-empty wallets, and cleanup if it fails
-        success = DoMigration(*legacy_local_wallet, context, error, res, load_wallet);
-        empty_local_wallet = legacy_local_wallet->GetAllScriptPubKeyMans().empty();
+        LOCK(local_wallet->cs_wallet);
+        auto migrate_res = DoMigration(*local_wallet, context, res, load_wallet, passphrase);
+        if (!migrate_res) {
+            error = util::ErrorString(migrate_res);
+        }
+        success = migrate_res.has_value();
     } catch (const std::exception& e) {
         return util::Error{Untranslated(strprintf("Migration failed: %s", e.what()))};
     }
@@ -548,7 +523,6 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     std::optional<std::pair<std::shared_ptr<CWallet>, std::string>> final_watchonly_wallet_info;
     std::optional<std::pair<std::shared_ptr<CWallet>, std::string>> final_solvables_wallet_info;
     if (success) {
-        Assume(!res.wallet); // We will set it here.
         if (load_wallet) {
             LogInfo("Loading new wallets after migration...\n");
             /** We only override the load_on_startup setting in case the user explicitly said
@@ -557,10 +531,8 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
             UpdateWalletSetting(*context.chain, wallet_name, /*load_on_startup=*/false, warnings);
         }
 
-        if (!expect_empty && empty_local_wallet) {
-            local_wallet.reset();
-        } else {
-            final_wallet_info = persist_in_memory_wallet(local_wallet);
+        if (res.wallet) {
+            final_wallet_info = persist_in_memory_wallet(res.wallet);
         }
         if (success && res.watchonly_wallet) {
             final_watchonly_wallet_info = persist_in_memory_wallet(res.watchonly_wallet);
