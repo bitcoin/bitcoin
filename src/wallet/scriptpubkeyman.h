@@ -26,6 +26,8 @@
 #include <wallet/walletutil.h>
 
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -310,6 +312,8 @@ private:
 
     // Cached FlatSigningProviders to avoid regenerating them each time they are needed.
     mutable std::map<int32_t, FlatSigningProvider> m_map_signing_providers;
+    // Cached inferred descriptors, only used if m_has_satisfaction_size is false.
+    mutable std::map<CScript, std::shared_ptr<const Descriptor>> m_map_inferred_descriptors GUARDED_BY(cs_desc_man);
     // Fetch the SigningProvider for the given script and optionally include private keys
     std::unique_ptr<FlatSigningProvider> GetSigningProvider(const CScript& script, bool include_private = false) const;
     // Fetch the SigningProvider for a given index and optionally include private keys. Called by the above functions.
@@ -324,14 +328,12 @@ protected:
     DescriptorScriptPubKeyMan(WalletStorage& storage, const uint256& id, WalletDescriptor& descriptor, int64_t keypool_size, const KeyMap& keys, const CryptedKeyMap& ckeys);
 
     //! Create a new DescriptorScriptPubKeyMan from a descriptor (e.g. from an import, newly generated)
-    DescriptorScriptPubKeyMan(WalletStorage& storage, WalletDescriptor& descriptor, int64_t keypool_size)
-        : ScriptPubKeyMan(storage),
-        m_keypool_size(keypool_size),
-        m_id(CompatDescriptorHash(*descriptor.descriptor)),
-        m_wallet_descriptor(descriptor)
-    {}
+    DescriptorScriptPubKeyMan(WalletStorage& storage, WalletDescriptor& descriptor, int64_t keypool_size);
 
     WalletDescriptor m_wallet_descriptor GUARDED_BY(cs_desc_man);
+    //! Whether m_wallet_descriptor's descriptor gives the satisfaction size of its scripts, so that
+    //! GetSolvingDescriptor() does not have to infer one. Never changes, as updates keep the same descriptor.
+    const bool m_has_satisfaction_size;
     void IncIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
     void DecIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
     void SetRangeEnd(int32_t end) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
@@ -381,6 +383,12 @@ public:
     bool CanGetAddresses(bool internal = false) const override;
 
     std::unique_ptr<SigningProvider> GetSolvingProvider(const CScript& script) const override;
+
+    /** Get a descriptor with the same maximum satisfaction size as the one that would be inferred for this script
+      * from its solving provider. It may be ranged and describe other scripts too.
+      * Returns nullptr if the script does not belong to this ScriptPubKeyMan.
+      */
+    std::shared_ptr<const Descriptor> GetSolvingDescriptor(const CScript& script) const;
 
     bool CanProvide(const CScript& script, SignatureData& sigdata) override;
 

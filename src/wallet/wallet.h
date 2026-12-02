@@ -964,6 +964,8 @@ public:
     //! Get the SigningProvider for a script
     std::unique_ptr<SigningProvider> GetSolvingProvider(const CScript& script) const;
     std::unique_ptr<SigningProvider> GetSolvingProvider(const CScript& script, SignatureData& sigdata) const;
+    //! Get a descriptor for estimating the size of spending a script, see DescriptorScriptPubKeyMan::GetSolvingDescriptor
+    std::shared_ptr<const Descriptor> GetSolvingDescriptor(const CScript& script) const;
 
     //! Get the wallet descriptors for a script.
     std::vector<WalletDescriptor> GetWalletDescriptors(const CScript& script) const;
