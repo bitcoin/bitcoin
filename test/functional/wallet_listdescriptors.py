@@ -37,12 +37,12 @@ class ListDescriptorsTest(BitcoinTestFramework):
         encrypted_wallet = self.nodes[0].get_wallet_rpc("encrypted")
         self.log.info("- With private=false, Works when locked.")
         encrypted_locked_output = encrypted_wallet.listdescriptors()
-        assert all("tprv" not in d for d in encrypted_locked_output)
+        assert all("tprv" not in d["desc"] for d in encrypted_locked_output["descriptors"])
         self.log.info("- With private=false, output is equivalent when locked and unlocked.")
         with WalletUnlock(encrypted_wallet, self.default_wallet_pass):
             encrypted_unlocked_output = encrypted_wallet.listdescriptors()
             assert_equal(encrypted_locked_output, encrypted_unlocked_output)
-            assert all("tprv" not in d for d in encrypted_unlocked_output)
+            assert all("tprv" not in d["desc"] for d in encrypted_unlocked_output["descriptors"])
 
         self.log.info('- With private=true, errors when the wallet is locked.')
         assert_raises_rpc_error(-13, 'Please enter the wallet passphrase with walletpassphrase first.', encrypted_wallet.listdescriptors, True)
