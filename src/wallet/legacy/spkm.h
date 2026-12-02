@@ -13,8 +13,8 @@ namespace legacy_migration {
 struct MigrationData
 {
     CExtKey master_key;
-    std::vector<std::pair<std::string, int64_t>> watch_descs;
-    std::vector<std::pair<std::string, int64_t>> solvable_descs;
+    std::vector<WalletDescriptor> watch_descs;
+    std::vector<WalletDescriptor> solvable_descs;
     std::vector<std::pair<WalletDescriptor, FlatSigningProvider>> descs;
     std::shared_ptr<CWallet> watchonly_wallet{nullptr};
     std::shared_ptr<CWallet> solvable_wallet{nullptr};
