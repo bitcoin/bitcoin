@@ -320,7 +320,7 @@ bool DoMigration(LegacyWallet& wallet, WalletContext& context, bilingual_str& er
         }
 
         const auto fn_create_wallet = [&context, &options, &empty_context, load_on_startup](const std::string& wallet_name,
-                                                                           const std::vector<std::pair<std::string, int64_t>>& descs_to_import,
+                                                                           std::vector<WalletDescriptor>& descs_to_import,
                                                                            std::shared_ptr<CWallet>& out_wallet, bilingual_str& error) {
             try {
                 std::unique_ptr<WalletDatabase> database = MakeInMemoryWalletDatabase();
@@ -333,18 +333,9 @@ bool DoMigration(LegacyWallet& wallet, WalletContext& context, bilingual_str& er
                 LOCK(out_wallet->cs_wallet);
 
                 // Parse the descriptors and add them to the new wallet
-                for (const auto& [desc_str, creation_time] : descs_to_import) {
-                    // Parse the descriptor
-                    FlatSigningProvider keys;
-                    std::string parse_err;
-                    std::vector<std::unique_ptr<Descriptor>> descs = Parse(desc_str, keys, parse_err, /*require_checksum=*/ true);
-                    // LegacyDataSPKM should not produce invalid, multipath, or ranged watch-only descriptors.
-                    assert(descs.size() == 1);
-                    assert(!descs.at(0)->IsRange());
-
+                for (WalletDescriptor& w_desc : descs_to_import) {
                     // Add to the wallet
-                    WalletDescriptor w_desc(std::move(descs.at(0)), creation_time, 0, 0, 0);
-                    if (auto spkm_res = out_wallet->AddWalletDescriptor(w_desc, keys, "", false); !spkm_res) {
+                    if (auto spkm_res = out_wallet->AddWalletDescriptor(w_desc, FlatSigningProvider{}, "", false); !spkm_res) {
                         throw std::runtime_error(util::ErrorString(spkm_res).original);
                     }
                 }
