@@ -16,6 +16,7 @@ struct MigrationData
     std::vector<WalletDescriptor> watch_descs;
     std::vector<WalletDescriptor> solvable_descs;
     std::vector<std::pair<WalletDescriptor, FlatSigningProvider>> descs;
+    std::shared_ptr<CWallet> migrated_wallet{nullptr};
     std::shared_ptr<CWallet> watchonly_wallet{nullptr};
     std::shared_ptr<CWallet> solvable_wallet{nullptr};
 };
