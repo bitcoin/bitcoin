@@ -11,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <typeindex>
+#include <variant>
 #include <vector>
 
 // KJ exception support is required, or exceptions thrown in serverInvoke below go uncaught
@@ -540,28 +541,85 @@ ClientParam<Accessor, Types...> MakeClientParam(Types&&... values)
     return {std::forward<Types>(values)...};
 }
 
+//! Client parameter with no capnp field, generated for method parameters
+//! declared with `$Proxy.extraParam`. Its value is handed to a
+//! CustomBuildExtraParam overload instead of being built into the request.
+template <typename... Types>
+struct ClientParam<void, Types...>
+{
+    ClientParam(Types&&... values) : m_values{std::forward<Types>(values)...} {}
+
+    struct BuildParams : IterateFieldsHelper<BuildParams, sizeof...(Types)>
+    {
+        template <typename Params, typename ParamList>
+        void handleField(ClientInvokeContext& invoke_context, Params&, ParamList)
+        {
+            static_assert((requires(ClientInvokeContext& context, Types&& value) {
+                              CustomBuildExtraParam(TypeList<RemoveCvRef<Types>>(), context, std::forward<Types>(value));
+                          } && ...),
+                          "Wrapped C++ method has more parameters than its corresponding Cap'n Proto method has fields. "
+                          "Declare extra parameters with $Proxy.extraParam in the Cap'n Proto schema and add a matching "
+                          "`CustomBuildExtraParam` overload.");
+            auto const fun = [&](Types&&... values) {
+                (CustomBuildExtraParam(TypeList<RemoveCvRef<Types>>(), invoke_context, std::forward<Types>(values)), ...);
+            };
+            std::apply(fun, std::move(m_client_param->m_values));
+        }
+        BuildParams(ClientParam* client_param) : m_client_param(client_param) {}
+        ClientParam* m_client_param;
+    };
+
+    struct ReadResults : IterateFieldsHelper<ReadResults, sizeof...(Types)>
+    {
+        template <typename Results, typename ParamList>
+        void handleField(ClientInvokeContext&, Results&, ParamList)
+        {
+        }
+        ReadResults(ClientParam*) {}
+    };
+
+    std::tuple<Types&&...> m_values;
+};
+
 struct ServerCall
 {
     // FIXME: maybe call call_context.releaseParams()
-    template <typename ServerContext, typename... Args>
-    decltype(auto) invoke(ServerContext& server_context, TypeList<>, Args&&... args) const
+    template <typename ServerContext, typename... Extra, typename... Args>
+    decltype(auto) invoke(ServerContext& server_context, TypeList<Extra...>, Args&&... args) const
     {
-        // If cancel_lock is set, release it while executing the method, and
+        // Construct the extra parameters before request_lock is released below.
+        // CustomReadExtraParam overloads build values from the request being
+        // executed, so they need the same protection as normal capnp fields
+        // from the event loop deleting request state on cancellation.
+        static_assert((requires { CustomReadExtraParam(TypeList<RemoveCvRef<Extra>>(), server_context); } && ...),
+                      "Wrapped C++ method has more parameters than its corresponding Cap'n Proto method has fields. "
+                      "Declare extra parameters with $Proxy.extraParam in the Cap'n Proto schema and add a matching "
+                      "`CustomReadExtraParam` overload.");
+        std::tuple<RemoveCvRef<Extra>...> extra{CustomReadExtraParam(TypeList<RemoveCvRef<Extra>>(), server_context)...};
+        // If request_lock is set, release it while executing the method, and
         // reacquire it afterwards. The lock is needed to prevent params and
         // response structs from being deleted by the event loop thread if the
         // request is canceled, so it is only needed before and after method
         // execution. It is important to release the lock during execution
         // because the method can take arbitrarily long to return and the event
         // loop will need the lock itself in on_cancel if the call is canceled.
-        if (server_context.cancel_lock) server_context.cancel_lock->m_lock.unlock();
+        if (server_context.request_lock) server_context.request_lock->m_lock.unlock();
         return TryFinally(
             [&]() -> decltype(auto) {
-                return ProxyServerMethodTraits<
-                    typename decltype(server_context.call_context.getParams())::Reads
-                >::invoke(server_context, std::forward<Args>(args)...);
+                return std::apply(
+                    [&](RemoveCvRef<Extra>&... extra_args) -> decltype(auto) {
+                        return ProxyServerMethodTraits<
+                            typename std::remove_reference_t<decltype(server_context.proxy_server)>::Interface,
+                            typename decltype(server_context.call_context.getParams())::Reads
+                        >::invoke(server_context, std::forward<Args>(args)..., std::move(extra_args)...);
+                    },
+                    extra);
             },
             [&] {
-                if (server_context.cancel_lock) server_context.cancel_lock->m_lock.lock();
+                if (server_context.request_lock) server_context.request_lock->m_lock.lock();
+                // The method returned, so destroy the callback a CustomReadExtraParam
+                // overload set, if any.
+                server_context.cancel_fn = nullptr;
                 // If the IPC request was canceled, throw InterruptException
                 // because there is no point continuing and trying to fill the
                 // call_context.getResults() struct. It's also important to stop
@@ -593,10 +651,10 @@ struct ServerRet : Parent
 {
     ServerRet(Parent parent) : Parent(parent) {}
 
-    template <typename ServerContext, typename... Args>
-    void invoke(ServerContext& server_context, TypeList<>, Args&&... args) const
+    template <typename ServerContext, typename ArgTypes, typename... Args>
+    void invoke(ServerContext& server_context, ArgTypes arg_types, Args&&... args) const
     {
-        auto&& result = Parent::invoke(server_context, TypeList<>(), std::forward<Args>(args)...);
+        auto&& result = Parent::invoke(server_context, arg_types, std::forward<Args>(args)...);
         auto&& results = server_context.call_context.getResults();
         InvokeContext& invoke_context = server_context;
         BuildField(TypeList<decltype(result)>(), invoke_context, Make<StructField, Accessor>(results),
@@ -609,11 +667,11 @@ struct ServerExcept : Parent
 {
     ServerExcept(Parent parent) : Parent(parent) {}
 
-    template <typename ServerContext, typename... Args>
-    void invoke(ServerContext& server_context, TypeList<>, Args&&... args) const
+    template <typename ServerContext, typename ArgTypes, typename... Args>
+    void invoke(ServerContext& server_context, ArgTypes arg_types, Args&&... args) const
     {
         try {
-            return Parent::invoke(server_context, TypeList<>(), std::forward<Args>(args)...);
+            return Parent::invoke(server_context, arg_types, std::forward<Args>(args)...);
         } catch (const Exception& exception) {
             auto&& results = server_context.call_context.getResults();
             BuildField(TypeList<Exception>(), server_context, Make<StructField, Accessor>(results), exception);
@@ -705,6 +763,28 @@ void serverDestroy(Server& server)
     MP_LOG(*server.m_context.loop, Log::Debug) << "IPC server destroy " << CxxTypeName(server);
 }
 
+//! Number of parameters in client parameter T that make the call cancelable.
+template <typename T>
+inline constexpr size_t CancelParamCount = 0;
+
+template <typename... Types>
+inline constexpr size_t CancelParamCount<ClientParam<void, Types...>> = (size_t{IsCancelParam<RemoveCvRef<Types>>} + ... + 0);
+
+//! Cancellation state of a clientInvoke call, used only when the method is
+//! cancelable. It should be accessed only on the event loop thread.
+struct ClientCancelState {
+    //! Points to a kj::Canceler created immediately after the request is sent,
+    //! and only when `register_cancel` is set. It is cleared when the request
+    //! finishes.
+    kj::Canceler* canceler_ptr = nullptr;
+    //! Indicates that the caller requested cancellation. It is set only while
+    //! the request is in flight.
+    bool cancel_requested = false;
+    //! Moved from `ClientInvokeContext::register_cancel`. It is called after
+    //! the request is sent.
+    std::optional<RegisterCancelFn> register_cancel;
+};
+
 //! Entry point called by generated client code that looks like:
 //!
 //! ProxyClient<ClassName>::M0::Result ProxyClient<ClassName>::methodName(M0::Param<0> arg0, M0::Param<1> arg1) {
@@ -740,6 +820,15 @@ void clientInvoke(ProxyClient& proxy_client, const GetRequest& get_request, Fiel
     std::string kj_exception;
     bool done = false;
     const char* disconnected = nullptr;
+    const char* canceled = nullptr;
+
+    // Methods without a cancelable parameter don't compile the cancellation
+    // code below.
+    constexpr size_t cancel_params{(CancelParamCount<RemoveCvRef<FieldObjs>> + ... + 0)};
+    static_assert(cancel_params <= 1, "A method can have at most one cancelable parameter.");
+    constexpr bool cancelable{cancel_params > 0};
+    [[maybe_unused]] std::conditional_t<cancelable, ClientCancelState, std::monostate> cancel_state;
+
     proxy_client.m_context.loop->sync([&]() {
         if (!proxy_client.m_context.connection) {
             const Lock lock(thread_context.waiter->m_mutex);
@@ -751,7 +840,7 @@ void clientInvoke(ProxyClient& proxy_client, const GetRequest& get_request, Fiel
 
         auto request = (proxy_client.m_client.*get_request)(nullptr);
         using Request = CapRequestTraits<decltype(request)>;
-        using FieldList = typename ProxyClientMethodTraits<typename Request::Params>::Fields;
+        using FieldList = typename ProxyClientMethodTraits<typename ProxyClient::Interface, typename Request::Params>::Fields;
         invoke_context.emplace(*proxy_client.m_context.connection, thread_context);
         IterateFields().handleChain(*invoke_context, request, FieldList(), typename FieldObjs::BuildParams{&fields}...);
         MP_LOGPLAIN(*proxy_client.m_context.loop, Log::Debug)
@@ -760,8 +849,27 @@ void clientInvoke(ProxyClient& proxy_client, const GetRequest& get_request, Fiel
         MP_LOGPLAIN(*proxy_client.m_context.loop, Log::Trace)
             << "send data: " << LogEscape(request.toString(), proxy_client.m_context.loop->m_log_opts.max_chars);
 
-        proxy_client.m_context.loop->m_task_set->add(request.send().then(
+        kj::Promise<::capnp::Response<typename Request::Results>> promise{request.send()};
+
+        // If invoke_context.register_cancel is set, wrap the request promise in
+        // a kj::Canceler so the cancel function registered below can cancel it.
+        [[maybe_unused]] std::conditional_t<cancelable, kj::Own<kj::Canceler>, std::monostate> canceler;
+        if constexpr (cancelable) {
+            if (invoke_context->register_cancel) {
+                canceler = kj::heap<kj::Canceler>();
+                promise = canceler->wrap(kj::mv(promise));
+                cancel_state.canceler_ptr = canceler.get();
+                cancel_state.register_cancel = kj::mv(invoke_context->register_cancel);
+            }
+        } else {
+            // Only parameter types with IsCancelParam make the call cancelable.
+            // A hook set by another parameter type is ignored.
+            assert(!invoke_context->register_cancel);
+        }
+
+        kj::Promise<void> task{promise.then(
             [&](::capnp::Response<typename Request::Results>&& response) {
+                if constexpr (cancelable) cancel_state.canceler_ptr = nullptr;
                 MP_LOGPLAIN(*proxy_client.m_context.loop, Log::Debug)
                     << "{" << thread_context.thread_name << "} IPC client recv "
                     << TypeName<typename Request::Results>();
@@ -778,7 +886,14 @@ void clientInvoke(ProxyClient& proxy_client, const GetRequest& get_request, Fiel
                 thread_context.waiter->m_cv.notify_all();
             },
             [&](const ::kj::Exception& e) {
-                if (e.getType() == ::kj::Exception::Type::DISCONNECTED) {
+                bool cancel_requested{false};
+                if constexpr (cancelable) {
+                    cancel_state.canceler_ptr = nullptr;
+                    cancel_requested = cancel_state.cancel_requested;
+                }
+                if (cancel_requested) {
+                    canceled = "IPC client method call interrupted by cancel.";
+                } else if (e.getType() == ::kj::Exception::Type::DISCONNECTED) {
                     disconnected = "IPC client method call interrupted by disconnect.";
                 } else {
                     kj_exception = kj::str("kj::Exception: ", e).cStr();
@@ -788,14 +903,41 @@ void clientInvoke(ProxyClient& proxy_client, const GetRequest& get_request, Fiel
                 const Lock lock(thread_context.waiter->m_mutex);
                 done = true;
                 thread_context.waiter->m_cv.notify_all();
-            }));
+            })};
+        // Attach the canceler to the task, so it is destroyed after the
+        // continuations above clear canceler_ptr.
+        if constexpr (cancelable) {
+            if (canceler) task = task.attach(kj::mv(canceler));
+        }
+        proxy_client.m_context.loop->m_task_set->add(kj::mv(task));
     });
+
+    // Since the cancel function accesses the cancellation state above,
+    // cancel_guard is declared after it so it is destroyed first.
+    [[maybe_unused]] std::conditional_t<cancelable, kj::Own<void>, std::monostate> cancel_guard;
+    if constexpr (cancelable) {
+        // Register the cancel function after the request is sent.
+        if (cancel_state.register_cancel) {
+            cancel_guard = (*cancel_state.register_cancel)([&] {
+                // The cancel function can run on any thread. Schedule the
+                // cancellation state access on the event loop thread via sync().
+                proxy_client.m_context.loop->sync([&] {
+                    // Do nothing if the request already finished, or if its result is
+                    // already queued and the canceler no longer wraps it.
+                    if (!cancel_state.canceler_ptr || cancel_state.canceler_ptr->isEmpty()) return;
+                    cancel_state.cancel_requested = true;
+                    cancel_state.canceler_ptr->cancel("IPC client method call canceled.");
+                });
+            });
+        }
+    }
 
     Lock lock(thread_context.waiter->m_mutex);
     thread_context.waiter->wait(lock, [&done]() { return done; });
     if (exception) std::rethrow_exception(exception);
     if (!kj_exception.empty()) MP_LOGPLAIN(*proxy_client.m_context.loop, Log::Raise) << kj_exception;
     if (disconnected) MP_LOGPLAIN(*proxy_client.m_context.loop, Log::Raise) << disconnected;
+    if (canceled) MP_LOGPLAIN(*proxy_client.m_context.loop, Log::Raise) << canceled;
 }
 
 //! Invoke callable `fn()` that may return void. If it does return void, replace
@@ -835,9 +977,13 @@ kj::Promise<void> serverInvoke(Server& server, CallContext& call_context, Fn fn)
     MP_LOG(loop, Log::Trace) << "request data: "
         << LogEscape(params.toString(), server.m_context.loop->m_log_opts.max_chars);
 
+    if (!server.m_impl) {
+        MP_LOG(loop, Log::Error) << "IPC server error request #" << req << ", method called after destroy";
+        throw std::runtime_error("method called after destroy");
+    }
     try {
         using ServerContext = ServerInvokeContext<Server, CallContext>;
-        using ArgList = typename ProxyClientMethodTraits<typename Params::Reads>::Params;
+        using ArgList = typename ProxyClientMethodTraits<typename Server::Interface, typename Params::Reads>::Params;
         ServerContext server_context{server, call_context, req};
         // ReplaceVoid is used to support fn.invoke implementations that
         // execute asynchronously and return promises, as well as

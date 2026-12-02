@@ -12,7 +12,11 @@
 #include <streams.h>
 #include <univalue.h>
 
+#include <cassert>
 #include <cstddef>
+#include <kj/function.h>
+#include <kj/memory.h>
+#include <mp/proxy-io.h>
 #include <mp/proxy-types.h>
 #include <mp/type-chrono.h>
 #include <mp/type-context.h>
@@ -23,6 +27,7 @@
 #include <mp/type-number.h>
 #include <mp/type-optional.h>
 #include <mp/type-pointer.h>
+#include <mp/type-stop-token.h>
 #include <mp/type-string.h>
 #include <mp/type-struct.h>
 #include <mp/type-threadmap.h>
@@ -142,6 +147,37 @@ bool CustomHasField(TypeList<CTransaction>, InvokeContext& invoke_context, const
 {
     return input.get().size() > 0;
 }
+
+#ifndef __cpp_lib_jthread
+// Overloads for the interfaces::StopToken replacement type, used when the
+// standard library doesn't provide std::stop_token. They work like the
+// std::stop_token overloads in mp/type-stop-token.h.
+template <>
+inline constexpr bool IsCancelParam<interfaces::StopToken> = true;
+
+//! Make the call cancelable when stop is possible on the token.
+inline void CustomBuildExtraParam(TypeList<interfaces::StopToken>, ClientInvokeContext& invoke_context, interfaces::StopToken&& value)
+{
+    if (!value.stop_possible()) return;
+    invoke_context.register_cancel.emplace([token = std::move(value)](kj::Function<void()> cancel) -> kj::Own<void> {
+        return kj::heap<interfaces::StopCallback<kj::Function<void()>>>(token, kj::mv(cancel));
+    });
+}
+
+//! Return a token that is stopped when the request is canceled. Methods that
+//! run on the event loop thread can't be canceled, so they get a token where
+//! stop is not possible.
+template <typename ServerContext>
+interfaces::StopToken CustomReadExtraParam(TypeList<interfaces::StopToken>, ServerContext& server_context)
+{
+    if (!server_context.request_lock) return {};
+    assert(!server_context.cancel_fn);
+    interfaces::StopSource source;
+    if (server_context.request_canceled) source.request_stop();
+    server_context.cancel_fn = [source]() mutable { source.request_stop(); };
+    return source.get_token();
+}
+#endif
 } // namespace mp
 
 #endif // BITCOIN_IPC_CAPNP_COMMON_TYPES_H

@@ -922,17 +922,14 @@ public:
         return block_template_manager().SubmitBlock(std::make_shared<const CBlock>(m_block_template->block), reason, debug);
     }
 
-    std::unique_ptr<BlockTemplate> waitNext(BlockWaitOptions options) override
+    std::unique_ptr<BlockTemplate> waitNext(BlockWaitOptions options, interfaces::StopToken stop_token) override
     {
+        const interfaces::StopCallback on_stop{stop_token, [this] { block_template_manager().InterruptWait(m_interrupt_wait); }};
+
         auto new_template = block_template_manager().WaitAndCreateNewBlock(
             *m_block_template, options, m_create_options, m_interrupt_wait);
         if (new_template) return std::make_unique<BlockTemplateImpl>(m_create_options, util::NotNull{std::move(new_template)}, m_node);
         return nullptr;
-    }
-
-    void interruptWait() override
-    {
-        block_template_manager().InterruptWait(m_interrupt_wait);
     }
 
     const BlockCreateOptions m_create_options;
@@ -964,15 +961,19 @@ public:
         return block_template_manager().GetTip();
     }
 
-    std::optional<BlockRef> waitTipChanged(uint256 current_tip, MillisecondsDouble timeout) override
+    std::optional<BlockRef> waitTipChanged(uint256 current_tip, MillisecondsDouble timeout, interfaces::StopToken stop_token) override
     {
+        const interfaces::StopCallback on_stop{stop_token, [this] { block_template_manager().InterruptWait(m_interrupt_mining); }};
+
         return block_template_manager().WaitTipChanged(current_tip, timeout, m_interrupt_mining);
     }
 
-    std::unique_ptr<BlockTemplate> createNewBlock(const BlockCreateOptions& options, bool cooldown) override
+    std::unique_ptr<BlockTemplate> createNewBlock(const BlockCreateOptions& options, bool cooldown, interfaces::StopToken stop_token) override
     {
+        const interfaces::StopCallback on_stop{stop_token, [this] { block_template_manager().InterruptWait(m_interrupt_mining); }};
+
         // Ensure m_state.tip_block is set so consumers of BlockTemplate can rely on that.
-        std::optional<BlockRef> maybe_tip{waitTipChanged(uint256::ZERO, MillisecondsDouble::max())};
+        std::optional<BlockRef> maybe_tip{waitTipChanged(uint256::ZERO, MillisecondsDouble::max(), /*stop_token=*/{})};
 
         if (!maybe_tip) return {};
 
@@ -983,7 +984,7 @@ public:
             // because on regtest and single miner signets this would wait
             // forever if no block was mined in the past day.
             while (chainman().IsInitialBlockDownload()) {
-                maybe_tip = waitTipChanged(maybe_tip->hash, MillisecondsDouble{1000});
+                maybe_tip = waitTipChanged(maybe_tip->hash, MillisecondsDouble{1000}, /*stop_token=*/{});
                 if (!maybe_tip || chainman().m_interrupt || WITH_LOCK(notifications().m_tip_block_mutex, return m_interrupt_mining)) return {};
             }
 
@@ -992,11 +993,6 @@ public:
         }
         auto new_template = block_template_manager().CreateNewTemplate(options);
         return std::make_unique<BlockTemplateImpl>(options, std::move(new_template), m_node);
-    }
-
-    void interrupt() override
-    {
-        block_template_manager().InterruptWait(m_interrupt_mining);
     }
 
     bool checkBlock(const CBlock& block, const node::BlockCheckOptions& options, std::string& reason, std::string& debug) override

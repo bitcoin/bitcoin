@@ -32,6 +32,22 @@ namespace mp {
 struct ThreadContext;
 struct Listener;
 
+//! Hook that makes a client call cancelable. clientInvoke calls it once, after
+//! the request is sent, with a function that cancels the request. The cancel
+//! function can be called from any thread until the returned guard is
+//! destroyed, and it can be called before the hook returns if the caller
+//! already wants to cancel. clientInvoke destroys the guard before returning,
+//! so destroying the guard must unregister the cancel function and wait for a
+//! call to it that is running on another thread.
+using RegisterCancelFn = kj::Function<kj::Own<void>(kj::Function<void()> cancel)>;
+
+//! Trait that marks a parameter type as cancelable. CustomBuildExtraParam
+//! overloads for a type that sets ClientInvokeContext::register_cancel must
+//! specialize it to true, otherwise clientInvoke doesn't compile the
+//! cancellation code for the method.
+template <typename T>
+inline constexpr bool IsCancelParam = false;
+
 struct InvokeContext
 {
     Connection& connection;
@@ -40,6 +56,17 @@ struct InvokeContext
 struct ClientInvokeContext : InvokeContext
 {
     ThreadContext& thread_context;
+    //! Hook that makes the call cancelable. Build overloads for a type with
+    //! IsCancelParam can set it while building a parameter. If it is set and
+    //! the cancel function is called before the call returns, clientInvoke
+    //! cancels the request and throws.
+    //!
+    //! Canceling returns control to the caller, but doesn't free the server
+    //! thread. If the server method keeps running, because it doesn't have the
+    //! `$Cxx.allowCancellation` annotation or ignores the cancellation, the next
+    //! call from the same client thread runs on the same server thread, so it
+    //! waits until the canceled call returns.
+    std::optional<RegisterCancelFn> register_cancel;
     ClientInvokeContext(Connection& conn, ThreadContext& thread_context)
         : InvokeContext{conn}, thread_context{thread_context}
     {
@@ -59,14 +86,24 @@ struct ServerInvokeContext : InvokeContext
     //! results structs if the request is canceled while the worker thread is
     //! reading params (`call_context.getParams()`) or writing results
     //! (`call_context.getResults()`).
-    Lock* cancel_lock{nullptr};
+    Lock* request_lock{nullptr};
     //! For IPC methods that execute asynchronously, not on the event-loop
     //! thread, this is set to true if the IPC call was canceled by the client
     //! or canceled by a disconnection. If the call runs on the event-loop
-    //! thread, it can't be canceled. This should be accessed with cancel_lock
+    //! thread, it can't be canceled. This should be accessed with request_lock
     //! held if it is not null, since in the asynchronous case it is accessed
     //! from multiple threads.
     bool request_canceled{false};
+    //! For IPC methods that execute asynchronously, not on the event-loop
+    //! thread: optional callback to run if the request is canceled while the
+    //! method is executing. CustomReadExtraParam overloads can set it, since
+    //! they run with request_lock held before the method is called, and it is
+    //! cleared after the method returns.
+    //!
+    //! The callback runs on the event loop thread with request_lock's mutex
+    //! held, from the destructor of the object detecting cancellation, so it
+    //! must return quickly, must not make IPC calls, and must not throw.
+    std::function<void()> cancel_fn;
 
     ServerInvokeContext(ProxyServer& proxy_server, CallContext& call_context, int req)
         : InvokeContext{*proxy_server.m_context.connection}, proxy_server{proxy_server}, call_context{call_context}, req{req}
@@ -263,12 +300,17 @@ public:
     ~EventLoop();
 
     //! Run event loop. Does not return until shutdown. This should only be
-    //! called once from the m_thread_id thread. This will block until
-    //! the m_num_refs reference count is 0.
+    //! called once from the m_thread_id thread. This will block until the
+    //! m_num_refs reference count drops to 0 and there are no pending async
+    //! cleanup functions. This only happens once and loop() returns right
+    //! after, so new EventLoopRef instances should only be created by code
+    //! that already holds a reference, or is kept alive by one.
     void loop();
 
     //! Run function on event loop thread. Does not return until function completes.
-    //! Must be called while the loop() function is active.
+    //! Must be called while the loop() function is active, and the caller must
+    //! prevent loop() from returning until sync() returns, normally by holding
+    //! an EventLoopRef.
     void sync(kj::FunctionParam<void()> fn);
 
     //! Register cleanup function to run on asynchronous worker thread without
@@ -308,34 +350,33 @@ public:
     //! method has not been called.
     std::thread m_async_thread;
 
-    //! Callback function to run on event loop thread during sync() call.
-    kj::FunctionParam<void()>* m_sync_fn MP_GUARDED_BY(m_mutex) = nullptr;
-
     //! Callback functions to run on async thread.
     std::optional<CleanupList> m_async_fns MP_GUARDED_BY(m_mutex);
 
-    //! Socket pair used to post and wait for wakeups to the event loop thread.
-    kj::Own<kj::AsyncIoStream> m_wait_stream;
-    kj::Own<kj::AsyncIoStream> m_post_stream;
-
-    //! Synchronous writer used to write to m_post_stream.
-    kj::Own<kj::OutputStream> m_post_writer;
-
     //! Number of EventLoopRef instances referencing this event loop. This is a
     //! sum of the number of client and server objects (Connection, ProxyClient,
-    //! ProxyServer) using the loop, plus temporary references held while
-    //! posting functions to the loop, plus any references held by external code
-    //! to keep the loop running. The loop() method exits when this count drops
-    //! to 0 (and m_async_fns is empty).
+    //! ProxyServer) using the loop, plus a temporary reference held by the
+    //! async thread while it runs each cleanup function, plus any references
+    //! held by external code to keep the loop running. The loop() method exits
+    //! when this count drops to 0 (and m_async_fns is empty).
     int m_num_refs MP_GUARDED_BY(m_mutex) = 0;
 
-    //! Mutex and condition variable used to post tasks to event loop and async
-    //! thread.
+    //! Mutex guarding the reference count and async cleanup list.
     Mutex m_mutex;
+    //! Condition variable used to wake up the async thread when a cleanup
+    //! function is added or when loop() returns.
     std::condition_variable m_cv;
 
     //! Capnp IO context.
     kj::AsyncIoContext m_io_context;
+
+    //! Executor for the event loop thread. sync() uses it to run functions on
+    //! the event loop thread when called from other threads.
+    const kj::Executor& m_executor;
+
+    //! Promise that loop() waits on before returning. EventLoopRef::reset()
+    //! fulfills it when done() becomes true.
+    kj::PromiseCrossThreadFulfillerPair<void> m_stop_promise_fulfiller_pair;
 
     //! Capnp error handler. Needs to outlive m_task_set.
     LoggingErrorHandler m_error_handler{*this};
@@ -699,10 +740,23 @@ ProxyServerBase<Interface, Impl>::~ProxyServerBase()
 //! Context.thread parameter was passed, this method will run on the worker
 //! thread specified by the client. Otherwise it will run on the EventLoop
 //! thread, like other server methods without an assigned thread.
+//!
+//! Non-libmultiprocess clients can send destroy while other requests are
+//! running, so it is rejected in that case.
 template <typename Interface, typename Impl>
 void ProxyServerBase<Interface, Impl>::invokeDestroy()
 {
-    m_impl.reset();
+    // A destroy request with an mp.Context runs on a worker thread and is
+    // counted in m_active_calls itself.
+    const int self_count{std::this_thread::get_id() == m_context.loop->m_thread_id ? 0 : 1};
+    // Move m_impl out on the event loop thread, where serverInvoke checks it,
+    // and destroy it after returning to this thread.
+    std::shared_ptr<Impl> impl;
+    m_context.loop->sync([&] {
+        if (m_active_calls == self_count) impl = std::move(m_impl);
+    });
+    if (!impl) throw std::runtime_error("destroy called while other calls are in progress");
+    impl.reset();
     CleanupRun(m_context.cleanup_fns);
 }
 
@@ -803,7 +857,10 @@ kj::Promise<T> ProxyServer<Thread>::post(Fn&& fn)
     // the thread finishes executing. The self variable needs to be destroyed on
     // the event loop thread so it is freed in a sync() call below.
     auto self = thisCap();
-    auto ret = m_thread_ready.then([this, self = std::move(self), fn = std::forward<Fn>(fn), ready_fulfiller = kj::mv(ready.fulfiller), cancel_monitor_ptr = kj::mv(cancel_monitor_ptr)]() mutable {
+    // Fork the previous call's ready signal, so if this call is canceled before
+    // it is posted, the next call can still wait for it below.
+    auto prev_ready = kj::mv(m_thread_ready).fork();
+    auto ret = prev_ready.addBranch().then([this, self = std::move(self), fn = std::forward<Fn>(fn), ready_fulfiller = kj::mv(ready.fulfiller), cancel_monitor_ptr = kj::mv(cancel_monitor_ptr)]() mutable {
         auto result = kj::newPromiseAndFulfiller<T>(); // Signaled when fn() is called, with its return value.
         bool posted = m_thread_context.waiter->post([this, self = std::move(self), fn = std::forward<Fn>(fn), ready_fulfiller = kj::mv(ready_fulfiller), result_fulfiller = kj::mv(result.fulfiller), cancel_monitor_ptr = kj::mv(cancel_monitor_ptr)]() mutable {
             // Fulfill ready.promise now, as soon as the Waiter starts executing
@@ -851,7 +908,16 @@ kj::Promise<T> ProxyServer<Thread>::post(Fn&& fn)
         assert(posted);
         return kj::mv(result.promise);
     }).attach(kj::heap<CancelProbe>(cancel_monitor));
-    m_thread_ready = kj::mv(ready.promise);
+    // If this call is canceled while it is waiting for the previous call to
+    // start, the lambda above is destroyed along with ready_fulfiller, which
+    // rejects ready.promise. In that case the thread is still running or about
+    // to run the previous call, so make the next call wait for the previous
+    // call's ready signal instead. Letting the rejection through would fail the
+    // next call, and treating it as ready could post the next call while the
+    // thread is busy.
+    m_thread_ready = kj::mv(ready.promise).catch_([prev_ready = prev_ready.addBranch()](kj::Exception&&) mutable {
+        return kj::mv(prev_ready);
+    });
     return ret;
 }
 
@@ -981,6 +1047,10 @@ std::pair<ProxyServer<InitInterface>*, EventLoop::Connections::iterator> ServeSt
 
 //! Given listening socket identifier and an init object, handle incoming
 //! connections and requests by calling methods on the Init object.
+//!
+//! The listener does not hold an EventLoopRef, so the caller needs to hold
+//! one for as long as connections should be accepted. Otherwise the event
+//! loop exits after the last accepted connection is closed.
 template <typename InitInterface, typename InitImpl>
 void ListenConnections(EventLoop& loop, SocketId fd, InitImpl& init, std::optional<size_t> max_connections = std::nullopt)
 {

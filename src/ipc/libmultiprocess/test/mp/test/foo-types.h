@@ -24,6 +24,7 @@
 #include <mp/type-optional.h>
 #include <mp/type-pointer.h>
 #include <mp/type-set.h>
+#include <mp/type-stop-token.h>
 #include <mp/type-string.h>
 #include <mp/type-struct.h>
 #include <mp/type-threadmap.h>
@@ -37,6 +38,7 @@ namespace mp {
 namespace test {
 namespace messages {
 struct ExtendedCallback; // IWYU pragma: export
+struct FlatCallback; // IWYU pragma: export
 struct FooCallback; // IWYU pragma: export
 struct FooFn; // IWYU pragma: export
 struct FooInterface; // IWYU pragma: export
@@ -112,6 +114,45 @@ inline void CustomPassMessage(InvokeContext&,
     fn(mut);
     builder.setMessage(mut.message + " return");
 }
+
+inline void CustomBuildExtraParam(TypeList<int>, ClientInvokeContext& invoke_context, int&& value)
+{
+    auto& loop = *invoke_context.connection.m_loop;
+    if (loop.testing_hook_misc) loop.testing_hook_misc(value);
+}
+
+template <typename ServerContext>
+int CustomReadExtraParam(TypeList<int>, ServerContext&)
+{
+    return 1;
+}
+
+#ifndef __cpp_lib_jthread
+// Overloads for the test::StopToken replacement type, used when the standard
+// library doesn't provide std::stop_token. They work like the overloads in
+// mp/type-stop-token.h.
+template <>
+inline constexpr bool IsCancelParam<test::StopToken> = true;
+
+inline void CustomBuildExtraParam(TypeList<test::StopToken>, ClientInvokeContext& invoke_context, test::StopToken&& value)
+{
+    if (!value.stop_possible()) return;
+    invoke_context.register_cancel.emplace([token = std::move(value)](kj::Function<void()> cancel) -> kj::Own<void> {
+        return kj::heap<test::StopCallback<kj::Function<void()>>>(token, kj::mv(cancel));
+    });
+}
+
+template <typename ServerContext>
+test::StopToken CustomReadExtraParam(TypeList<test::StopToken>, ServerContext& server_context)
+{
+    if (!server_context.request_lock) return {};
+    assert(!server_context.cancel_fn);
+    test::StopSource source;
+    if (server_context.request_canceled) source.request_stop();
+    server_context.cancel_fn = [source]() mutable { source.request_stop(); };
+    return source.get_token();
+}
+#endif
 } // namespace mp
 
 #endif // MP_TEST_FOO_TYPES_H
