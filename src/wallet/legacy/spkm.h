@@ -15,7 +15,7 @@ struct MigrationData
     CExtKey master_key;
     std::vector<std::pair<std::string, int64_t>> watch_descs;
     std::vector<std::pair<std::string, int64_t>> solvable_descs;
-    std::vector<std::unique_ptr<DescriptorScriptPubKeyMan>> desc_spkms;
+    std::vector<std::pair<WalletDescriptor, FlatSigningProvider>> descs;
     std::shared_ptr<CWallet> watchonly_wallet{nullptr};
     std::shared_ptr<CWallet> solvable_wallet{nullptr};
 };
@@ -147,9 +147,9 @@ public:
      */
     std::unordered_set<CScript, SaltedSipHasher> GetNotMineScriptPubKeys() const;
 
-    /** Get the DescriptorScriptPubKeyMans (with private keys) that have the same scriptPubKeys as this LegacyDataSPKM.
+    /** Get the descriptors and private keys that have the same scriptPubKeys as this LegacyDataSPKM.
      * Does not modify this LegacyDataSPKM. */
-    std::optional<MigrationData> MigrateToDescriptor();
+    std::optional<MigrationData> GetDescriptors();
 };
 
 /** SigningProvider wrapper for LegacyDataSPKM that does not provide private keys. */
