@@ -117,7 +117,7 @@ class TorControlTest(BitcoinTestFramework):
         self.num_nodes = 1
 
     def next_port(self):
-        self._port_counter = getattr(self, '_port_counter', 0) + 1
+        self._port_counter = getattr(self, '_port_counter', -1) + 1
         return p2p_port(self.num_nodes + self._port_counter)
 
     def private_key_path(self):
