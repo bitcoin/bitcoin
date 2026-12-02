@@ -331,6 +331,18 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         # Because of the unclean shutdown above, indexes reset to the point we last committed them to disk.
         assert_equal(index_node.getindexinfo()['coinstatsindex']['best_block_height'], committed_height)
 
+        self.log.info("Test index restart after a reorg")
+        index_node.invalidateblock(index_node.getblockhash(committed_height - 1))
+        replacement_tip = self.generatetoaddress(index_node, 2, getnewdestination()[2], sync_fun=self.no_op)[-1]
+        index_node.invalidateblock(replacement_tip)
+        index_node.syncwithvalidationinterfacequeue()
+        assert_equal(index_node.getindexinfo()['coinstatsindex']['best_block_height'], index_node.getblockcount() + 1)
+        self.stop_node(1)
+        index_node.assert_start_raises_init_error(
+            extra_args=self.extra_args[1],
+            expected_msg="Error: A fatal internal error occurred, see debug.log for details: Failed to rewind coinstatsindex to a previous chain tip",
+        )  # TODO: Restart should use the parent stats preserved under their hash
+
 
 if __name__ == '__main__':
     CoinStatsIndexTest(__file__).main()
