@@ -53,22 +53,21 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
         DBKeys::DESTDATA, DBKeys::NAME, DBKeys::PURPOSE,
     });
 
-    return RunWithinTxn(new_db, "migration: write records to new db", [&legacy_db, &had_legacy_records, &SKIP_TYPES](DatabaseBatch& in_batch) {
-        for (const auto& [key, value] : legacy_db.m_records) {
-            DataStream ss_key{key};
-            std::string type;
-            ss_key >> type;
-            if (!had_legacy_records && DBKeys::LEGACY_TYPES.contains(type)) {
-                had_legacy_records = true;
-            }
-            if (SKIP_TYPES.contains(type)) {
-                continue;
-            }
-
-            if (!in_batch.Write(std::span{key}, std::span{value})) return false;
+    std::unique_ptr<DatabaseBatch> db_batch = new_db.MakeBatch();
+    for (const auto& [key, value] : legacy_db.m_records) {
+        DataStream ss_key{key};
+        std::string type;
+        ss_key >> type;
+        if (!had_legacy_records && DBKeys::LEGACY_TYPES.contains(type)) {
+            had_legacy_records = true;
         }
-        return true;
-    });
+        if (SKIP_TYPES.contains(type)) {
+            continue;
+        }
+
+        if (!db_batch->Write(std::span{key}, std::span{value})) return false;
+    }
+    return true;
 }
 
 bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_records)
@@ -113,9 +112,11 @@ std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str
     return res;
 }
 
-util::Result<void> LegacyWallet::ApplyMigrationData(WalletBatch& local_wallet_batch, MigrationData& data)
+util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
 {
     AssertLockHeld(cs_wallet);
+
+    WalletBatch local_wallet_batch(GetDatabase());
 
     LegacyDataSPKM* legacy_spkm = GetLegacyDataSPKM();
     if (!Assume(legacy_spkm)) {
@@ -191,7 +192,6 @@ util::Result<void> LegacyWallet::ApplyMigrationData(WalletBatch& local_wallet_ba
     std::unique_ptr<WalletBatch> watchonly_batch;
     if (data.watchonly_wallet) {
         watchonly_batch = std::make_unique<WalletBatch>(data.watchonly_wallet->GetDatabase());
-        if (!watchonly_batch->TxnBegin()) return util::Error{strprintf(_("Error: database transaction cannot be executed for wallet %s"), data.watchonly_wallet->GetName())};
         // Copy the next tx order pos to the watchonly wallet
         LOCK(data.watchonly_wallet->cs_wallet);
         data.watchonly_wallet->nOrderPosNext = nOrderPosNext;
@@ -204,7 +204,6 @@ util::Result<void> LegacyWallet::ApplyMigrationData(WalletBatch& local_wallet_ba
     std::unique_ptr<WalletBatch> solvables_batch;
     if (data.solvable_wallet) {
         solvables_batch = std::make_unique<WalletBatch>(data.solvable_wallet->GetDatabase());
-        if (!solvables_batch->TxnBegin()) return util::Error{strprintf(_("Error: database transaction cannot be executed for wallet %s"), data.solvable_wallet->GetName())};
         // Write the locator record. An empty locator is valid and triggers rescan on load.
         if (!solvables_batch->WriteBestBlock(best_block_locator)) {
             return util::Error{_("Error: Unable to write solvable wallet best block locator record")};
@@ -281,14 +280,6 @@ util::Result<void> LegacyWallet::ApplyMigrationData(WalletBatch& local_wallet_ba
         // However entires correspond to invalid or non-watched scripts that cannot be migrated
         if (!written && !not_migrated_dests.contains(dest)) {
             return util::Error{_("Error: Address book data in wallet cannot be identified to belong to migrated wallets")};
-        }
-    }
-
-    // Persist external wallets address book entries
-    for (auto& [wallet, batch] : wallets_vec) {
-        if (batch == &local_wallet_batch) continue; // Committing local_wallet_batch is done by the caller
-        if (!batch->TxnCommit()) {
-            return util::Error{strprintf(_("Error: Unable to write data to disk for wallet %s"), wallet->GetName())};
         }
     }
 
@@ -384,14 +375,12 @@ bool DoMigration(LegacyWallet& wallet, WalletContext& context, bilingual_str& er
     }
 
     // Add the descriptors to the wallet, remove the LegacyDataSPKM, and clean up transactions and address book data
-    return RunWithinTxn(wallet.GetDatabase(), /*process_desc=*/"apply migration process", [&](WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet){
-        if (auto res_migration = wallet.ApplyMigrationData(batch, *data); !res_migration) {
-            error = util::ErrorString(res_migration);
-            return false;
-        }
-        wallet.WalletLogPrintf("Wallet migration complete.");
-        return true;
-    });
+    if (auto res_migration = wallet.ApplyMigrationData(*data); !res_migration) {
+        error = util::ErrorString(res_migration);
+        return false;
+    }
+    wallet.WalletLogPrintf("Wallet migration complete.");
+    return true;
 }
 
 util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& wallet_name, const SecureString& passphrase, WalletContext& context, bool load_wallet)
