@@ -337,11 +337,7 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         index_node.invalidateblock(replacement_tip)
         index_node.syncwithvalidationinterfacequeue()
         assert_equal(index_node.getindexinfo()['coinstatsindex']['best_block_height'], index_node.getblockcount() + 1)
-        self.stop_node(1)
-        index_node.assert_start_raises_init_error(
-            extra_args=self.extra_args[1],
-            expected_msg="Error: A fatal internal error occurred, see debug.log for details: Failed to rewind coinstatsindex to a previous chain tip",
-        )  # TODO: Restart should use the parent stats preserved under their hash
+        self.restart_node(1, extra_args=self.extra_args[1])
 
 
 if __name__ == '__main__':
