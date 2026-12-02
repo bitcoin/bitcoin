@@ -37,6 +37,7 @@ pub fn lint_copyright_doc() -> LintResult {
                 "*.cmake*",
                 "*.cpp",
                 "*.h",
+                "*.mm",
                 "*.py",
                 "*.rc",
                 "*.rs",
