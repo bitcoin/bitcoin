@@ -9,15 +9,35 @@
 #include <core_io.h>
 #include <psbt.h>
 #include <util/strencodings.h>
-#include <util/subprocess.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 ExternalSigner::ExternalSigner(std::vector<std::string> command, std::string chain, std::string fingerprint, std::string name)
     : m_command{std::move(command)}, m_chain{std::move(chain)}, m_fingerprint{std::move(fingerprint)}, m_name{std::move(name)} {}
+
+static std::vector<std::string> SplitSignerCommand(const std::string& command)
+{
+    std::vector<std::string> args{1};
+    bool quoted{false};
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char c{command[i]};
+        if (quoted && c == '\\' && i + 1 < command.size() && (command[i + 1] == '"' || command[i + 1] == '\\')) {
+            args.back() += command[++i];
+        } else if (c == '"') {
+            quoted = !quoted;
+        } else if (!quoted && (c == ' ' || c == '\t')) {
+            args.emplace_back();
+        } else {
+            args.back() += c;
+        }
+    }
+    if (quoted) throw std::runtime_error("Unterminated quote in signer command");
+    return args;
+}
 
 std::vector<std::string> ExternalSigner::NetworkArg() const
 {
@@ -27,7 +47,8 @@ std::vector<std::string> ExternalSigner::NetworkArg() const
 bool ExternalSigner::Enumerate(const std::string& command, std::vector<ExternalSigner>& signers, const std::string& chain)
 {
     // Call <command> enumerate
-    std::vector<std::string> cmd_args = Cat(subprocess::util::split(command), {"enumerate"});
+    const std::vector<std::string> command_args{SplitSignerCommand(command)};
+    std::vector<std::string> cmd_args = Cat(command_args, {"enumerate"});
 
     const UniValue result = RunCommandParseJSON(cmd_args, "");
     if (!result.isArray()) {
@@ -62,7 +83,7 @@ bool ExternalSigner::Enumerate(const std::string& command, std::vector<ExternalS
         if (model_field.isStr() && model_field.getValStr() != "") {
             name += model_field.getValStr();
         }
-        signers.emplace_back(subprocess::util::split(command), chain, fingerprintStr, name);
+        signers.emplace_back(command_args, chain, fingerprintStr, name);
     }
     return true;
 }
