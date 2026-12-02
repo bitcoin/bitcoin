@@ -58,7 +58,7 @@ class BlocksXORTest(BitcoinTestFramework):
         self.start_node(0, extra_args=['-blocksxor=0'])
         # checklevel=2 -> verify block validity + undo data
         # nblocks=0    -> verify all blocks
-        node.verifychain(checklevel=2, nblocks=0)
+        assert node.verifychain(checklevel=2, nblocks=0)
         self.log.info("Check that blocks XOR key is recreated")
         assert_equal(node.read_xor_key(), NULL_BLK_XOR_KEY)
 
