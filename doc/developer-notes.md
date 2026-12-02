@@ -1241,8 +1241,10 @@ what data is returned from LevelDB queries.
 
 For reformatting and refactoring commits where the changes can be easily automated using a bash script, we use
 scripted-diff commits. The bash script is included in the commit message and our CI job checks that
-the result of the script is identical to the commit. This aids reviewers since they can verify that the script
-does exactly what it is supposed to do. It is also helpful for rebasing (since the same script can just be re-run
+the result of the script is identical to the commit. This aids quality assurance, because reviewers
+can (and should) review the same change from two angles: both the script and the code change itself.
+Reviewers should reject a script which is too complicated or which does not increase confidence in a change.
+It is also helpful for rebasing (since the same script can just be re-run
 on the new master commit).
 
 To create a scripted-diff:
@@ -1268,13 +1270,9 @@ test/lint/commit-script-check.sh origin/master..HEAD
 If you need to replace in multiple files, prefer `git ls-files` to `find` or globbing, and `git grep` to `grep`, to
 avoid changing files that are not under version control.
 
-For efficient replacement scripts, reduce the selection to the files that potentially need to be modified, so for
-example, instead of a blanket `git ls-files src | xargs sed -i s/apple/orange/`, use
-`git grep -l apple src | xargs sed -i s/apple/orange/`.
-
 Also, it is good to keep the selection of files as specific as possible — for example, replace only in directories where
-you expect replacements — because it reduces the risk that a rebase of your commit by re-running the script will
-introduce accidental changes.
+you expect replacements: `git grep -l apple src | xargs sed -i s/apple/orange/` — because it reduces the risk that a
+rebase of your commit by re-running the script will introduce accidental changes.
 
 Some good examples of scripted-diff:
 
