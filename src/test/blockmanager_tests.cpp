@@ -18,6 +18,8 @@
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 
+#include <utility>
+
 using kernel::CBlockFileInfo;
 using node::STORAGE_HEADER_BYTES;
 using node::BlockManager;
@@ -99,6 +101,60 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_scan_unlink_already_pruned_files, TestChain
     const int new_file_number{WITH_LOCK(chainman.GetMutex(), return new_tip->GetBlockPos().nFile)};
     const FlatFilePos new_pos(new_file_number, 0);
     BOOST_CHECK(!blockman.OpenBlockFile(new_pos, true).IsNull());
+}
+
+// Prune mode is required for FindFilesToPruneManual, and -prune=1 keeps automatic pruning disabled.
+struct PruneManualSetup : TestChain100Setup {
+    PruneManualSetup() : TestChain100Setup{ChainType::REGTEST, TestOpts{.extra_args = {"-prune=1"}}} {}
+};
+
+BOOST_FIXTURE_TEST_CASE(blockmanager_find_files_to_prune_manual, PruneManualSetup)
+{
+    auto& chainman{*Assert(m_node.chainman)};
+    auto& blockman{chainman.m_blockman};
+
+    auto close_current_file = [&]() {
+        LOCK(chainman.GetMutex());
+        const CBlockIndex* tip{chainman.ActiveChain().Tip()};
+        const int file{tip->GetBlockPos().nFile};
+        blockman.GetBlockFileInfo(file)->nSize = MAX_BLOCKFILE_SIZE;
+        return std::pair{tip, file};
+    };
+
+    // Distribute blocks across file0, file1, and file2, closing all three so the
+    // manual prune loop evaluates file2 alongside file0 and file1.
+    const auto [block_file0, file0] = close_current_file();
+    mineBlocks(1);
+    const auto [block_file1, file1] = close_current_file();
+    BOOST_REQUIRE_NE(file0, file1);
+    mineBlocks(1);
+    const auto [block_file2, file2] = close_current_file();
+    BOOST_REQUIRE_EQUAL(file2, file1 + 1);
+
+    const int prune_height{block_file1->nHeight};
+    BOOST_REQUIRE_EQUAL(block_file2->nHeight, prune_height + 1);
+
+    // File 2 already starts one block above the cutoff.
+    mineBlocks(MIN_BLOCKS_TO_KEEP - 1);
+
+    // FlushStateToDisk is the manual-pruning path used by the pruneblockchain RPC.
+    BlockValidationState state;
+    BOOST_CHECK(chainman.ActiveChainstate().FlushStateToDisk(state, FlushStateMode::NONE, prune_height));
+    BOOST_CHECK(state.IsValid());
+
+    LOCK(::cs_main);
+    for (const CBlockIndex* pruned : {block_file0, block_file1}) {
+        BOOST_CHECK(!(pruned->nStatus & (BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO)));
+        BOOST_CHECK_EQUAL(pruned->nFile, 0);
+        BOOST_CHECK_EQUAL(pruned->nDataPos, 0U);
+        BOOST_CHECK_EQUAL(pruned->nUndoPos, 0U);
+    }
+    BOOST_CHECK(block_file2->nStatus & BLOCK_HAVE_DATA);
+    BOOST_CHECK_EQUAL(block_file2->nFile, file2);
+
+    BOOST_CHECK_EQUAL(blockman.GetBlockFileInfo(file0)->nSize, 0U);
+    BOOST_CHECK_EQUAL(blockman.GetBlockFileInfo(file1)->nSize, 0U);
+    BOOST_CHECK_GT(blockman.GetBlockFileInfo(file2)->nSize, 0U);
 }
 
 BOOST_FIXTURE_TEST_CASE(blockmanager_block_data_availability, TestChain100Setup)
