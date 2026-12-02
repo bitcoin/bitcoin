@@ -214,6 +214,13 @@ JSONRPCRequest::JSONRPCRequest() : JSONRPCRequest{g_no_client} {}
 
 void JSONRPCRequest::parse(const UniValue& valRequest)
 {
+    // Reset the fields set by any earlier call, so that if this request fails
+    // to parse, its error reply does not carry over the id or version of a
+    // previous one, and it is not treated as a notification.
+    id = UniValue::VNULL;
+    m_json_version = JSONRPCVersion::V1_LEGACY;
+    m_notification = false;
+
     // Parse request
     if (!valRequest.isObject())
         throw JSONRPCError(RPC_INVALID_REQUEST, "Invalid Request object");
@@ -227,7 +234,6 @@ void JSONRPCRequest::parse(const UniValue& valRequest)
     }
 
     // Check for JSON-RPC 2.0 (default 1.1)
-    m_json_version = JSONRPCVersion::V1_LEGACY;
     const UniValue& jsonrpc_version = request.find_value("jsonrpc");
     if (!jsonrpc_version.isNull()) {
         if (!jsonrpc_version.isStr()) {
