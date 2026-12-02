@@ -38,6 +38,7 @@ addnode connect to a CJDNS address
 - Test passing -onlynet=onion without -proxy or -onion
 - Test passing -onlynet=onion with -onion=0 and with -noonion
 - Test passing unknown -onlynet
+- Test -onlynet as a deprecated alias of -outboundnet
 """
 
 import os
@@ -411,12 +412,12 @@ class ProxyTest(BitcoinTestFramework):
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info("Test passing invalid -onlynet=i2p without -i2psam raises expected init error")
-        self.nodes[1].extra_args = ["-onlynet=i2p"]
+        self.nodes[1].extra_args = ["-outboundnet=i2p"]
         msg = "Error: Outbound connections restricted to i2p (-onlynet=i2p) but -i2psam is not provided"
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info("Test passing invalid -onlynet=cjdns without -cjdnsreachable raises expected init error")
-        self.nodes[1].extra_args = ["-onlynet=cjdns"]
+        self.nodes[1].extra_args = ["-outboundnet=cjdns"]
         msg = "Error: Outbound connections restricted to CJDNS (-onlynet=cjdns) but -cjdnsreachable is not provided"
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
@@ -426,11 +427,11 @@ class ProxyTest(BitcoinTestFramework):
             "the proxy for reaching the Tor network is explicitly forbidden: -onion=0"
         )
         for arg in ["-onion=0", "-noonion"]:
-            self.nodes[1].extra_args = ["-onlynet=onion", arg]
+            self.nodes[1].extra_args = ["-outboundnet=onion", arg]
             self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info("Test passing -onlynet=onion without -proxy, -onion or -listenonion raises expected init error")
-        self.nodes[1].extra_args = ["-onlynet=onion", "-listenonion=0"]
+        self.nodes[1].extra_args = ["-outboundnet=onion", "-listenonion=0"]
         msg = (
             "Error: Outbound connections restricted to Tor (-onlynet=onion) but the proxy for "
             "reaching the Tor network is not provided: none of -proxy, -onion or -listenonion is given"
@@ -438,12 +439,18 @@ class ProxyTest(BitcoinTestFramework):
         self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 
         self.log.info("Test passing -onlynet=onion without -proxy or -onion but with -listenonion=1 is ok")
-        self.start_node(1, extra_args=["-onlynet=onion", "-listenonion=1"])
+        self.start_node(1, extra_args=["-outboundnet=onion", "-listenonion=1"])
         self.stop_node(1)
+
+        self.log.info("Test -onlynet as a deprecated alias of -outboundnet, with the networks of both combined")
+        self.start_node(1, extra_args=["-onlynet=ipv4", "-outboundnet=ipv6"])
+        reachable = {n["name"]: n["reachable"] for n in self.nodes[1].getnetworkinfo()["networks"]}
+        assert_equal(reachable, {"ipv4": True, "ipv6": True, "onion": False, "i2p": False, "cjdns": False})
+        self.stop_node(1, expected_stderr="Warning: Option '-onlynet' is deprecated and will be removed in a future release. Use '-outboundnet' instead.")
 
         self.log.info("Test unknown and removed network names are rejected by -onlynet")
         for network in ["abc", "tor"]:
-            self.nodes[1].extra_args = [f"-onlynet={network}"]
+            self.nodes[1].extra_args = [f"-outboundnet={network}"]
             msg = f"Error: Unknown network specified in -onlynet: '{network}'"
             self.nodes[1].assert_start_raises_init_error(expected_msg=msg)
 

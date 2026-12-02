@@ -154,7 +154,7 @@ class AddrSelfAnnouncementTest(BitcoinTestFramework):
 
     def test_externalip_bypasses_onlynet(self):
         self.log.info("Test that -externalip onion is advertised despite -onlynet=ipv4")
-        self.restart_node(0, extra_args=["-onlynet=ipv4", f"-externalip={ONION_ADDR}"])
+        self.restart_node(0, extra_args=["-outboundnet=ipv4", f"-externalip={ONION_ADDR}"])
 
         netinfo = self.nodes[0].getnetworkinfo()
 

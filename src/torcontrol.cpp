@@ -13,6 +13,7 @@
 #include <net.h>
 #include <netaddress.h>
 #include <netbase.h>
+#include <node/net_args.h>
 #include <random.h>
 #include <tinyformat.h>
 #include <util/check.h>
@@ -477,7 +478,7 @@ void TorController::get_socks_cb(TorControlConnection& _conn, const TorControlRe
     Proxy addrOnion = Proxy(resolved, /*tor_stream_isolation=*/ true);
     SetProxy(NET_ONION, addrOnion);
 
-    const auto onlynets = gArgs.GetArgs("-onlynet");
+    const auto onlynets = node::GetOutboundNetArgs(gArgs);
 
     const bool onion_allowed_by_onlynet{
         onlynets.empty() ||
