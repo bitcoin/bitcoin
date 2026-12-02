@@ -74,13 +74,13 @@ bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_record
 
     WalletLogPrintf("Migrating wallet storage database from BerkeleyDB to SQLite.");
 
-    if (m_database->Format() == "sqlite") {
+    if (GetDatabase().Format() == "sqlite") {
         error = _("Error: This wallet already uses SQLite");
         return false;
     }
 
     // Get all of the records for DB type migration
-    std::unique_ptr<DatabaseBatch> batch = m_database->MakeBatch();
+    std::unique_ptr<DatabaseBatch> batch = GetDatabase().MakeBatch();
     std::unique_ptr<DatabaseCursor> cursor = batch->GetNewCursor();
     std::vector<std::pair<SerializeData, SerializeData>> records;
     if (!cursor) {
@@ -107,7 +107,7 @@ bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_record
     }
 
     // Create a temporary database next to the original db file
-    const fs::path db_file = fsbridge::AbsPathJoin(GetWalletDir(), fs::PathFromString(m_database->Filename()));
+    const fs::path db_file = fsbridge::AbsPathJoin(GetWalletDir(), fs::PathFromString(GetDatabase().Filename()));
     const std::string new_db_name = strprintf("%s_sqlite_%d.tmp", MigrationFilePrefix(*this), GetTime());
     const fs::path tmp_wallet_path = fs::path{db_file.parent_path()} / fs::PathFromString(new_db_name);
     // Refuse any existing path, not just an existing database (all that require_create checks), so cleanup only
@@ -163,8 +163,8 @@ bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_record
     // atomically replaced by a directory, the original db is erased first in that case. The original db is a single
     // file, so if Erase() fails nothing was removed, and returning false is still correct.
     if (db_file == dst_wallet_dir) {
-        Assume(m_database->Files().size() == 1);
-        if (auto res{m_database->Erase()}; !res) return remove_tmp_and_fail(util::ErrorString(res));
+        Assume(GetDatabase().Files().size() == 1);
+        if (auto res{GetDatabase().Erase()}; !res) return remove_tmp_and_fail(util::ErrorString(res));
     }
 
     // From here on, the original db may have been erased or replaced. Never return false after this point, as the
