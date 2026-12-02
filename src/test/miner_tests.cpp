@@ -49,6 +49,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace util::hex_literals;
@@ -160,6 +161,15 @@ void MinerTestingSetup::TestPackageSelection(const CScript& scriptPubKey, const 
     BOOST_REQUIRE(block_template);
     CBlock block{block_template->getBlock()};
     BOOST_REQUIRE_EQUAL(block.vtx.size(), 1U);
+
+    // waitNext() returns nullptr when stop is requested from another thread,
+    // whether the request comes before or during the wait.
+    {
+        interfaces::StopSource stop_source;
+        std::thread stopper{[&] { stop_source.request_stop(); }};
+        BOOST_REQUIRE(block_template->waitNext({.timeout = MillisecondsDouble::max()}, stop_source.get_token()) == nullptr);
+        stopper.join();
+    }
 
     // waitNext() on an empty mempool should return nullptr because there is no better template
     auto should_be_nullptr = block_template->waitNext({.timeout = MillisecondsDouble{0}, .fee_threshold = 1});

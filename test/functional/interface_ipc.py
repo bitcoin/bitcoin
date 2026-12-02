@@ -101,10 +101,9 @@ class IPCInterfaceTest(BitcoinTestFramework):
         asyncio.run(capnp.run(async_routine()))
 
     def run_unclean_disconnect_test(self):
-        """Test behavior when disconnecting during an IPC call that later
-        returns a non-null interface pointer. This used to cause a crash as
-        reported https://github.com/bitcoin/bitcoin/issues/34250, but now just
-        results in a cancellation log message"""
+        """Test behavior when disconnecting during an IPC call. This used to
+        cause a crash as reported https://github.com/bitcoin/bitcoin/issues/34250,
+        but now cancels the call, which interrupts the wait"""
         node = self.nodes[0]
         self.log.info("Running disconnect during BlockTemplate.waitNext")
         timeout = self.rpc_timeout * 1000.0
@@ -123,17 +122,14 @@ class IPCInterfaceTest(BitcoinTestFramework):
             with node.assert_debug_log(expected_msgs=["BlockTemplate.waitNext", "IPC server post request"], timeout=2):
                 promise = template.waitNext(ctx, waitoptions)
                 await asyncio.sleep(0.1)
-            disconnected_log_check.enter_context(node.assert_debug_log(expected_msgs=["IPC server: socket disconnected", "canceled while executing"], timeout=2))
+            disconnected_log_check.enter_context(node.assert_debug_log(expected_msgs=["IPC server: socket disconnected", "canceled while executing", "interrupted (canceled)"], timeout=2))
             del promise
 
         asyncio.run(capnp.run(async_routine()))
 
-        # Wait for socket disconnected log message, then generate a block to
-        # cause the waitNext() call to return a new template. Look for a
-        # canceled IPC log message after waitNext returns.
-        with node.assert_debug_log(expected_msgs=["interrupted (canceled)"], timeout=2):
-            disconnected_log_check.close()
-            self.generate(node, 1)
+        # The disconnect cancels the waitNext() request, which interrupts the
+        # wait, so it returns without a new block.
+        disconnected_log_check.close()
 
     def run_thread_busy_test(self):
         """Test behavior when sending multiple calls to the same server thread
