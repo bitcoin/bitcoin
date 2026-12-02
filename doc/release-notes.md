@@ -54,8 +54,15 @@ Notable changes
 ### Net
 
 - #36716 net: only use the select error set while connecting
+- #36800 net: parse NAT-PMP result code as 16-bit BE in PCP fallback
 - #36818 seeds: drop 21.ninja as a makeseeds source
 - #36894 net_processing: set fDisconnect instead of calling DisconnectNode
+- #36997 seeds: add fish.foo as a makeseeds source
+- #37098 chainparams: Replace achownodes.xyz with achownodes.org
+
+### Indexes
+
+- #36948 indexes: Save progress on early flushes
 
 ### Mempool
 
@@ -79,15 +86,22 @@ Notable changes
 - #35765 depends: keep local source archives in WORK_PATH
 - #36889 cmake: Switch include_directories -> target_include_directories
 - #36927 build: remove *dev* errors from dev-mode
+- #37008 cmake: Always disable install_name_tool search in macOS cross-builds
+- #37103 depends, qt: Add missing <stdlib.h> for getenv
 
 ### Test
 
 - #36405 test: look for the wtxid in p2p_blocksonly
 - #36406 test: make p2p_orphan_handling's never-requested checks able to fail
+- #36447 test: Misc fixes for pending validation events races
 - #36617 test: Fix intermittent issue in p2p_orphan_handling.py
 - #36982 test: handle mainnet logs in combine_logs.py
 - #37010 test: fix no-immediate-response check in p2p_orphan_handling.py
 - #37011 test: fix input check of bumped tx in wallet_spend_unconfirmed.py
+- #37051 test: fix block file integrity check in feature_blocksxor.py
+- #37047 fuzz: unpoison argc/argv in LLVMFuzzerInitialize under MSan
+- #37110 test: fix ineffective checks in rpc_psbt.py
+- #37172 test: fix unloaded wallet check in -getinfo test
 
 ### Doc
 
@@ -96,6 +110,7 @@ Notable changes
 
 ### CI
 
+- #35774 ci: test cross-built macos arm64 binaries
 - #36701 ci: Disable tests on ARM32 in GHA yaml
 
 ### Misc
@@ -110,23 +125,29 @@ Thanks to everyone who directly contributed to this release:
 
 - 0xB10C
 - Antoine Poinsot
+- Ava Chow
 - Cory Fields
 - David Gumberg
 - Eugene Siegel
+- Fabian Jahr
 - fametrano
 - fanquake
 - Hennadii Stepanov
 - jeanpablo
 - Jorge Espada
 - jurraca
+- LakshyaBagani
+- Lőrinc
 - maflcko
 - marcofleon
+- naturalflavo
 - nervana21
-- Lőrinc
 - Pieter Wuille
+- Rahad Bhuiya
 - Ryan Ofsky
 - Sebastian Falbesoner
 - Sjors Provoost
+- Will Clark
 - Vasil Dimov
 
 As well as to everyone that helped with translations on
