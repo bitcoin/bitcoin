@@ -4,6 +4,7 @@
 
 #include <common/bloom.h>
 
+#include <crypto/siphash.h>
 #include <hash.h>
 #include <primitives/transaction.h>
 #include <random.h>
@@ -168,8 +169,20 @@ bool CBloomFilter::IsRelevantAndUpdate(const CTransaction& tx)
     return false;
 }
 
-CRollingBloomFilter::CRollingBloomFilter(const unsigned int nElements, const double fpRate)
+/** Construct a hasher with a new random key. */
+static CSipHasher RandomHasher()
 {
+    FastRandomContext rng;
+    return {rng.rand64(), rng.rand64()};
+}
+
+CRollingBloomFilter::CRollingBloomFilter(const unsigned int nElements, const double fpRate) : m_hasher{RandomHasher()}
+{
+    /* All positions of an item follow from its 64-bit hash, so an item whose hash equals that of
+     * an item in the filter is always a false positive. Require 2^64 to be at least 256 times
+     * nElements / fpRate, which keeps that far less likely than the requested false positive
+     * rate. */
+    Assert(nElements / fpRate <= 0x1.0p56);
     double logFpRate = log(fpRate);
     /* The optimal number of hash functions is log(fpRate) / log(0.5), but
      * restrict it to the range 1-50. */
@@ -192,13 +205,6 @@ CRollingBloomFilter::CRollingBloomFilter(const unsigned int nElements, const dou
      * These bits are stored in separate integers: position P corresponds to bit
      * (P & 63) of the integers data[(P >> 6) * 2] and data[(P >> 6) * 2 + 1]. */
     data.resize(CeilDiv(nFilterBits, 64u) << 1);
-    reset();
-}
-
-/* Similar to CBloomFilter::Hash */
-static inline uint32_t RollingBloomHash(unsigned int nHashNum, uint32_t nTweak, std::span<const unsigned char> vDataToHash)
-{
-    return MurmurHash3(nHashNum * 0xFBA4C795 + nTweak, vDataToHash);
 }
 
 void CRollingBloomFilter::insert(std::span<const unsigned char> vKey)
@@ -221,34 +227,35 @@ void CRollingBloomFilter::insert(std::span<const unsigned char> vKey)
     }
     nEntriesThisGeneration++;
 
+    /* There are 64 positions for every two integers in data. */
+    const uint64_t positions{uint64_t{data.size()} * 32};
+    /* The item's positions are drawn from a generator that is seeded with the hash of the item. */
+    InsecureRandomContext rng{CSipHasher{m_hasher}.Write(vKey).Finalize()};
     for (int n = 0; n < nHashFuncs; n++) {
-        uint32_t h = RollingBloomHash(n, nTweak, vKey);
-        int bit = h & 0x3F;
-        /* FastMod works with the upper bits of h, so it is safe to ignore that the lower bits of h are already used for bit. */
-        uint32_t pos = FastRange32(h, data.size());
-        /* The lowest bit of pos is ignored, and set to zero for the first bit, and to one for the second. */
-        data[pos & ~1U] = (data[pos & ~1U] & ~(uint64_t{1} << bit)) | (uint64_t(nGeneration & 1)) << bit;
-        data[pos | 1] = (data[pos | 1] & ~(uint64_t{1} << bit)) | (uint64_t(nGeneration >> 1)) << bit;
+        const uint64_t pos{FastRange64(rng.rand64(), positions)};
+        const int bit{int(pos & 0x3F)};
+        const uint64_t idx{(pos >> 6) * 2};
+        data[idx] = (data[idx] & ~(uint64_t{1} << bit)) | uint64_t(nGeneration & 1) << bit;
+        data[idx + 1] = (data[idx + 1] & ~(uint64_t{1} << bit)) | uint64_t(nGeneration >> 1) << bit;
     }
 }
 
 bool CRollingBloomFilter::contains(std::span<const unsigned char> vKey) const
 {
+    const uint64_t positions{uint64_t{data.size()} * 32};
+    InsecureRandomContext rng{CSipHasher{m_hasher}.Write(vKey).Finalize()};
     for (int n = 0; n < nHashFuncs; n++) {
-        uint32_t h = RollingBloomHash(n, nTweak, vKey);
-        int bit = h & 0x3F;
-        uint32_t pos = FastRange32(h, data.size());
-        /* If the relevant bit is not set in either data[pos & ~1] or data[pos | 1], the filter does not contain vKey */
-        if (!(((data[pos & ~1U] | data[pos | 1]) >> bit) & 1)) {
-            return false;
-        }
+        const uint64_t pos{FastRange64(rng.rand64(), positions)};
+        const uint64_t idx{(pos >> 6) * 2};
+        /* If the relevant bit is not set in either integer, the filter does not contain vKey. */
+        if ((((data[idx] | data[idx + 1]) >> (pos & 0x3F)) & 1) == 0) return false;
     }
     return true;
 }
 
 void CRollingBloomFilter::reset()
 {
-    nTweak = FastRandomContext().rand<unsigned int>();
+    m_hasher = RandomHasher();
     nEntriesThisGeneration = 0;
     nGeneration = 1;
     std::fill(data.begin(), data.end(), 0);
