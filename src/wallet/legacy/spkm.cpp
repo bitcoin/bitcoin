@@ -510,7 +510,7 @@ std::unordered_set<CScript, SaltedSipHasher> LegacyDataSPKM::GetNotMineScriptPub
     return spks;
 }
 
-std::optional<MigrationData> LegacyDataSPKM::MigrateToDescriptor()
+std::optional<MigrationData> LegacyDataSPKM::GetDescriptors()
 {
     LOCK(cs_KeyStore);
     if (m_storage.IsLocked()) {
@@ -549,12 +549,6 @@ std::optional<MigrationData> LegacyDataSPKM::MigrateToDescriptor()
         keyid_it++;
     }
 
-    WalletBatch batch(m_storage.GetDatabase());
-    if (!batch.TxnBegin()) {
-        LogWarning("Error generating descriptors for migration, cannot initialize db transaction");
-        return std::nullopt;
-    }
-
     // keyids is now all non-HD keys. Each key will have its own combo descriptor
     for (const CKeyID& keyid : keyids) {
         CKey key;
@@ -581,10 +575,12 @@ std::optional<MigrationData> LegacyDataSPKM::MigrateToDescriptor()
         CHECK_NONFATAL(descs.size() == 1); // It shouldn't be possible to have an invalid or multipath descriptor
         WalletDescriptor w_desc(std::move(descs.at(0)), creation_time, 0, 0, 0);
 
-        // Make the DescriptorScriptPubKeyMan and get the scriptPubKeys
+        // Get the scriptPubKeys
         provider.keys.emplace(key.GetPubKey().GetID(), key);
-        auto desc_spk_man = DescriptorScriptPubKeyMan::CreateFromMigration(m_storage, batch, w_desc, /*keypool_size=*/0, provider);
-        auto desc_spks = desc_spk_man->GetScriptPubKeys();
+        std::vector<CScript> desc_spks;
+        FlatSigningProvider outprov;
+        bool expanded = w_desc.descriptor->Expand(0, provider, desc_spks, outprov, nullptr);
+        Assert(expanded);
 
         // Remove the scriptPubKeys from our current set
         for (const CScript& spk : desc_spks) {
@@ -593,7 +589,7 @@ std::optional<MigrationData> LegacyDataSPKM::MigrateToDescriptor()
             assert(IsMine(spk));
         }
 
-        out.desc_spkms.push_back(std::move(desc_spk_man));
+        out.descs.emplace_back(std::move(w_desc), provider);
     }
 
     // Handle HD keys by using the CHDChains
@@ -636,19 +632,23 @@ std::optional<MigrationData> LegacyDataSPKM::MigrateToDescriptor()
             uint32_t chain_counter = std::max((i == 1 ? chain.nInternalChainCounter : chain.nExternalChainCounter), (uint32_t)0);
             WalletDescriptor w_desc(std::move(descs.at(0)), 0, 0, chain_counter, 0);
 
-            // Make the DescriptorScriptPubKeyMan and get the scriptPubKeys
+            // Get the scriptPubKeys
             provider.keys.emplace(master_key.key.GetPubKey().GetID(), master_key.key);
-            auto desc_spk_man = DescriptorScriptPubKeyMan::CreateFromMigration(m_storage, batch, w_desc, /*keypool_size=*/0, provider);
-            auto desc_spks = desc_spk_man->GetScriptPubKeys();
+            for (uint32_t j = 0; j < chain_counter; ++j) {
+                std::vector<CScript> desc_spks;
+                FlatSigningProvider outprov;
+                bool expanded = w_desc.descriptor->Expand(j, provider, desc_spks, outprov, nullptr);
+                Assert(expanded);
 
-            // Remove the scriptPubKeys from our current set
-            for (const CScript& spk : desc_spks) {
-                size_t erased = spks.erase(spk);
-                assert(erased == 1);
-                assert(IsMine(spk));
+                // Remove the scriptPubKeys from our current set
+                for (const CScript& spk : desc_spks) {
+                    size_t erased = spks.erase(spk);
+                    assert(erased == 1);
+                    assert(IsMine(spk));
+                }
             }
 
-            out.desc_spkms.push_back(std::move(desc_spk_man));
+            out.descs.emplace_back(std::move(w_desc), provider);
         }
     }
     // Add the current master seed to the migration data
@@ -715,11 +715,13 @@ std::optional<MigrationData> LegacyDataSPKM::MigrateToDescriptor()
                 keys.keys.emplace(key.GetPubKey().GetID(), key);
             }
             WalletDescriptor w_desc(std::move(desc), creation_time, 0, 0, 0);
-            auto desc_spk_man = DescriptorScriptPubKeyMan::CreateFromMigration(m_storage, batch, w_desc, /*keypool_size=*/0, keys);
-            auto desc_spks_set = desc_spk_man->GetScriptPubKeys();
-            desc_spks.insert(desc_spks.end(), desc_spks_set.begin(), desc_spks_set.end());
 
-            out.desc_spkms.push_back(std::move(desc_spk_man));
+            // Get the scriptPubKeys
+            FlatSigningProvider outprov;
+            bool expanded = w_desc.descriptor->Expand(0, keys, desc_spks, outprov, nullptr);
+            Assert(expanded);
+
+            out.descs.emplace_back(std::move(w_desc), keys);
         }
 
         // Remove the scriptPubKeys from our current set
@@ -783,12 +785,6 @@ std::optional<MigrationData> LegacyDataSPKM::MigrateToDescriptor()
         }
 
         out.solvable_descs.emplace_back(desc->ToString(), creation_time);
-    }
-
-    // Finalize transaction
-    if (!batch.TxnCommit()) {
-        LogWarning("Error generating descriptors for migration, cannot commit db transaction");
-        return std::nullopt;
     }
 
     return out;

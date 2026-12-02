@@ -104,7 +104,7 @@ std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str
         return std::nullopt;
     }
 
-    std::optional<MigrationData> res = legacy_spkm->MigrateToDescriptor();
+    std::optional<MigrationData> res = legacy_spkm->GetDescriptors();
     if (res == std::nullopt) {
         error = _("Error: Unable to produce descriptors for this legacy wallet. Make sure to provide the wallet's passphrase if it is encrypted.");
         return std::nullopt;
@@ -125,7 +125,7 @@ util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
     }
 
     // Note: when the legacy wallet has no spendable scripts, it must be empty at the end of the process.
-    bool has_spendable_material = !data.desc_spkms.empty() || data.master_key.key.IsValid();
+    bool has_spendable_material = !data.descs.empty() || data.master_key.key.IsValid();
 
     // Get all invalid or non-watched scripts that will not be migrated
     std::set<CTxDestination> not_migrated_dests;
@@ -134,27 +134,25 @@ util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
         if (ExtractDestination(script, dest)) not_migrated_dests.emplace(dest);
     }
 
-    // When the legacy wallet has no spendable scripts, the main wallet will be empty, leaving its script cache empty as well.
-    // The watch-only and/or solvable wallet(s) will contain the scripts in their respective caches.
-    if (!data.desc_spkms.empty()) Assume(GetCachedSPKsSize() != 0);
-    if (!data.watch_descs.empty()) Assume(data.watchonly_wallet->GetCachedSPKsSize() != 0);
-    if (!data.solvable_descs.empty()) Assume(data.solvable_wallet->GetCachedSPKsSize() != 0);
-
-    for (auto& desc_spkm : data.desc_spkms) {
-        if (m_spk_managers.contains(desc_spkm->GetID())) {
-            return util::Error{_("Error: Duplicate descriptors created during migration. Your wallet may be corrupted.")};
-        }
-        uint256 id = desc_spkm->GetID();
-        AddScriptPubKeyMan(id, std::move(desc_spkm));
-    }
-
     // Remove the LegacyDataSPKM from memory
     m_spk_managers.erase(legacy_spkm->GetID());
     m_external_spk_managers.clear();
     m_internal_spk_managers.clear();
 
-    // Setup new descriptors (only if we are migrating any key material)
+    // Set the descriptors flag
     SetWalletFlagWithDB(local_wallet_batch, WALLET_FLAG_DESCRIPTORS | WALLET_FLAG_LAST_HARDENED_XPUB_CACHED);
+
+    for (auto& [w_desc, provider] : data.descs) {
+        if (GetDescriptorScriptPubKeyMan(w_desc)) {
+            return util::Error{_("Error: Duplicate descriptors created during migration. Your wallet may be corrupted.")};
+        }
+        auto res = AddWalletDescriptor(w_desc, provider, /*label=*/std::nullopt, /*internal=*/false);
+        if (!res) {
+            return util::Error{util::ErrorString(res)};
+        }
+    }
+
+    // Setup new descriptors (only if we are migrating any key material)
     if (has_spendable_material && !IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
         // Use the existing master key if we have it
         if (data.master_key.key.IsValid()) {

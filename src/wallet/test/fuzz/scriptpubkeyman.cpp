@@ -334,16 +334,16 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
         );
     }
 
-    auto result{legacy_data.MigrateToDescriptor()};
+    auto result{legacy_data.GetDescriptors()};
     assert(result);
     if ((add_hd_chain && version >= legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT) || (!add_hd_chain && add_inactive_hd_chain)) {
         added_chains *= 2;
     }
     size_t added_size{keys.size() + added_chains};
     if (added_script > 0) {
-        assert(result->desc_spkms.size() >= added_size);
+        assert(result->descs.size() >= added_size);
     } else {
-        assert(result->desc_spkms.size() == added_size);
+        assert(result->descs.size() == added_size);
     }
     if (watch_only) assert(!result->watch_descs.empty());
     if (!result->solvable_descs.empty()) assert(added_script > 0);
