@@ -48,6 +48,7 @@ from test_framework.psbt import (
     PSBT_IN_FINAL_SCRIPTWITNESS,
     PSBT_OUT_MUSIG2_PARTICIPANT_PUBKEYS,
     PSBT_OUT_PROPRIETARY,
+    PSBT_OUT_TAP_INTERNAL_KEY,
     PSBT_OUT_TAP_TREE,
     PSBT_OUT_SCRIPT,
 )
@@ -1515,19 +1516,23 @@ class PSBTTest(BitcoinTestFramework):
         self.log.info("Test that walletprocesspsbt both updates and signs a non-updated psbt containing Taproot inputs")
         addr = self.nodes[0].getnewaddress("", "bech32m")
         utxo = self.create_outpoints(self.nodes[0], outputs=[{addr: 1}])[0]
-        psbt = self.nodes[0].createpsbt([utxo], [{self.nodes[0].getnewaddress(): 0.9999}])
+        psbt = self.nodes[0].createpsbt([utxo], [{self.nodes[0].getnewaddress("", "bech32m"): 0.9999}])
         signed = self.nodes[0].walletprocesspsbt(psbt)
         rawtx = signed["hex"]
         self.nodes[0].sendrawtransaction(rawtx)
         self.generate(self.nodes[0], 1)
 
-        # Make sure tap tree is not in psbt
-        parsed_psbt = PSBT.from_base64(psbt)
+        # Make sure tap tree is not in psbt for a key-path-only taproot output
+        signed_psbt = signed["psbt"]
+        parsed_psbt = PSBT.from_base64(signed_psbt)
+        assert PSBT_OUT_TAP_INTERNAL_KEY in parsed_psbt.o[0].map
         assert PSBT_OUT_TAP_TREE not in parsed_psbt.o[0].map
-        assert "taproot_tree" not in self.nodes[0].decodepsbt(psbt)["outputs"][0]
+        decoded_output = self.nodes[0].decodepsbt(signed_psbt)["outputs"][0]
+        assert "taproot_internal_key" in decoded_output
+        assert "taproot_tree" not in decoded_output
         parsed_psbt.make_blank()
-        comb_psbt = self.nodes[0].combinepsbt([psbt, parsed_psbt.to_base64()])
-        assert_equal(comb_psbt, psbt)
+        comb_psbt = self.nodes[0].combinepsbt([signed_psbt, parsed_psbt.to_base64()])
+        assert_equal(comb_psbt, signed_psbt)
 
         self.log.info("Test walletprocesspsbt raises if an invalid sighashtype is passed")
         assert_raises_rpc_error(-8, "'all' is not a valid sighash parameter.", self.nodes[0].walletprocesspsbt, psbt=psbt, sighashtype="all")
