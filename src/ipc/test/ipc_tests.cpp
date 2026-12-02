@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <interfaces/init.h>
+#include <interfaces/types.h>
 #include <ipc/capnp/mining.capnp.h>
 #include <ipc/capnp/protocol.h>
 #include <interfaces/ipc.h>
@@ -15,6 +16,7 @@
 #include <ipc/types.h>
 
 #include <test/util/common.h>
+#include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <tinyformat.h>
 #include <util/log.h>
@@ -124,6 +126,19 @@ void IpcPipeTest()
     auto script1{CScript() << OP_11};
     auto script2{foo->passScript(script1)};
     BOOST_CHECK_EQUAL(HexStr(script1), HexStr(script2));
+
+    // Test: a method taking a `StopToken` extra parameter can be canceled by
+    // requesting stop from another thread. The client call is interrupted,
+    // which this test's event loop logs instead of throwing.
+    {
+        // Exchange thread maps so the server can run the call on a worker thread.
+        foo->initThreadMap();
+        ASSERT_DEBUG_LOG("LOG1: IPC client method call interrupted by cancel.");
+        interfaces::StopSource stop_source;
+        std::thread stopper{[&] { stop_source.request_stop(); }};
+        foo->waitCancel(stop_source.get_token());
+        stopper.join();
+    }
 
     // Test cleanup: disconnect and join thread
     foo.reset();
