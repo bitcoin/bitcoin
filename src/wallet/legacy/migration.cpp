@@ -39,7 +39,7 @@ static std::string MigrationFilePrefix(CWallet& wallet)
     return fs::PathToString(legacy_wallet_path.filename());
 }
 
-static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& new_db, bool& had_legacy_records)
+static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& new_db, bool& had_legacy_records, const std::unordered_set<std::string>& additional_skip)
 {
     had_legacy_records = false;
 
@@ -52,6 +52,7 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
         // Address book types that will be explicitly inserted
         DBKeys::DESTDATA, DBKeys::NAME, DBKeys::PURPOSE,
     });
+    SKIP_TYPES.insert(additional_skip.begin(), additional_skip.end());
 
     std::unique_ptr<DatabaseBatch> db_batch = new_db.MakeBatch();
     for (const auto& [key, value] : legacy_db.m_records) {
@@ -83,7 +84,7 @@ bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_record
     }
 
     // Copy records into the new DB that descriptor wallets expect to be the same
-    const bool written = CopyMigrationRecords(GetBDBRODatabase(), *new_db, had_legacy_records);
+    const bool written = CopyMigrationRecords(GetBDBRODatabase(), *new_db, had_legacy_records, {});
     if (!written) {
         error = strprintf(_("Error: Unable to write records into the new database for wallet '%s'"), GetName());
         return false;
@@ -176,11 +177,6 @@ util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
         }
     }
 
-    // Get best block locator so that we can copy it to the watchonly and solvables
-    // Note: The best block locator was introduced in #152 so ancient wallets do not have it
-    CBlockLocator best_block_locator;
-    (void)local_wallet_batch.ReadBestBlock(best_block_locator);
-
     // Update m_txos to match the descriptors remaining in this wallet
     m_txos.clear();
     RefreshAllTXOs();
@@ -190,22 +186,10 @@ util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
     std::unique_ptr<WalletBatch> watchonly_batch;
     if (data.watchonly_wallet) {
         watchonly_batch = std::make_unique<WalletBatch>(data.watchonly_wallet->GetDatabase());
-        // Copy the next tx order pos to the watchonly wallet
-        LOCK(data.watchonly_wallet->cs_wallet);
-        data.watchonly_wallet->nOrderPosNext = nOrderPosNext;
-        watchonly_batch->WriteOrderPosNext(data.watchonly_wallet->nOrderPosNext);
-        // Write the locator record. An empty locator is valid and triggers rescan on load.
-        if (!watchonly_batch->WriteBestBlock(best_block_locator)) {
-            return util::Error{_("Error: Unable to write watchonly wallet best block locator record")};
-        }
     }
     std::unique_ptr<WalletBatch> solvables_batch;
     if (data.solvable_wallet) {
         solvables_batch = std::make_unique<WalletBatch>(data.solvable_wallet->GetDatabase());
-        // Write the locator record. An empty locator is valid and triggers rescan on load.
-        if (!solvables_batch->WriteBestBlock(best_block_locator)) {
-            return util::Error{_("Error: Unable to write solvable wallet best block locator record")};
-        }
     }
     for (const auto& [_pos, wtx] : wtxOrdered) {
         // Check it is the watchonly wallet's
@@ -302,32 +286,34 @@ bool DoMigration(LegacyWallet& wallet, WalletContext& context, bilingual_str& er
 
     // Create the watchonly and solvable wallets if necessary
     if (data->watch_descs.size() > 0 || data->solvable_descs.size() > 0) {
-        DatabaseOptions options;
-        options.require_existing = false;
-        options.require_create = true;
-        options.require_format = DatabaseFormat::SQLITE;
-
-        WalletContext empty_context;
-        empty_context.args = context.args;
-
-        // Make the wallets
-        options.create_flags = WALLET_FLAG_DISABLE_PRIVATE_KEYS | WALLET_FLAG_BLANK_WALLET | WALLET_FLAG_DESCRIPTORS;
-        if (wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE)) {
-            options.create_flags |= WALLET_FLAG_AVOID_REUSE;
-        }
-        if (wallet.IsWalletFlagSet(WALLET_FLAG_KEY_ORIGIN_METADATA)) {
-            options.create_flags |= WALLET_FLAG_KEY_ORIGIN_METADATA;
-        }
-
-        const auto fn_create_wallet = [&context, &options, &empty_context, load_on_startup](const std::string& wallet_name,
+        const auto fn_create_wallet = [&context, load_on_startup, &wallet](const std::string& wallet_name,
                                                                            std::vector<WalletDescriptor>& descs_to_import,
                                                                            std::shared_ptr<CWallet>& out_wallet, bilingual_str& error) {
             try {
                 std::unique_ptr<WalletDatabase> database = MakeInMemoryWalletDatabase();
+
+                bool dummy{false};
+                CopyMigrationRecords(wallet.GetBDBRODatabase(), *database, dummy, {DBKeys::MASTER_KEY});
+
+                {
+                    // Update flags with descriptors and disable private keys before loading
+                    WalletBatch batch(*database);
+                    std::optional<uint64_t> flags = batch.ReadWalletFlags();
+                    if (!flags) {
+                        flags.emplace(0);
+                    }
+                    *flags |= WALLET_FLAG_DESCRIPTORS | WALLET_FLAG_DISABLE_PRIVATE_KEYS;
+                    batch.WriteWalletFlags(*flags);
+                }
+
+                WalletContext empty_context;
+                empty_context.args = context.args;
+
                 std::vector<bilingual_str> warnings;
-                out_wallet = CWallet::CreateNew(empty_context, wallet_name, std::move(database), options.create_flags, /*born_encrypted=*/false, error, warnings);
+                bilingual_str load_error;
+                out_wallet = CWallet::LoadExisting(empty_context, wallet_name, std::move(database), load_error, warnings);
                 if (!out_wallet) {
-                    error = strprintf(_("Error: Failed to create new wallet '%s'"), wallet_name);
+                    error = strprintf(_("Error: Failed to create new wallet '%s': %s"), wallet_name, load_error);
                     return false;
                 }
                 LOCK(out_wallet->cs_wallet);
