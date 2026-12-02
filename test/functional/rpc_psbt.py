@@ -1445,8 +1445,10 @@ class PSBTTest(BitcoinTestFramework):
         joined_decoded = self.nodes[0].decodepsbt(joined)
         assert_equal(len(joined_decoded['inputs']), 4)
         assert_equal(len(joined_decoded['outputs']), 2)
-        assert "final_scriptwitness" not in joined_decoded['inputs'][3]
-        assert "final_scriptSig" not in joined_decoded['inputs'][3]
+        # joining must drop the final scripts of psbt2's input; inputs are shuffled, so check all
+        for joined_input in joined_decoded['inputs']:
+            assert "final_scriptwitness" not in joined_input
+            assert "final_scriptSig" not in joined_input
 
         # Check that joining shuffles the inputs and outputs
         # 10 attempts should be enough to get a shuffled join
