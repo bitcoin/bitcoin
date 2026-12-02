@@ -6,19 +6,160 @@
 #define MP_TEST_FOO_H
 
 #include <cassert>
+#include <condition_variable>
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <memory_resource>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <set>
+#include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
+#include <version>
+
+#ifdef __cpp_lib_jthread
+#include <stop_token>
+#endif
 
 namespace mp {
 namespace test {
+
+#ifdef __cpp_lib_jthread
+//! Token types used by the cancellation tests. They are the standard types
+//! where the standard library provides them.
+using StopToken = std::stop_token;
+using StopSource = std::stop_source;
+template <typename Fn>
+class StopCallback : public std::stop_callback<Fn>
+{
+public:
+    using std::stop_callback<Fn>::stop_callback;
+};
+#else
+//! Minimal replacement for std::stop_token and related types, for standard
+//! libraries that don't provide them, like libc++ 19. It shows how an
+//! application can make its own token type cancelable, see the
+//! CustomBuildExtraParam and CustomReadExtraParam overloads in foo-types.h.
+//! Unlike std::stop_token, stop stays possible after every source is
+//! destroyed.
+class StopState
+{
+public:
+    struct Callback
+    {
+        virtual void run() = 0;
+
+    protected:
+        //! Not virtual because callbacks are never deleted through this type.
+        ~Callback() = default;
+    };
+
+    bool requestStop()
+    {
+        std::unique_lock<std::mutex> lock{m_mutex};
+        if (m_stopped) return false;
+        m_stopped = true;
+        while (!m_callbacks.empty()) {
+            m_running = m_callbacks.front();
+            m_callbacks.pop_front();
+            m_running_thread = std::this_thread::get_id();
+            lock.unlock();
+            m_running->run();
+            lock.lock();
+            m_running = nullptr;
+            m_cv.notify_all();
+        }
+        return true;
+    }
+
+    //! Register callback, or run it now if stop was already requested.
+    void add(Callback& callback)
+    {
+        {
+            const std::lock_guard<std::mutex> lock{m_mutex};
+            if (!m_stopped) {
+                m_callbacks.push_back(&callback);
+                return;
+            }
+        }
+        callback.run();
+    }
+
+    //! Unregister callback. If it is running on another thread, wait for it to
+    //! return. If it is running on this thread, it is destroying itself.
+    void remove(Callback& callback)
+    {
+        std::unique_lock<std::mutex> lock{m_mutex};
+        m_callbacks.remove(&callback);
+        if (m_running == &callback && m_running_thread != std::this_thread::get_id()) {
+            m_cv.wait(lock, [&] { return m_running != &callback; });
+        }
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    bool m_stopped{false};
+    std::list<Callback*> m_callbacks;
+    Callback* m_running{nullptr};
+    std::thread::id m_running_thread;
+};
+
+class StopToken
+{
+public:
+    StopToken() = default;
+    explicit StopToken(std::shared_ptr<StopState> state) : m_state{std::move(state)} {}
+    bool stop_possible() const { return m_state != nullptr; }
+    bool stop_requested() const
+    {
+        if (!m_state) return false;
+        const std::lock_guard<std::mutex> lock{m_state->m_mutex};
+        return m_state->m_stopped;
+    }
+    std::shared_ptr<StopState> m_state;
+};
+
+class StopSource
+{
+public:
+    StopToken get_token() const { return StopToken{m_state}; }
+    bool request_stop() { return m_state->requestStop(); }
+
+private:
+    std::shared_ptr<StopState> m_state{std::make_shared<StopState>()};
+};
+
+template <typename Fn>
+class StopCallback final : private StopState::Callback
+{
+public:
+    template <typename F>
+    StopCallback(const StopToken& token, F&& fn) : m_state{token.m_state}, m_fn{std::forward<F>(fn)}
+    {
+        if (m_state) m_state->add(*this);
+    }
+    ~StopCallback()
+    {
+        if (m_state) m_state->remove(*this);
+    }
+    StopCallback(const StopCallback&) = delete;
+    StopCallback& operator=(const StopCallback&) = delete;
+
+private:
+    void run() override { m_fn(); }
+    std::shared_ptr<StopState> m_state;
+    Fn m_fn;
+};
+#endif
+
+template <typename Fn>
+StopCallback(const StopToken&, Fn) -> StopCallback<Fn>;
 
 //! Hash function used to test std::unordered_set with a custom hash.
 struct FooHash
@@ -80,6 +221,17 @@ public:
     virtual int callExtended(int arg) = 0;
 };
 
+//! C++ class wrapped by the FlatCallback capnp interface, which inherits its
+//! call method from the CallbackBase capnp interface. Unlike ExtendedCallback,
+//! there is no C++ base class corresponding to the capnp base interface.
+class FlatCallback
+{
+public:
+    virtual ~FlatCallback() = default;
+    virtual int call(int arg) = 0;
+    virtual int callExtended(int arg) = 0;
+};
+
 class FooInit
 {
 };
@@ -101,6 +253,7 @@ public:
     int value() override { return m_value; }
     int m_value;
 };
+
 class FooImplementation
 {
 public:
@@ -117,6 +270,7 @@ public:
     void saveCallback(std::shared_ptr<FooCallback> callback) { m_callback = std::move(callback); }
     int callbackSaved(int arg) { return m_callback->call(arg); }
     int callbackExtended(ExtendedCallback& callback, int arg) { return callback.callExtended(arg); }
+    int callbackFlat(FlatCallback& callback, int arg) { return callback.call(arg) + callback.callExtended(arg); }
     FooCustom passCustom(FooCustom foo) { return foo; }
     FooEmpty passEmpty(FooEmpty foo) { return foo; }
     FooData passData(FooData foo) { return foo; }
@@ -125,6 +279,9 @@ public:
     FooEnum passEnum(FooEnum foo) { return foo; }
     double passDouble(double value) { return value; }
     int passFn(std::function<int()> fn) { return fn(); }
+    int passExtra(int arg, int extra) { return arg + extra; }
+    int passExtras(int arg, int first, int second) { return arg + first * 10 + second; }
+    bool passStopToken(StopToken stop_token) { return stop_token.stop_possible(); }
     std::vector<FooDataRef> passDataPointers(std::vector<FooDataRef> values) { return values; }
     std::vector<std::unique_ptr<Bar>> listBars(int n)
     {
@@ -138,8 +295,14 @@ public:
     void callFnAsync() { assert(m_fn); m_fn(); }
     int callIntFnAsync(int arg) { assert(m_int_fn); return m_int_fn(arg); }
     FooMessage callMessageAsync() { assert(m_fn); m_fn(); return {}; }
+    void callCancelFnAsync(StopToken stop_token)
+    {
+        assert(m_stop_fn);
+        m_stop_fn(std::move(stop_token));
+    }
     std::function<void()> m_fn;
     std::function<int(int)> m_int_fn;
+    std::function<void(StopToken)> m_stop_fn;
 };
 
 } // namespace test
