@@ -949,6 +949,15 @@ bool WalletBatch::EraseAddressData(const CTxDestination& dest)
     return m_batch->ErasePrefix(prefix);
 }
 
+std::optional<uint64_t> WalletBatch::ReadWalletFlags()
+{
+    uint64_t flags;
+    if (m_batch->Read(DBKeys::FLAGS, flags)) {
+        return flags;
+    }
+    return std::nullopt;
+}
+
 bool WalletBatch::WriteWalletFlags(const uint64_t flags)
 {
     return WriteIC(DBKeys::FLAGS, flags);

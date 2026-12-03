@@ -238,6 +238,7 @@ public:
     //! Write the current wallet client features to the LAST_DECRYPTED_FEATURES record
     [[nodiscard]] bool WriteLastDecryptedFeatures();
 
+    [[nodiscard]] std::optional<uint64_t> ReadWalletFlags();
     bool WriteWalletFlags(uint64_t flags);
 
     //! Begin a new transaction
