@@ -67,7 +67,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         snapshot_node.restorewallet("w", "backup_w.dat")
         assert_equal(snapshot_node.getbalance(), 0)
 
-        loading_error = f"Wallet loading failed. Error loading wallet. Wallet requires blocks to be downloaded, and software does not currently support loading wallets while blocks are being downloaded out of order when using assumeutxo snapshots. Wallet should be able to load successfully after node sync reaches height {SNAPSHOT_BASE_HEIGHT}"
+        loading_error = "Wallet loading failed. Error loading wallet. Wallet requires blocks to be downloaded, but historical blocks are unavailable after loading an assumeutxo snapshot. Restart with -reindex to rebuild from genesis."
         assert_raises_rpc_error(-4, loading_error, snapshot_node.restorewallet, "w2", "backup_w2.dat")
 
         snapshot_node.createwallet("w1", disable_private_keys=True)
@@ -80,15 +80,17 @@ class AssumeutxoTest(BitcoinTestFramework):
             "timestamp": timestamp,
             "label": "Descriptor import test",
         }])
-        expected_error = f"Rescan failed for descriptor with timestamp {timestamp}. There was an error reading a block from time {block_info['time']}, which is after or within 7200 seconds of key creation, and could contain transactions pertaining to the desc. As a result, transactions and coins using this desc may not appear in the wallet. This error is likely caused by an in-progress assumeutxo background sync. Check logs or getchainstates RPC for assumeutxo background sync progress and try again later."
+        expected_error = f"Rescan failed for descriptor with timestamp {timestamp}. There was an error reading a block from time {block_info['time']}, which is after or within 7200 seconds of key creation, and could contain transactions pertaining to the desc. As a result, transactions and coins using this desc may not appear in the wallet. This error is caused by historical blocks that are unavailable after loading an assumeutxo snapshot. Restart with -reindex to rebuild them."
         assert_equal(result[0]['error']['message'], expected_error)
 
-        rescan_error = "Failed to rescan unavailable blocks likely due to an in-progress assumeutxo background sync. Check logs or getchainstates RPC for assumeutxo background sync progress and try again later."
+        rescan_error = "Failed to rescan historical blocks that are unavailable after loading an assumeutxo snapshot. Restart with -reindex to rebuild them."
         assert_raises_rpc_error(-1, rescan_error, w1.rescanblockchain, 100)
 
         self.connect_nodes(0, 1)
         self.sync_blocks(nodes=(source, snapshot_node))
         assert_equal(snapshot_node.get_wallet_rpc("w").getbalance(), 34)
+        assert_raises_rpc_error(-4, loading_error, snapshot_node.restorewallet, "w2_retry", "backup_w2.dat")
+        assert_raises_rpc_error(-1, rescan_error, w1.rescanblockchain, 100)
 
 
 if __name__ == '__main__':
