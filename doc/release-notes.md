@@ -1,18 +1,22 @@
-# Dash Core version v24.0.3
+# Dash Core version v24.0.5
 
-This is a new patch version release with bug fixes, most of them for edge
-cases, across governance, CoinJoin, masternodes, the wallet, the GUI and RPC.
+This is a new patch version release. It changes how nodes treat transactions
+with an InstantSend lock when the mempool is full, and raises the default
+mempool size limit.
 
-Like v24.0.0, v24.0.1 and v24.0.2, this release carries the `v24` network
-upgrade (hard fork), which is **mandatory** for all nodes: every node must run
-v24.0.0 or later before the hard fork activates. Upgrading to v24.0.3 is
-recommended for all nodes. The upgrade itself and everything else introduced
-in v24 are described in the
+Like v24.0.0 to v24.0.3, this release carries the `v24` network upgrade (hard
+fork), which is **mandatory** for all nodes: every node must run v24.0.0 or
+later before the hard fork activates. Upgrading to v24.0.5 is recommended for
+all nodes, and strongly recommended for masternodes, miners, exchanges and
+payment processors. There is no v24.0.4 release: v24.0.5 takes its place. The
+upgrade itself and everything else introduced in v24 are described in the
 [v24.0.0 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.0.md),
 the fixes for `v24` activation in the
 [v24.0.1 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.1.md),
-and the memory leak fix in the
-[v24.0.2 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.2.md).
+the memory leak fix in the
+[v24.0.2 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.2.md),
+and further fixes in the
+[v24.0.3 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.3.md).
 
 Please report bugs using the issue tracker at GitHub:
 
@@ -27,18 +31,21 @@ shut down (which might take a few minutes for older versions), then run the
 installer (on Windows) or just copy over /Applications/Dash-Qt (on Mac) or
 dashd/dash-qt (on Linux).
 
-Upgrading from v24.0.0, v24.0.1 or v24.0.2 needs no further steps. If you are
-upgrading from v23.1.x or older, read "How to Upgrade" in the
+Upgrading from v24.0.0, v24.0.1, v24.0.2 or v24.0.3 needs no further steps,
+with one exception: a masternode that sets `-maxmempool` below 500 refuses to
+start (see "Mempool size limit" below). Remove the setting or raise it to at
+least 500 before upgrading. If you are upgrading from v23.1.x or older, read
+"How to Upgrade" in the
 [v24.0.0 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.0.md)
 first: the first start migrates the address, spent and timestamp indexes, and
 some settings changed.
 
 ## Downgrade warning
 
-### Downgrade to v24.0.0, v24.0.1 or v24.0.2
+### Downgrade to v24.0.0, v24.0.1, v24.0.2 or v24.0.3
 
-Downgrading to v24.0.0, v24.0.1 or v24.0.2 is possible and needs no special
-steps.
+Downgrading to v24.0.0, v24.0.1, v24.0.2 or v24.0.3 is possible and needs no
+special steps.
 
 ### Downgrade to a version < v24.0.0
 
@@ -48,78 +55,43 @@ activation has caveats. See "Downgrade warning" in the
 
 # Release Notes
 
-## Governance
+## InstantSend-locked transactions in a full mempool
 
-- Create Proposal dialog (Qt): the payment window is now based on the chosen
-  superblocks instead of the time the proposal was created. Previously, a
-  payment could come at a different superblock than the one chosen, or be
-  missed. The dialog also no longer offers superblocks whose voting deadline
-  has passed. (#8154)
-- Hardened the cache of governance votes that arrive before their object.
-  (#8122)
+- A node now keeps a transaction with an InstantSend lock in its mempool when
+  the mempool is full, along with the unconfirmed transactions it spends from.
+  Previously a full mempool evicted transactions by feerate alone, so it could
+  evict a locked transaction, and the node then dropped the lock as well.
+  (#8199)
+- A node now keeps an InstantSend lock when its transaction leaves the mempool
+  for any reason. The lock stays until the transaction is ChainLocked or a
+  conflicting transaction is. A second lock on an input that already has one
+  is not stored. (#8199)
+- A transaction whose InstantSend lock is already known is accepted below the
+  mempool's rolling minimum feerate. The minimum relay fee still applies.
+  (#8199)
+- Because locked transactions are no longer evicted, the mempool can grow past
+  `-maxmempool` when locked transactions alone need more room. To bound this,
+  a masternode stops signing InstantSend locks for unconfirmed transactions
+  while locked transactions take up more than 250 MB of its mempool (half of
+  the default `-maxmempool`, or half of its own limit if that is lower).
+  Transactions left out are locked once they are mined. ChainLocks are not
+  affected. While the mempool holds a large backlog of locked transactions,
+  new transactions may therefore get their InstantSend lock only when they
+  are mined. (#8199)
+- A lock that a node dropped before it was upgraded is not recovered by the
+  upgrade.
 
-## Reindex and indexes
+## Mempool size limit
 
-- The node now flushes all of its databases once a reindex completes, so an
-  unclean stop right after a reindex no longer needs another reindex. A node
-  that already fails to start for this reason needs one more reindex. (#8103)
-- Fixed index startup after an unclean stop with `-addressindex`,
-  `-spentindex` or `-timestampindex`. (#8047)
+- The default `-maxmempool` is now 500 MB, up from 300 MB. Unused mempool
+  memory is shared with the UTXO cache, so a node running with the defaults
+  can use up to 200 MB more memory than before. A node that is short on memory
+  can set `-maxmempool` lower, unless it is a masternode.
+- Masternodes must not use a stricter relay policy than the default, and that
+  check follows the new default: a masternode started with `-maxmempool` below
+  500 refuses to start.
 
-## Wallet
-
-- Mnemonic validation now checks every BIP39 checksum bit, so mnemonics with
-  an invalid checksum are refused instead of creating or restoring a different
-  wallet. Existing wallet files are not affected, but such a mnemonic can no
-  longer be used to restore one. (#8111)
-- Fixed a race in block-filter rescans (`-blockfilterindex`) that could miss
-  transactions when descriptors changed during the rescan. (#8139)
-
-## CoinJoin
-
-- Masternodes check participants' signatures against the final mixing
-  transaction. (#7815)
-- A participant with several unsigned inputs is now counted once when choosing
-  whose collateral to charge. (#8116)
-- Mixing clients reject queue announcements with an invalid denomination, as
-  masternodes already do. (#7955)
-
-## Masternodes, quorums and sporks
-
-- Nodes now keep the final quorum commitment with the most signers. (#8085)
-- A signature share dropped because the pending queue was full is requested
-  again. (#7994)
-- Spork updates signed within the same second are now accepted by other
-  nodes. (#8127)
-- Re-signing an InstantSend or ChainLock request restarts the signing
-  session's timeout. (#8203)
-- Quorum lists used for ChainLocks and InstantSend are now cached only for the
-  active chain, so a node no longer needs a restart to accept ChainLocks after
-  some reorgs. (#8102)
-
-## GUI
-
-- Address book, Coin Control, options dialog, PSBT dialog, CoinJoin send tab,
-  shared masternode dialogs, wallet migration, proposal list, traffic graph and
-  overview page fixes. (#8123, #8124)
-
-## RPC
-
-- Quorum RPCs reject quorum types outside 0..255 instead of truncating them.
-  (#7954)
-- `masternode payments`, `masternode winners`, `getspecialtxes`,
-  `verifyislock`, `getaddressdeltas`, `evodb verify`/`repair` and
-  `getblockheaders`: argument handling, range checks and locking fixes.
-  (#8118, #8125)
-- `getdeploymentinfo` and REST `/deploymentinfo` now return an error for
-  blocks that are not fully validated. (#8098)
-
-## Contrib
-
-- Fixed the OpenRC init script, `contrib/zmq/zmq_sub.py` on Python 3.14 and
-  IPv6 handling in `contrib/qos/tc.sh`. (#8109)
-
-# v24.0.3 Change log
+# v24.0.5 Change log
 
 See detailed [set of changes][set-of-changes].
 
@@ -135,6 +107,7 @@ As well as everyone that submitted issues and reviewed pull requests.
 
 These releases are considered obsolete. Old release notes can be found here:
 
+- [v24.0.3](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.3.md) released Nov/23/2026
 - [v24.0.2](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.2.md) released Nov/14/2026
 - [v24.0.1](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.1.md) released Nov/13/2026
 - [v24.0.0](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.0.md) released Nov/5/2026
@@ -206,4 +179,4 @@ These releases are considered obsolete. Old release notes can be found here:
 - [v0.10.x](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-0.10.0.md) released Sep/25/2014
 - [v0.9.x](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-0.9.0.md) released Mar/13/2014
 
-[set-of-changes]: https://github.com/dashpay/dash/compare/v24.0.2...dashpay:v24.0.3
+[set-of-changes]: https://github.com/dashpay/dash/compare/v24.0.3...dashpay:v24.0.5
