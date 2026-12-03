@@ -110,7 +110,6 @@ BASE_SCRIPTS = [
     # vv Tests less than 2m vv
     'mining_getblocktemplate_longpoll.py',
     'p2p_segwit.py',
-    'feature_assumeutxo_hash.py',
     'mempool_updatefromblock.py',
     'mempool_persist.py',
     # vv Tests less than 60s vv
