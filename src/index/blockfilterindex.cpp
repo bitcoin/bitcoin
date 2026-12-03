@@ -257,9 +257,13 @@ bool BlockFilterIndex::Write(const BlockFilter& filter, uint32_t block_height, c
     value.second.header = filter_header;
     value.second.pos = m_next_filter_pos;
 
-    m_db->Write(index_util::DBHeightKey(block_height), value);
-
     m_next_filter_pos.nPos += bytes_written;
+    {
+        CDBBatch batch(*m_db);
+        batch.Write(index_util::DBHeightKey(block_height), value);
+        batch.Write(DB_FILTER_POS, m_next_filter_pos);
+        m_db->WriteBatch(batch); // Persist the height entry and next position atomically
+    }
     return true;
 }
 
@@ -275,10 +279,6 @@ bool BlockFilterIndex::CustomRemove(const interfaces::BlockInfo& block)
         return false;
     }
 
-    // The latest filter position gets written in Commit by the call to the BaseIndex::Rewind.
-    // But since this creates new references to the filter, the position should get updated here
-    // atomically as well in case Commit fails.
-    batch.Write(DB_FILTER_POS, m_next_filter_pos);
     m_db->WriteBatch(batch);
 
     if (DBVal entry; index_util::LookUpOne(*m_db, {*Assert(block.prev_hash), block.height - 1}, entry)) {
