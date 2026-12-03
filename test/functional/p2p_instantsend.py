@@ -378,6 +378,8 @@ class InstantSendTest(DashTestFramework):
         self.log.info("Then one paying less than twice that is relayed but not locked")
         # The small node's rolling fee floor is still up from filling its mempool, so it does not take these
         skipped_id = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1, fee_rate=1)
+        # Kept for the transaction spending it below
+        self.nodes[0].lockunspent(False, [{"txid": skipped_id, "vout": 0}])
         # Kept out of blocks until the masternode has locked it, see below
         retry_id = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1, fee_rate=1)
         self.nodes[0].prioritisetransaction(retry_id, -COIN)
@@ -395,6 +397,10 @@ class InstantSendTest(DashTestFramework):
             if not_signed(txid):
                 break
             locked_ids.append(txid)
+        # Its lock has to wait for its parent's, which comes only after both are mined
+        child_value = self.nodes[0].getrawtransaction(skipped_id, True)["vout"][0]["value"] - Decimal("0.0001")
+        child_raw = self.nodes[0].createrawtransaction([{"txid": skipped_id, "vout": 0}], {self.nodes[0].getnewaddress(): child_value})
+        child_id = self.nodes[0].sendrawtransaction(self.nodes[0].signrawtransactionwithwallet(child_raw)["hex"])
         self.bump_mocktime(30)
         self.sync_mempools(others)
         for node in others:
@@ -410,7 +416,7 @@ class InstantSendTest(DashTestFramework):
         self.bump_mocktime(10 * 60 + 1)
         self.generate(self.nodes[0], 1, sync_fun=self.sync_blocks)
         self.wait_until(lambda: all(node.getrawtransaction(mined_id, True)["instantlock_internal"]
-                                    for node in others for mined_id in [txid, skipped_id]))
+                                    for node in others for mined_id in [txid, skipped_id, child_id]))
         assert_equal(sorted(mn.getrawmempool()), sorted(locked_ids + [retry_id]))
 
         self.log.info("Once the locked transactions are mined, it locks one it left out for its fee before that is mined")

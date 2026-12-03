@@ -457,7 +457,10 @@ void InstantSendSigner::ProcessTx(const CTransaction& tx, bool fRetroactive, con
     // block after we retroactively locked all transactions.
     if (!IsInstantSendMempoolSigningEnabled() && !fRetroactive) return;
 
-    if (!fRetroactive) {
+    // A mined transaction takes up none of the mempool and is always locked. One whose lock had
+    // to wait for its parent's is retried without fRetroactive.
+    const bool mined{!m_mempool.exists(tx.GetHash()) && m_isman.IsMinedNonLocked(tx.GetHash())};
+    if (!fRetroactive && !mined) {
         const auto lock_fee{GetLockFeeFloor()};
         // A transaction left out here is offered again once the feerate asked falls (see
         // LockFeeFloorFell), so it need not be retried until then
