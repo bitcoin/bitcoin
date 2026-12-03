@@ -77,6 +77,7 @@ class GetBlockFilterTest(BitcoinTestFramework):
         assert_equal(self.nodes[1].getbestblockhash(), tip)
         self.sync_blocks()
         assert_is_hex_string(self.nodes[0].getblockfilter(tip)['filter'])
+        assert_raises_rpc_error(-32603, "Filter not found. This error is unexpected and indicates index corruption.", self.nodes[0].getblockfilter, chain0_hashes[1])  # TODO: The stale filter must remain available after restart
 
         # Test getblockfilter fails on node without compact block filter index
         self.restart_node(0, extra_args=["-blockfilterindex=0"])
