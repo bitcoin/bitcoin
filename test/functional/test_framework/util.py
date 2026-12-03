@@ -497,7 +497,7 @@ class PortSeed:
     n = None
 
 def p2p_port(n):
-    assert n <= MAX_NODES
+    assert n < MAX_NODES
     return PORT_MIN + n + (MAX_NODES * PortSeed.n) % (PORT_RANGE - 1 - MAX_NODES)
 
 
