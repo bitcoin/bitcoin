@@ -9,10 +9,7 @@
 #include <consensus/params.h>
 #include <kernel/messagestartchars.h>
 #include <primitives/block.h>
-#include <uint256.h>
 #include <util/chaintype.h>
-#include <util/check.h>
-#include <util/hash_type.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -21,17 +18,6 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-
-struct AssumeutxoHash : public BaseHash<uint256> {
-    explicit AssumeutxoHash(const uint256& hash) : BaseHash(hash) {}
-};
-
-/** Hardcoded UTXO-set commitment checked during ordinary IBD. */
-struct AssumeutxoData {
-    int height;                         //!< Block height of the commitment.
-    AssumeutxoHash hash_serialized;     //!< Expected serialized UTXO-set hash.
-    uint256 blockhash;                  //!< Expected block at `height`.
-};
 
 /**
  * Holds various statistics on transactions within a chain. Used to estimate
@@ -101,7 +87,6 @@ public:
     const std::vector<uint8_t>& FixedSeeds() const { return vFixedSeeds; }
     const HeadersSyncParams& HeadersSync() const { return m_headers_sync_params; }
 
-    const AssumeutxoData& Assumeutxo() const { return *Assert(m_assumeutxo_data); }
     const ChainTxData& TxData() const { return chainTxData; }
 
     /**
@@ -173,7 +158,6 @@ protected:
     std::vector<uint8_t> vFixedSeeds;
     bool fDefaultConsistencyChecks;
     bool m_is_mockable_chain;
-    std::optional<AssumeutxoData> m_assumeutxo_data;
     ChainTxData chainTxData;
     HeadersSyncParams m_headers_sync_params;
 
