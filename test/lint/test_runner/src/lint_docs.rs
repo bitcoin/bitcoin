@@ -34,6 +34,7 @@ pub fn lint_copyright_doc() -> LintResult {
                 "ls-files",
                 "--full-name",
                 "--",
+                "*.capnp",
                 "*.cmake*",
                 "*.cpp",
                 "*.h",
