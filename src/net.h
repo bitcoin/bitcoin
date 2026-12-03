@@ -1562,6 +1562,9 @@ private:
      */
     bool AlreadyConnectedToAddress(const CNetAddr& addr) const EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
 
+    /** Number of inbound connections, not counting those already marked for disconnection. */
+    int CountInboundPeers(bool tx_relay_only) const EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
+
     /**
      * Try to find an inbound connection to evict.
      * @param[in] evict_tx_relay_peer_only  Whether to only select full relay peers for eviction
