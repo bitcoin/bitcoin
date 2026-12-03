@@ -5,6 +5,8 @@
 #include <addresstype.h>
 #include <blockfilter.h>
 #include <chain.h>
+#include <consensus/validation.h>
+#include <index/base.h>
 #include <index/blockfilterindex.h>
 #include <interfaces/chain.h>
 #include <key.h>
@@ -22,6 +24,7 @@
 #include <uint256.h>
 #include <util/check.h>
 #include <validation.h>
+#include <validationinterface.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -166,6 +169,12 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, TestChain100Setup)
         CheckFilterLookups(filter_index, block_index, chainB_last_header, m_node.chainman->m_blockman);
     }
 
+    // Keep the locator at chain B's tip while chain A overwrites its height entry
+    auto& chainstate{Assert(m_node.chainman)->ActiveChainstate()};
+    const auto current_tip{[&] { return Assert(WITH_LOCK(::cs_main, return chainstate.m_chain.Tip())); }};
+    const auto* old_tip{current_tip()};
+    chainstate.ForceFlushStateToDisk();
+
     // Check that filters for stale blocks on A can be retrieved.
     chainA_last_header = last_header;
     for (size_t i = 0; i < 2; i++) {
@@ -226,6 +235,17 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, TestChain100Setup)
     filter_hashes.clear();
 
     filter_index.Interrupt();
+    StopIndex(filter_index, m_node);
+
+    // Restore chainstate to the flushed tip without rolling back the index writes
+    BlockValidationState state;
+    BOOST_REQUIRE(chainstate.InvalidateBlock(state, current_tip()->pprev));
+    BOOST_REQUIRE(chainstate.ActivateBestChain(state));
+    BOOST_REQUIRE_EQUAL(current_tip(), old_tip);
+    m_node.validation_signals->SyncWithValidationInterfaceQueue(); // Deliver reconnect notifications before registering the restarted index
+
+    BOOST_REQUIRE(!filter_index.Init()); // TODO: Initialization must recover the locator header from its hash entry
+    BOOST_REQUIRE_EQUAL(filter_index.GetSummary().best_block_hash, old_tip->GetBlockHash());
     StopIndex(filter_index, m_node);
 }
 
