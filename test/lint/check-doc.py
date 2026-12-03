@@ -9,14 +9,13 @@ Return value is 0 to indicate no error.
 '''
 
 from subprocess import check_output
+import os
 import re
 
-FOLDER_GREP = 'src'
-FOLDER_TEST = 'src/test/'
 REGEX_ARG = r'\b(?:GetArg|GetArgs|GetBoolArg|GetIntArg|GetPathArg|IsArgSet|get_net)\("(-[^"]+)"'
 REGEX_DOC = r'AddArg\("(-[^"=]+?)(?:=|")'
-CMD_ROOT_DIR = '$(git rev-parse --show-toplevel)/{}'.format(FOLDER_GREP)
-CMD_GREP_ARGS = r"git grep --perl-regexp '{}' -- {} ':(exclude){}'".format(REGEX_ARG, CMD_ROOT_DIR, FOLDER_TEST)
+CMD_ROOT_DIR = "src"
+CMD_GREP_ARGS = r"git grep --perl-regexp '{}' -- {} ':(exclude)src/test/'".format(REGEX_ARG, CMD_ROOT_DIR)
 CMD_GREP_WALLET_ARGS = r"git grep --function-context 'void WalletInit::AddWalletOptions' -- {} | grep AddArg".format(CMD_ROOT_DIR)
 CMD_GREP_WALLET_HIDDEN_ARGS = r"git grep --function-context 'void DummyWalletInit::AddWalletOptions' -- {}".format(CMD_ROOT_DIR)
 CMD_GREP_DOCS = r"git grep --perl-regexp '{}' {}".format(REGEX_DOC, CMD_ROOT_DIR)
@@ -56,6 +55,7 @@ def lint_missing_hidden_wallet_args():
 
 
 def main():
+    os.chdir(check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n"))
     lint_missing_argument_documentation()
     lint_missing_hidden_wallet_args()
 

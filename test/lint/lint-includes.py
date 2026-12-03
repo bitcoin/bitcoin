@@ -36,10 +36,6 @@ EXPECTED_BOOST_INCLUDES = [
                           ]
 
 
-def get_toplevel():
-    return check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n")
-
-
 def list_files_by_suffix(suffixes):
     exclude_args = [":(exclude)" + dir for dir in EXCLUDED_DIRS]
 
@@ -117,7 +113,7 @@ def find_quote_syntax_inclusions():
 def main():
     exit_code = 0
 
-    os.chdir(get_toplevel())
+    os.chdir(check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n"))
 
     # Check for duplicate includes
     for filename in list_files_by_suffix((".cpp", ".h")):
