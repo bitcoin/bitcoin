@@ -1073,10 +1073,14 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         // No individual transactions are allowed below the mempool min feerate except from disconnected
         // blocks and transactions in a package. Package transactions will be checked using package
         // feerate later.
-        // Neither does the mempool min feerate apply to a transaction holding an InstantSend lock:
-        // the mempool keeps it however full it is.
-        const bool has_islock{m_chain_helper.IsInstantSendLocked(hash) || m_chain_helper.IsInstantSendWaitingForTx(hash)};
-        if (!bypass_limits && !args.m_package_feerates && !has_islock && !CheckFeeRate(ws.m_vsize, ws.m_modified_fees, state)) return false;
+        // Neither does the mempool min feerate apply to a transaction an InstantSend quorum has
+        // committed to: the mempool keeps it however full it is.
+        TxValidationState fee_state;
+        if (!bypass_limits && !args.m_package_feerates && !CheckFeeRate(ws.m_vsize, ws.m_modified_fees, fee_state) &&
+            !m_chain_helper.HasInstantSendEvidence(tx)) {
+            state = std::move(fee_state);
+            return false;
+        }
     }
 
     // Calculate in-mempool ancestors, up to a limit.
@@ -1522,8 +1526,18 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(const std::
     TxValidationState placeholder_state;
     if (args.m_package_feerates &&
         !CheckFeeRate(m_total_vsize, m_total_modified_fees, placeholder_state)) {
-        package_state.Invalid(PackageValidationResult::PCKG_POLICY, "package-fee-too-low");
-        return PackageMempoolAcceptResult(package_state, {});
+        // Transactions an InstantSend quorum has committed to are exempt, the others have to pay on their own
+        int64_t unexempt_vsize{0};
+        CAmount unexempt_fees{0};
+        for (const Workspace& ws : workspaces) {
+            if (m_chain_helper.HasInstantSendEvidence(*ws.m_ptx)) continue;
+            unexempt_vsize += ws.m_vsize;
+            unexempt_fees += ws.m_modified_fees;
+        }
+        if (unexempt_vsize > 0 && !CheckFeeRate(unexempt_vsize, unexempt_fees, placeholder_state)) {
+            package_state.Invalid(PackageValidationResult::PCKG_POLICY, "package-fee-too-low");
+            return PackageMempoolAcceptResult(package_state, {});
+        }
     }
 
     // Apply package mempool ancestor/descendant limits. Skip if there is only one transaction,

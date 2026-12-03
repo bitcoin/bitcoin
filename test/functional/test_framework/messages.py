@@ -2586,6 +2586,24 @@ class msg_qsendrecsigs:
         return f"msg_qsendrecsigs(wants_recsigs={self.wants_recsigs})"
 
 
+class msg_qsigrec:
+    __slots__ = ("rec_sig",)
+    msgtype = b"qsigrec"
+
+    def __init__(self, rec_sig=None):
+        self.rec_sig = rec_sig if rec_sig is not None else CRecoveredSig()
+
+    def deserialize(self, f):
+        self.rec_sig = CRecoveredSig()
+        self.rec_sig.deserialize(f)
+
+    def serialize(self):
+        return self.rec_sig.serialize()
+
+    def __repr__(self):
+        return f"msg_qsigrec(id={self.rec_sig.id:064x}, msgHash={self.rec_sig.msgHash:064x})"
+
+
 class msg_qwatch:
     __slots__ = ()
     msgtype = b"qwatch"

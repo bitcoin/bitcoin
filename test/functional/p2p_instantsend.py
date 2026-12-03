@@ -7,7 +7,11 @@ from decimal import Decimal
 
 from test_framework.messages import (
     COIN,
+    CRecoveredSig,
+    hash256,
     msg_qsendrecsigs,
+    msg_qsigrec,
+    ser_string,
 )
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import DashTestFramework
@@ -269,12 +273,13 @@ class InstantSendTest(DashTestFramework):
         num_big_txs = 80
         num_locked_txs = 40
         num_cheap_txs = 1
+        num_fee_evidence_txs = 2
         wallet = MiniWallet(small)
         fund_id = self.nodes[0].sendtoaddress(wallet.get_address(), 100)
         self.wait_for_instantlock(fund_id)
         self.generate(self.nodes[0], 1)
         wallet.rescan_utxos()
-        split_id = wallet.send_self_transfer_multi(from_node=small, num_outputs=num_big_txs + num_locked_txs + num_cheap_txs)["txid"]
+        split_id = wallet.send_self_transfer_multi(from_node=small, num_outputs=num_big_txs + num_locked_txs + num_cheap_txs + num_fee_evidence_txs)["txid"]
         self.wait_for_instantlock(split_id)
 
         sender_addr = sender.getnewaddress()
@@ -319,6 +324,27 @@ class InstantSendTest(DashTestFramework):
         while small.getrawmempool():
             self.generate(small, 1, sync_fun=self.sync_blocks)
         self.sync_mempools()
+
+        self.log.info("Its rolling fee floor stays up, but it takes a transaction the quorum has locked an input of")
+        assert_greater_than(small.getmempoolinfo()["mempoolminfee"], relayfee)
+        unlocked = wallet.create_self_transfer(fee_rate=relayfee)
+        assert_raises_rpc_error(-26, "mempool min fee not met", small.sendrawtransaction, unlocked["hex"])
+        # Nobody has seen this transaction yet, so there can be no lock on it, only on its input
+        inlocked = wallet.create_self_transfer(fee_rate=relayfee)
+        request_id = hash256(ser_string(b"inlock") + inlocked["tx"].vin[0].prevout.serialize())[::-1].hex()
+        rec_sig_json = self.get_recovered_sig(request_id, inlocked["txid"], llmq_type=104)
+        rec_sig = CRecoveredSig()
+        rec_sig.llmqType = rec_sig_json["llmqType"]
+        rec_sig.quorumHash = int(rec_sig_json["quorumHash"], 16)
+        rec_sig.id = int(request_id, 16)
+        rec_sig.msgHash = int(inlocked["txid"], 16)
+        rec_sig.sig = bytes.fromhex(rec_sig_json["sig"])
+        # Recovered sigs are only relayed between masternodes, a regular node accepts them all the same
+        small.add_p2p_connection(P2PInterface()).send_and_ping(msg_qsigrec(rec_sig))
+        self.wait_until(lambda: small.quorum("hasrecsig", 104, request_id, inlocked["txid"]))
+        small.sendrawtransaction(inlocked["hex"])
+        small.disconnect_p2ps()
+        # The masternode locks it once it is relayed there, and it is mined below
 
         self.log.info("Once locked transactions take up half of a masternode's mempool, it leaves the rest to be mined")
         mn = self.mninfo[0].get_node(self)

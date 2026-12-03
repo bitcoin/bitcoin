@@ -14,17 +14,23 @@
 #include <hash.h>
 #include <instantsend/instantsend.h>
 #include <instantsend/lock.h>
+#include <llmq/signing.h>
 #include <logging.h>
 #include <masternode/payments.h>
 #include <masternode/sync.h>
 #include <util/check.h>
 
+#include <algorithm>
+
 CChainstateHelper::CChainstateHelper(CEvoDB& evodb, CDeterministicMNManager& dmnman, const CMasternodeSync& mn_sync,
                                      llmq::CInstantSendManager& isman, llmq::CQuorumBlockProcessor& qblockman,
                                      llmq::CQuorumSnapshotManager& qsnapman, const ChainstateManager& chainman,
                                      const node::BlockManager& blockman, const Consensus::Params& consensus_params,
-                                     const chainlock::Chainlocks& chainlocks, const llmq::CQuorumManager& qman) :
+                                     const chainlock::Chainlocks& chainlocks, const llmq::CQuorumManager& qman,
+                                     const llmq::CSigningManager& sigman) :
     isman{isman},
+    m_sigman{sigman},
+    m_consensus_params{consensus_params},
     mn_sync{mn_sync},
     m_dmnman{dmnman},
     credit_pool_manager{std::make_unique<CCreditPoolManager>(evodb, chainman)},
@@ -89,6 +95,18 @@ bool CChainstateHelper::IsInstantSendEnabled() const { return isman.IsInstantSen
 bool CChainstateHelper::IsInstantSendLocked(const uint256& hash) const { return isman.IsLocked(hash); }
 
 bool CChainstateHelper::IsInstantSendWaitingForTx(const uint256& hash) const { return isman.IsWaitingForTx(hash); }
+
+bool CChainstateHelper::HasInstantSendEvidence(const CTransaction& tx) const
+{
+    if (!isman.IsInstantSendEnabled()) return false;
+    const uint256& txid{tx.GetHash()};
+    if (isman.IsLocked(txid) || isman.IsWaitingForTx(txid)) return true;
+    const auto llmq_type{m_consensus_params.llmqTypeDIP0024InstantSend};
+    if (llmq_type == Consensus::LLMQType::LLMQ_NONE || !instantsend::HasLockInputs(tx)) return false;
+    return std::ranges::any_of(instantsend::GetLockInputs(tx), [&](const COutPoint& outpoint) {
+        return m_sigman.HasRecoveredSig(llmq_type, instantsend::GenInputLockRequestId(outpoint), txid);
+    });
+}
 
 bool CChainstateHelper::RemoveConflictingISLockByTx(const CTransaction& tx)
 {

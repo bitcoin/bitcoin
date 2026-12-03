@@ -36,6 +36,7 @@ class CInstantSendManager;
 class CQuorumBlockProcessor;
 class CQuorumManager;
 class CQuorumSnapshotManager;
+class CSigningManager;
 } // namespace llmq
 namespace node {
 class BlockManager;
@@ -44,6 +45,8 @@ class CChainstateHelper
 {
 private:
     llmq::CInstantSendManager& isman;
+    const llmq::CSigningManager& m_sigman;
+    const Consensus::Params& m_consensus_params;
     const CMasternodeSync& mn_sync;
     CDeterministicMNManager& m_dmnman;
 
@@ -63,7 +66,8 @@ public:
                                llmq::CInstantSendManager& isman, llmq::CQuorumBlockProcessor& qblockman,
                                llmq::CQuorumSnapshotManager& qsnapman, const ChainstateManager& chainman,
                                const node::BlockManager& blockman, const Consensus::Params& consensus_params,
-                               const chainlock::Chainlocks& chainlocks, const llmq::CQuorumManager& qman);
+                               const chainlock::Chainlocks& chainlocks, const llmq::CQuorumManager& qman,
+                               const llmq::CSigningManager& sigman);
     ~CChainstateHelper();
 
     bool IsSuperblockValidationRequired(const CBlockIndex* const pindex);
@@ -84,6 +88,9 @@ public:
     bool IsInstantSendEnabled() const;
     bool IsInstantSendLocked(const uint256& hash) const;
     bool IsInstantSendWaitingForTx(const uint256& hash) const;
+    /** Whether this node has seen an InstantSend quorum commit to the transaction: a lock for it, or a
+     *  recovered signature locking one of its inputs to it */
+    bool HasInstantSendEvidence(const CTransaction& tx) const;
     bool RemoveConflictingISLockByTx(const CTransaction& tx);
 
     std::map<uint8_t, int> GetSignalsStage(const CBlockIndex* const pindexPrev);

@@ -164,7 +164,7 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
     chain_helper.reset();
     chain_helper = std::make_unique<CChainstateHelper>(evodb, dmnman, *options.mn_sync, *options.isman, *(llmq_ctx->quorum_block_processor),
                                                        *(llmq_ctx->qsnapman), chainman, chainman.m_blockman, chainman.GetConsensus(),
-                                                       *options.chainlocks, *(llmq_ctx->qman));
+                                                       *options.chainlocks, *(llmq_ctx->qman), *(llmq_ctx->sigman));
 
     if (options.reindex) {
         pblocktree->WriteReindexing(true);
