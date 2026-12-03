@@ -40,10 +40,8 @@ static std::string MigrationFilePrefix(CWallet& wallet)
     return fs::PathToString(legacy_wallet_path.filename());
 }
 
-static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& new_db, bool& had_legacy_records, const std::unordered_set<std::string>& additional_skip)
+static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& new_db, const std::unordered_set<std::string>& additional_skip)
 {
-    had_legacy_records = false;
-
     std::unordered_set<std::string> SKIP_TYPES = DBKeys::LEGACY_TYPES;
     SKIP_TYPES.insert({
         // Descriptor wallet types that shouldn't be in the db
@@ -60,9 +58,6 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
         DataStream ss_key{key};
         std::string type;
         ss_key >> type;
-        if (!had_legacy_records && DBKeys::LEGACY_TYPES.contains(type)) {
-            had_legacy_records = true;
-        }
         if (SKIP_TYPES.contains(type)) {
             continue;
         }
@@ -72,7 +67,7 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
     return true;
 }
 
-bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_records)
+bool LegacyWallet::MigrateToSQLite(bilingual_str& error)
 {
     AssertLockHeld(cs_wallet);
 
@@ -85,7 +80,7 @@ bool LegacyWallet::MigrateToSQLite(bilingual_str& error, bool& had_legacy_record
     }
 
     // Copy records into the new DB that descriptor wallets expect to be the same
-    const bool written = CopyMigrationRecords(GetBDBRODatabase(), *new_db, had_legacy_records, {});
+    const bool written = CopyMigrationRecords(GetBDBRODatabase(), *new_db, {});
     if (!written) {
         error = strprintf(_("Error: Unable to write records into the new database for wallet '%s'"), GetName());
         return false;
@@ -100,10 +95,10 @@ std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str
     AssertLockHeld(cs_wallet);
 
     LegacyDataSPKM* legacy_spkm = GetLegacyDataSPKM();
-    if (!Assume(legacy_spkm)) {
-        // This shouldn't happen
-        error = Untranslated(STR_INTERNAL_BUG("Error: Legacy wallet data missing"));
-        return std::nullopt;
+    if (!legacy_spkm) {
+        // This wallet should be empty and there's nothing to do here.
+        Assume(GetAllScriptPubKeyMans().empty());
+        return MigrationData{};
     }
 
     std::optional<MigrationData> res = legacy_spkm->GetDescriptors();
@@ -121,25 +116,23 @@ util::Result<void> LegacyWallet::ApplyMigrationData(MigrationData& data)
     WalletBatch local_wallet_batch(GetDatabase());
 
     LegacyDataSPKM* legacy_spkm = GetLegacyDataSPKM();
-    if (!Assume(legacy_spkm)) {
-        // This shouldn't happen
-        return util::Error{Untranslated(STR_INTERNAL_BUG("Error: Legacy wallet data missing"))};
-    }
 
     // Note: when the legacy wallet has no spendable scripts, it must be empty at the end of the process.
     bool has_spendable_material = !data.descs.empty() || data.master_key.key.IsValid();
 
     // Get all invalid or non-watched scripts that will not be migrated
     std::set<CTxDestination> not_migrated_dests;
-    for (const auto& script : legacy_spkm->GetNotMineScriptPubKeys()) {
-        CTxDestination dest;
-        if (ExtractDestination(script, dest)) not_migrated_dests.emplace(dest);
-    }
+    if (legacy_spkm) {
+        for (const auto& script : legacy_spkm->GetNotMineScriptPubKeys()) {
+            CTxDestination dest;
+            if (ExtractDestination(script, dest)) not_migrated_dests.emplace(dest);
+        }
 
-    // Remove the LegacyDataSPKM from memory
-    m_spk_managers.erase(legacy_spkm->GetID());
-    m_external_spk_managers.clear();
-    m_internal_spk_managers.clear();
+        // Remove the LegacyDataSPKM from memory
+        m_spk_managers.erase(legacy_spkm->GetID());
+        m_external_spk_managers.clear();
+        m_internal_spk_managers.clear();
+    }
 
     // Set the descriptors flag
     SetWalletFlagWithDB(local_wallet_batch, WALLET_FLAG_DESCRIPTORS | WALLET_FLAG_LAST_HARDENED_XPUB_CACHED);
@@ -293,8 +286,7 @@ bool DoMigration(LegacyWallet& wallet, WalletContext& context, bilingual_str& er
             try {
                 std::unique_ptr<WalletDatabase> database = MakeInMemoryWalletDatabase();
 
-                bool dummy{false};
-                CopyMigrationRecords(wallet.GetBDBRODatabase(), *database, dummy, {DBKeys::MASTER_KEY});
+                CopyMigrationRecords(wallet.GetBDBRODatabase(), *database, {DBKeys::MASTER_KEY});
 
                 {
                     // Update flags with descriptors and disable private keys before loading
@@ -426,6 +418,8 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     //             user does not expect an empty spendable wallet after
     //             migrating only watch-only scripts.
     bool empty_local_wallet = false;
+    // Indicates whether the current wallet is empty and we should return an empty wallet
+    bool expect_empty = false;
 
     // Track the legacy wallet files to remove
     std::vector<fs::path> legacy_paths = local_wallet->GetDatabase().Files();
@@ -434,20 +428,12 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     try {
         std::shared_ptr<LegacyWallet> legacy_local_wallet = static_pointer_cast<LegacyWallet>(local_wallet);
         LOCK(legacy_local_wallet->cs_wallet);
-        // First change to using SQLite
-        bool had_legacy_records = false;
-        if (!legacy_local_wallet->MigrateToSQLite(error, had_legacy_records)) return util::Error{error};
+        if (!legacy_local_wallet->MigrateToSQLite(error)) return util::Error{error};
+        expect_empty = legacy_local_wallet->GetAllScriptPubKeyMans().empty();
 
         // Do the migration of keys and scripts for non-empty wallets, and cleanup if it fails
-        if (had_legacy_records) {
-            success = DoMigration(*legacy_local_wallet, context, error, res, load_wallet);
-            // No scripts mean empty wallet after migration
-            empty_local_wallet = legacy_local_wallet->GetAllScriptPubKeyMans().empty();
-        } else {
-            // Make sure that descriptors flag is actually set
-            local_wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-            success = true;
-        }
+        success = DoMigration(*legacy_local_wallet, context, error, res, load_wallet);
+        empty_local_wallet = legacy_local_wallet->GetAllScriptPubKeyMans().empty();
     } catch (const std::exception& e) {
         return util::Error{Untranslated(strprintf("Migration failed: %s", e.what()))};
     }
@@ -575,7 +561,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
             UpdateWalletSetting(*context.chain, wallet_name, /*load_on_startup=*/false, warnings);
         }
 
-        if (empty_local_wallet) {
+        if (!expect_empty && empty_local_wallet) {
             local_wallet.reset();
         } else {
             final_wallet_info = persist_in_memory_wallet(local_wallet);
