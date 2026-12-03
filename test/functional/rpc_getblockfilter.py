@@ -4,8 +4,6 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the getblockfilter RPC."""
 
-import re
-
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal, assert_is_hex_string, assert_raises_rpc_error,
@@ -77,10 +75,8 @@ class GetBlockFilterTest(BitcoinTestFramework):
         self.connect_nodes(0, 1)
         tip = self.generatetodescriptor(self.nodes[1], 2, "raw(55)", sync_fun=self.no_op)[-1]
         assert_equal(self.nodes[1].getbestblockhash(), tip)
-        self.nodes[0].wait_until_stopped(
-            expected_ret_code=[-6, 3, 0xC0000409],
-            expected_stderr=re.compile(r"`ReadFilterHeader\(block\.height - 1, \*Assert\(block\.prev_hash\)\)` check failed"),
-        )  # TODO: Rewind must recover the previous filter header from its hash entry
+        self.sync_blocks()
+        assert_is_hex_string(self.nodes[0].getblockfilter(tip)['filter'])
 
         # Test getblockfilter fails on node without compact block filter index
         self.restart_node(0, extra_args=["-blockfilterindex=0"])
