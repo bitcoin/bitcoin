@@ -1842,4 +1842,62 @@ BOOST_AUTO_TEST_CASE(addlocal_onlynet_externalip)
     fDiscover = discover_orig;
 }
 
+BOOST_AUTO_TEST_CASE(service_getkey_overlap)
+{
+    const bool cjdns_reachable_at_start{g_reachable_nets.Contains(NET_CJDNS)};
+    if (!cjdns_reachable_at_start) {
+        g_reachable_nets.Add(NET_CJDNS);
+    }
+
+    // Ensure that the output of a network-less GetKey() does not change unintended
+    // because that would change addrman bucketing and upon the first load from
+    // peers.dat with the new bucketing a lot of addresses will be collided and lost.
+    const CService service_ipv4{LookupHost("1.2.3.4", false).value(), /*port=*/0x0506};
+    BOOST_REQUIRE(service_ipv4.IsIPv4());
+    BOOST_CHECK_EQUAL(
+        HexStr(service_ipv4.GetKey()),
+        "00000000000000000000ffff010203040506"
+    );
+
+    const CService service_ipv6{LookupHost("[fc00::0102:0304]", false).value(), /*port=*/0x0506};
+    BOOST_REQUIRE(service_ipv6.IsIPv6());
+    BOOST_CHECK_EQUAL(
+        HexStr(service_ipv6.GetKey()),
+        "fc0000000000000000000000010203040506"
+    );
+
+    const CService service_cjdns{MaybeFlipIPv6toCJDNS(
+        CService{LookupHost("[fc00::0102:0304]", false).value(), /*port=*/0x0506})};
+    BOOST_REQUIRE(service_cjdns.IsCJDNS());
+    BOOST_CHECK_EQUAL(
+        HexStr(service_cjdns.GetKey()),
+        "fc0000000000000000000000010203040506"
+    );
+
+    CNetAddr addr_tor;
+    BOOST_REQUIRE(addr_tor.SetSpecial("udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jncleid.onion"));
+    BOOST_REQUIRE(addr_tor.IsTor());
+    const CService service_tor{addr_tor, /*port=*/0x0506};
+    BOOST_CHECK_EQUAL(
+        HexStr(service_tor.GetKey()),
+        "a0ce38ce2224d2cecaf9929388f73379259c0c27e0debdbd7ca4cd085b55e25a0506"
+    );
+
+    CNetAddr addr_i2p;
+    BOOST_REQUIRE(addr_i2p.SetSpecial("udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p"));
+    BOOST_REQUIRE(addr_i2p.IsI2P());
+    const CService service_i2p{addr_i2p, /*port=*/0x0506};
+    BOOST_CHECK_EQUAL(
+        HexStr(service_i2p.GetKey()),
+        "a0ce38ce2224d2cecaf9929388f73379259c0c27e0debdbd7ca4cd085b55e25a0506"
+    );
+
+    BOOST_CHECK(service_tor != service_i2p);
+    BOOST_CHECK(service_tor.GetKey() == service_i2p.GetKey());
+
+    if (!cjdns_reachable_at_start) {
+        g_reachable_nets.Remove(NET_CJDNS);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
