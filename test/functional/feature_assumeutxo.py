@@ -308,6 +308,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         loaded = snapshot_node.loadtxoutset(snapshot['path'])
         assert_equal(loaded['coins_loaded'], SNAPSHOT_BASE_HEIGHT)
         assert_equal(loaded['base_height'], SNAPSHOT_BASE_HEIGHT)
+        assert "backgroundvalidation" not in snapshot_node.getblockchaininfo()
 
         snapshot_hash = loaded['tip_hash']
         coinbase = source.getblock(snapshot_hash, 2)['tx'][0]
