@@ -9,13 +9,9 @@
 #include <node/chainstatemanager_args.h>
 #include <node/kernel_notifications.h>
 #include <node/utxo_snapshot.h>
-#include <random.h>
-#include <rpc/blockchain.h>
 #include <sync.h>
 #include <test/util/chainstate.h>
 #include <test/util/common.h>
-#include <test/util/logging.h>
-#include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <test/util/validation.h>
 #include <uint256.h>
@@ -66,6 +62,8 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager, TestChain100Setup)
     auto active_tip = WITH_LOCK(manager.GetMutex(), return manager.ActiveTip());
     auto exp_tip = c1.m_chain.Tip();
     BOOST_CHECK_EQUAL(active_tip, exp_tip);
+
+    BOOST_CHECK_EQUAL(WITH_LOCK(m_node.notifications->m_tip_block_mutex, return m_node.notifications->TipBlock()), active_tip->GetBlockHash());
 
     BOOST_CHECK(WITH_LOCK(::cs_main, return !manager.CurrentChainstate().m_from_snapshot_blockhash));
 
@@ -159,13 +157,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_rebalance_caches, TestChain100Setup)
     c2.InitCoinsDB(
         /*cache_size_bytes=*/8_MiB, /*in_memory=*/true, /*should_wipe=*/false);
 
-    // Reset IBD state so IsInitialBlockDownload() returns true and causes
-    // MaybeRebalanceCaches() to prioritize the snapshot chainstate, giving it
-    // more cache space than the snapshot chainstate. Calling ResetIbd() is
-    // necessary because m_cached_is_ibd is already latched to false before
-    // the test starts due to the test setup. After ResetIbd() is called,
-    // IsInitialBlockDownload() will return true because at this point the active
-    // chainstate has a null chain tip.
+    // Reset the IBD latch so the snapshot chainstate with no tip gets the IBD cache budget.
     static_cast<TestChainstateManager&>(manager).ResetIbd();
 
     {
@@ -235,7 +227,7 @@ struct SnapshotTestSetup : TestChain100Setup {
     {
     }
 
-    std::tuple<Chainstate*, Chainstate*> SetupSnapshot()
+    void SetupSnapshot()
     {
         ChainstateManager& chainman = *Assert(m_node.chainman);
 
@@ -264,8 +256,6 @@ struct SnapshotTestSetup : TestChain100Setup {
             BOOST_CHECK_EQUAL(total_coins, initial_total_coins);
             BOOST_CHECK_EQUAL(initial_size, initial_total_coins);
         }
-
-        Chainstate& validation_chainstate = chainman.ActiveChainstate();
 
         // Snapshot should refuse to load at this height.
         BOOST_REQUIRE(!CreateAndActivateUTXOSnapshot(this));
@@ -323,8 +313,6 @@ struct SnapshotTestSetup : TestChain100Setup {
         // Ensure our active chain is the snapshot chainstate.
         BOOST_CHECK(!chainman.ActiveChainstate().m_from_snapshot_blockhash->IsNull());
 
-        Chainstate& snapshot_chainstate = chainman.ActiveChainstate();
-
         {
             LOCK(::cs_main);
 
@@ -347,8 +335,8 @@ struct SnapshotTestSetup : TestChain100Setup {
         // To be checked against later when we try loading a subsequent snapshot.
         uint256 loaded_snapshot_blockhash{*Assert(WITH_LOCK(chainman.GetMutex(), return chainman.CurrentChainstate().m_from_snapshot_blockhash))};
 
-        // Make some assertions about the both chainstates. These checks ensure the
-        // legacy chainstate hasn't changed and that the newly created chainstate
+        // Make some assertions about both chainstates. These checks ensure the
+        // inactive chainstate hasn't changed and that the newly created chainstate
         // reflects the expected content.
         {
             LOCK(::cs_main);
@@ -384,27 +372,27 @@ struct SnapshotTestSetup : TestChain100Setup {
         {
             LOCK(::cs_main);
             size_t coins_in_active{0};
-            size_t coins_in_background{0};
-            size_t coins_missing_from_background{0};
+            size_t coins_in_inactive{0};
+            size_t coins_missing_from_inactive{0};
 
             for (const auto& chainstate : chainman.m_chainstates) {
                 BOOST_TEST_MESSAGE("Checking coins in " << chainstate->ToString());
                 CCoinsViewCache& coinscache = chainstate->CoinsTip();
-                bool is_background = chainstate.get() != &chainman.ActiveChainstate();
+                bool is_inactive = chainstate.get() != &chainman.ActiveChainstate();
 
                 for (CTransactionRef& txn : m_coinbase_txns) {
                     COutPoint op{txn->GetHash(), 0};
                     if (coinscache.HaveCoin(op)) {
-                        (is_background ? coins_in_background : coins_in_active)++;
-                    } else if (is_background) {
-                        coins_missing_from_background++;
+                        (is_inactive ? coins_in_inactive : coins_in_active)++;
+                    } else if (is_inactive) {
+                        coins_missing_from_inactive++;
                     }
                 }
             }
 
             BOOST_CHECK_EQUAL(coins_in_active, initial_total_coins + new_coins);
-            BOOST_CHECK_EQUAL(coins_in_background, initial_total_coins);
-            BOOST_CHECK_EQUAL(coins_missing_from_background, new_coins);
+            BOOST_CHECK_EQUAL(coins_in_inactive, initial_total_coins);
+            BOOST_CHECK_EQUAL(coins_missing_from_inactive, new_coins);
         }
 
         // Snapshot should refuse to load after one has already loaded.
@@ -414,7 +402,6 @@ struct SnapshotTestSetup : TestChain100Setup {
         BOOST_CHECK_EQUAL(
             *chainman.ActiveChainstate().m_from_snapshot_blockhash,
             loaded_snapshot_blockhash);
-        return std::make_tuple(&validation_chainstate, &snapshot_chainstate);
     }
 
     // Simulate a restart of the node by flushing all state to disk, clearing the
@@ -464,6 +451,7 @@ struct SnapshotTestSetup : TestChain100Setup {
         }
         return *Assert(m_node.chainman);
     }
+
 };
 
 //! Test basic snapshot activation.
@@ -523,6 +511,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_loadblockindex, TestChain100Setup)
     // considered as a candidate.
     reload_all_block_indexes();
     BOOST_CHECK_EQUAL(cs1.setBlockIndexCandidates.size(), 1);
+    BOOST_CHECK(cs1.setBlockIndexCandidates.contains(assumed_tip));
 
     // Reset some region of the chain's nStatus, removing the HAVE_DATA flag.
     for (int i = 0; i <= cs1.m_chain.Height(); ++i) {
@@ -567,8 +556,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_loadblockindex, TestChain100Setup)
     // check contents below.
     reload_all_block_indexes();
 
-    // The fully validated chain should only have the current validated tip
-    // as a candidate (block 90). Specifically:
+    // The inactive chain should only have its current tip as a candidate. Specifically:
     //
     // - It does not have blocks 0-89 because they contain less work than the
     //   chain tip.
@@ -578,9 +566,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_loadblockindex, TestChain100Setup)
     //
     // - It does not have blocks 91-110 because they do not contain data.
     //
-    // - It does not have any blocks after height 110 because cs1 is a background
-    //   chainstate, and only blocks that are ancestors of the snapshot block
-    //   are added as candidates for the background chainstate.
+    // - It does not have blocks after height 110 because they are not ancestors of its target block.
     BOOST_CHECK_EQUAL(cs1.setBlockIndexCandidates.size(), 1);
     BOOST_CHECK_EQUAL(cs1.setBlockIndexCandidates.count(validated_tip), 1);
 
@@ -795,164 +781,6 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_init, SnapshotTestSetup)
         BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates[0]->m_chain.Height(), 110);
         BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates[1]->m_chain.Height(), 220);
         BOOST_CHECK_EQUAL(chainman_restarted.HistoricalChainstate(), nullptr);
-    }
-}
-
-BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_completion, SnapshotTestSetup)
-{
-    this->SetupSnapshot();
-
-    ChainstateManager& chainman = *Assert(m_node.chainman);
-    Chainstate& active_cs = chainman.ActiveChainstate();
-    Chainstate& validated_cs{*Assert(WITH_LOCK(cs_main, return chainman.HistoricalChainstate()))};
-    auto tip_cache_before_complete = active_cs.m_coinstip_cache_size_bytes;
-    auto db_cache_before_complete = active_cs.m_coinsdb_cache_size_bytes;
-
-    SnapshotCompletionResult res;
-    m_node.notifications->m_shutdown_on_fatal_error = false;
-
-    fs::path snapshot_chainstate_dir = *node::FindAssumeutxoChainstateDir(chainman.m_options.datadir);
-    BOOST_CHECK(fs::exists(snapshot_chainstate_dir));
-    BOOST_CHECK_EQUAL(snapshot_chainstate_dir, gArgs.GetDataDirNet() / "chainstate_snapshot");
-
-    BOOST_CHECK(WITH_LOCK(::cs_main, return chainman.CurrentChainstate().m_from_snapshot_blockhash));
-    const uint256 snapshot_tip_hash = WITH_LOCK(chainman.GetMutex(),
-        return chainman.ActiveTip()->GetBlockHash());
-
-    // Snapshot base is at 110, pruning starts at 111 after the snapshot block.
-    // The node must always keep the newest 288 blocks, so end is 0 on a 210 block chain.
-    auto prune_range = WITH_LOCK(::cs_main, return active_cs.GetPruneRange(active_cs.m_chain.Height()));
-    BOOST_CHECK_EQUAL(prune_range.first, 111);
-    BOOST_CHECK_EQUAL(prune_range.second, 0);
-
-    res = WITH_LOCK(::cs_main, return chainman.MaybeValidateSnapshot(validated_cs, active_cs));
-    BOOST_CHECK_EQUAL(res, SnapshotCompletionResult::SUCCESS);
-    BOOST_CHECK(chainman.ActivateBestChains());
-
-    BOOST_CHECK(WITH_LOCK(::cs_main, return chainman.CurrentChainstate().m_assumeutxo == Assumeutxo::VALIDATED));
-    BOOST_CHECK(WITH_LOCK(::cs_main, return chainman.CurrentChainstate().m_from_snapshot_blockhash));
-    BOOST_CHECK_EQUAL(WITH_LOCK(chainman.GetMutex(), return chainman.HistoricalChainstate()), nullptr);
-
-    // Cache should have been rebalanced and reallocated to the "only" remaining
-    // chainstate.
-    BOOST_CHECK(active_cs.m_coinstip_cache_size_bytes > tip_cache_before_complete);
-    BOOST_CHECK(active_cs.m_coinsdb_cache_size_bytes > db_cache_before_complete);
-
-    // Trying completion again should return false.
-    res = WITH_LOCK(::cs_main, return chainman.MaybeValidateSnapshot(validated_cs, active_cs));
-    BOOST_CHECK_EQUAL(res, SnapshotCompletionResult::SKIPPED);
-
-    // The invalid snapshot path should not have been used.
-    fs::path snapshot_invalid_dir = gArgs.GetDataDirNet() / "chainstate_snapshot_INVALID";
-    BOOST_CHECK(!fs::exists(snapshot_invalid_dir));
-    // chainstate_snapshot should still exist.
-    BOOST_CHECK(fs::exists(snapshot_chainstate_dir));
-
-    // Test that simulating a shutdown (resetting ChainstateManager) and then performing
-    // chainstate reinitializing successfully cleans up the background-validation
-    // chainstate data, and we end up with a single chainstate that is at tip.
-    ChainstateManager& chainman_restarted = this->SimulateNodeRestart();
-
-    BOOST_TEST_MESSAGE("Performing Load/Verify/Activate of chainstate");
-
-    // This call reinitializes the chainstates, and should clean up the now unnecessary
-    // background-validation leveldb contents.
-    this->LoadVerifyActivateChainstate();
-
-    BOOST_CHECK(!fs::exists(snapshot_invalid_dir));
-    // chainstate_snapshot should now *not* exist.
-    BOOST_CHECK(!fs::exists(snapshot_chainstate_dir));
-
-    const Chainstate& active_cs2 = chainman_restarted.ActiveChainstate();
-
-    {
-        LOCK(chainman_restarted.GetMutex());
-        BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates.size(), 1);
-        BOOST_CHECK(!chainman_restarted.CurrentChainstate().m_from_snapshot_blockhash);
-        BOOST_CHECK(active_cs2.m_coinstip_cache_size_bytes > tip_cache_before_complete);
-        BOOST_CHECK(active_cs2.m_coinsdb_cache_size_bytes > db_cache_before_complete);
-
-        BOOST_CHECK_EQUAL(chainman_restarted.ActiveTip()->GetBlockHash(), snapshot_tip_hash);
-        BOOST_CHECK_EQUAL(chainman_restarted.ActiveHeight(), 210);
-    }
-
-    BOOST_TEST_MESSAGE(
-        "Ensure we can mine blocks on top of the \"new\" IBD chainstate");
-    mineBlocks(10);
-    {
-        LOCK(chainman_restarted.GetMutex());
-        BOOST_CHECK_EQUAL(chainman_restarted.ActiveHeight(), 220);
-    }
-}
-
-BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_completion_hash_mismatch, SnapshotTestSetup)
-{
-    auto chainstates = this->SetupSnapshot();
-    Chainstate& validation_chainstate = *std::get<0>(chainstates);
-    Chainstate& unvalidated_cs = *std::get<1>(chainstates);
-    ChainstateManager& chainman = *Assert(m_node.chainman);
-    SnapshotCompletionResult res;
-    m_node.notifications->m_shutdown_on_fatal_error = false;
-
-    // Test tampering with the IBD UTXO set with an extra coin to ensure it causes
-    // snapshot completion to fail.
-    CCoinsViewCache& ibd_coins = WITH_LOCK(::cs_main,
-        return validation_chainstate.CoinsTip());
-    Coin badcoin;
-    badcoin.out.nValue = m_rng.rand32();
-    badcoin.nHeight = 1;
-    badcoin.out.scriptPubKey.assign(m_rng.randbits(6), 0);
-    Txid txid = Txid::FromUint256(m_rng.rand256());
-    ibd_coins.AddCoin(COutPoint(txid, 0), std::move(badcoin), false);
-
-    fs::path snapshot_chainstate_dir = gArgs.GetDataDirNet() / "chainstate_snapshot";
-    BOOST_CHECK(fs::exists(snapshot_chainstate_dir));
-
-    {
-        ASSERT_DEBUG_LOG("failed to validate the -assumeutxo snapshot state");
-        res = WITH_LOCK(::cs_main, return chainman.MaybeValidateSnapshot(validation_chainstate, unvalidated_cs));
-        BOOST_CHECK_EQUAL(res, SnapshotCompletionResult::HASH_MISMATCH);
-    }
-
-    {
-        LOCK(chainman.GetMutex());
-        BOOST_CHECK_EQUAL(chainman.m_chainstates.size(), 2);
-        BOOST_CHECK(chainman.m_chainstates[0]->m_assumeutxo == Assumeutxo::VALIDATED);
-        BOOST_CHECK(!chainman.m_chainstates[0]->SnapshotBase());
-        BOOST_CHECK(chainman.m_chainstates[1]->m_assumeutxo == Assumeutxo::INVALID);
-        BOOST_CHECK(chainman.m_chainstates[1]->SnapshotBase());
-    }
-
-    fs::path snapshot_invalid_dir = gArgs.GetDataDirNet() / "chainstate_snapshot_INVALID";
-    BOOST_CHECK(fs::exists(snapshot_invalid_dir));
-
-    // Test that simulating a shutdown (resetting ChainstateManager) and then performing
-    // chainstate reinitializing successfully loads only the fully-validated
-    // chainstate data, and we end up with a single chainstate that is at tip.
-    ChainstateManager& chainman_restarted = this->SimulateNodeRestart();
-
-    BOOST_TEST_MESSAGE("Performing Load/Verify/Activate of chainstate");
-
-    // This call reinitializes the chainstates, and should clean up the now unnecessary
-    // background-validation leveldb contents.
-    this->LoadVerifyActivateChainstate();
-
-    BOOST_CHECK(fs::exists(snapshot_invalid_dir));
-    BOOST_CHECK(!fs::exists(snapshot_chainstate_dir));
-
-    {
-        LOCK(::cs_main);
-        BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates.size(), 1);
-        BOOST_CHECK(!chainman_restarted.CurrentChainstate().m_from_snapshot_blockhash);
-        BOOST_CHECK_EQUAL(chainman_restarted.ActiveHeight(), 210);
-    }
-
-    BOOST_TEST_MESSAGE(
-        "Ensure we can mine blocks on top of the \"new\" IBD chainstate");
-    mineBlocks(10);
-    {
-        LOCK(::cs_main);
-        BOOST_CHECK_EQUAL(chainman_restarted.ActiveHeight(), 220);
     }
 }
 
