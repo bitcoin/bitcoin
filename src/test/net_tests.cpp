@@ -1855,14 +1855,14 @@ BOOST_AUTO_TEST_CASE(service_getkey_overlap)
     const CService service_ipv4{LookupHost("1.2.3.4", false).value(), /*port=*/0x0506};
     BOOST_REQUIRE(service_ipv4.IsIPv4());
     BOOST_CHECK_EQUAL(
-        HexStr(service_ipv4.GetKey()),
+        HexStr(service_ipv4.GetKey(/*include_network=*/false)),
         "00000000000000000000ffff010203040506"
     );
 
     const CService service_ipv6{LookupHost("[fc00::0102:0304]", false).value(), /*port=*/0x0506};
     BOOST_REQUIRE(service_ipv6.IsIPv6());
     BOOST_CHECK_EQUAL(
-        HexStr(service_ipv6.GetKey()),
+        HexStr(service_ipv6.GetKey(/*include_network=*/false)),
         "fc0000000000000000000000010203040506"
     );
 
@@ -1870,7 +1870,7 @@ BOOST_AUTO_TEST_CASE(service_getkey_overlap)
         CService{LookupHost("[fc00::0102:0304]", false).value(), /*port=*/0x0506})};
     BOOST_REQUIRE(service_cjdns.IsCJDNS());
     BOOST_CHECK_EQUAL(
-        HexStr(service_cjdns.GetKey()),
+        HexStr(service_cjdns.GetKey(/*include_network=*/false)),
         "fc0000000000000000000000010203040506"
     );
 
@@ -1879,7 +1879,7 @@ BOOST_AUTO_TEST_CASE(service_getkey_overlap)
     BOOST_REQUIRE(addr_tor.IsTor());
     const CService service_tor{addr_tor, /*port=*/0x0506};
     BOOST_CHECK_EQUAL(
-        HexStr(service_tor.GetKey()),
+        HexStr(service_tor.GetKey(/*include_network=*/false)),
         "a0ce38ce2224d2cecaf9929388f73379259c0c27e0debdbd7ca4cd085b55e25a0506"
     );
 
@@ -1888,12 +1888,20 @@ BOOST_AUTO_TEST_CASE(service_getkey_overlap)
     BOOST_REQUIRE(addr_i2p.IsI2P());
     const CService service_i2p{addr_i2p, /*port=*/0x0506};
     BOOST_CHECK_EQUAL(
-        HexStr(service_i2p.GetKey()),
+        HexStr(service_i2p.GetKey(/*include_network=*/false)),
         "a0ce38ce2224d2cecaf9929388f73379259c0c27e0debdbd7ca4cd085b55e25a0506"
     );
 
     BOOST_CHECK(service_tor != service_i2p);
-    BOOST_CHECK(service_tor.GetKey() == service_i2p.GetKey());
+    BOOST_CHECK(service_tor.GetKey() != service_i2p.GetKey());
+    BOOST_CHECK(service_tor.GetKey(/*include_network=*/true) != service_i2p.GetKey(/*include_network=*/true));
+    BOOST_CHECK(service_tor.GetKey(/*include_network=*/false) == service_i2p.GetKey(/*include_network=*/false));
+
+    CNetAddr addr_internal;
+    BOOST_REQUIRE(addr_internal.SetInternal("a"));
+    BOOST_REQUIRE(addr_internal.IsInternal());
+    const CService service_internal{addr_internal, /*port=*/0x0506};
+    BOOST_CHECK(service_internal.GetKey(/*include_network=*/false) != service_internal.GetKey(/*include_network=*/true));
 
     if (!cjdns_reachable_at_start) {
         g_reachable_nets.Remove(NET_CJDNS);
