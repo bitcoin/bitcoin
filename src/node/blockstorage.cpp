@@ -291,6 +291,12 @@ void BlockManager::PruneBlockFiles(const std::set<int>& setFilesToPrune)
 
     for (auto& entry : m_block_index) {
         CBlockIndex* pindex = &entry.second;
+        // nFile is only meaningful for entries with block or undo data. Data-less
+        // entries (header-only or already pruned) also have nFile == 0, so without
+        // this they would be treated as belonging to file 0 and dirtied again.
+        if (!(pindex->nStatus & BLOCK_HAVE_MASK)) {
+            continue;
+        }
         if (pindex->nFile >= 0 && pindex->nFile <= max_file && prune_file[pindex->nFile]) {
             pindex->nStatus &= ~BLOCK_HAVE_DATA;
             pindex->nStatus &= ~BLOCK_HAVE_UNDO;

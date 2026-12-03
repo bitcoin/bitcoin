@@ -18,6 +18,7 @@
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 
+#include <array>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -28,6 +29,16 @@ using node::STORAGE_HEADER_BYTES;
 using node::BlockManager;
 using node::KernelNotifications;
 using node::MAX_BLOCKFILE_SIZE;
+
+namespace node {
+struct BlockManagerTestAccess {
+    static const auto& DirtyBlockIndex(const BlockManager& blockman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+    {
+        AssertLockHeld(::cs_main);
+        return blockman.m_dirty_blockindex;
+    }
+};
+} // namespace node
 
 // use BasicTestingSetup here for the data directory configuration, setup, and cleanup
 BOOST_FIXTURE_TEST_SUITE(blockmanager_tests, BasicTestingSetup)
@@ -112,9 +123,11 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_prune_unlinked_siblings, TestingSetup)
     auto& blockman{chainman.m_blockman};
     LOCK(::cs_main);
     const CBlock& genesis{chainman.GetParams().GenesisBlock()};
+    auto* genesis_index{chainman.ActiveChain().Tip()};
     CBlockHeader parent_header{genesis};
-    parent_header.hashPrevBlock = chainman.ActiveChain().Tip()->GetBlockHash();
+    parent_header.hashPrevBlock = genesis_index->GetBlockHash();
     auto* parent{blockman.AddToBlockIndex(parent_header, chainman.m_best_header)};
+    std::array<CBlockIndex*, 3> siblings;
     for (int file : {1, 2, 3}) {
         CBlock block{genesis};
         block.hashPrevBlock = parent->GetBlockHash();
@@ -123,6 +136,7 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_prune_unlinked_siblings, TestingSetup)
         blockman.UpdateBlockInfo(block, parent->nHeight + 1, pos);
         auto* child{blockman.AddToBlockIndex(block, chainman.m_best_header)};
         chainman.ReceivedBlockTransactions(block, child, pos);
+        siblings[file - 1] = child;
     }
 
     BOOST_REQUIRE_EQUAL(blockman.m_blocks_unlinked.count(parent), 3U);
@@ -135,6 +149,19 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_prune_unlinked_siblings, TestingSetup)
     const auto* retained{blockman.m_blocks_unlinked.find(parent)->second};
     BOOST_CHECK_EQUAL(retained->nFile, 2);
     BOOST_CHECK(retained->nStatus & BLOCK_HAVE_DATA);
+
+    // The header-only parent and a pruned sibling both report file 0
+    BOOST_REQUIRE_EQUAL(genesis_index->GetBlockPos().nFile, 0);
+    for (const auto* dataless : {parent, siblings[0]}) {
+        BOOST_REQUIRE_EQUAL(dataless->nFile, 0);
+        BOOST_REQUIRE(!(dataless->nStatus & BLOCK_HAVE_MASK));
+    }
+    blockman.WriteBlockIndexDB();
+    blockman.PruneBlockFiles({0});
+    const auto& dirty_index{node::BlockManagerTestAccess::DirtyBlockIndex(blockman)};
+    BOOST_CHECK(dirty_index.contains(genesis_index));
+    BOOST_CHECK(!dirty_index.contains(parent));
+    BOOST_CHECK(!dirty_index.contains(siblings[0]));
 }
 
 // Prune mode is required for FindFilesToPruneManual, and -prune=1 keeps automatic pruning disabled.
