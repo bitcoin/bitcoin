@@ -34,6 +34,7 @@
 #include <util/string.h>
 #include <util/time.h>
 #include <util/ui_change_type.h>
+#include <wallet/context.h>
 #include <wallet/crypter.h>
 #include <wallet/db.h>
 #include <wallet/scriptpubkeyman.h>
@@ -65,9 +66,6 @@ enum class SigningResult;
 namespace common {
 enum class PSBTError;
 } // namespace common
-namespace interfaces {
-class Wallet;
-}
 namespace wallet {
 class CWallet;
 class WalletBatch;
@@ -79,8 +77,6 @@ struct FlatSigningProvider;
 struct KeyOriginInfo;
 class PartiallySignedTransaction;
 struct SignatureData;
-
-using LoadWalletFn = std::function<void(std::unique_ptr<interfaces::Wallet> wallet)>;
 
 struct bilingual_str;
 
