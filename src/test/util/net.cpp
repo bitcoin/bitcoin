@@ -95,9 +95,13 @@ void ConnmanTestMsg::NodeReceiveMsgBytes(CNode& node, std::span<const uint8_t> m
     }
 }
 
-void ConnmanTestMsg::FlushSendBuffer(CNode& node) const
+bool ConnmanTestMsg::FlushSendBuffer(CNode& node, const char* expected) const
 {
     LOCK(node.cs_vSend);
+    if (expected) {
+        auto [bytes, _, type]{node.m_transport->GetBytesToSend(/*have_next_message=*/false)};
+        if (bytes.empty() || type != expected || node.vSendMsg.size()) return false;
+    }
     node.vSendMsg.clear();
     node.m_send_memusage = 0;
     while (true) {
@@ -105,6 +109,7 @@ void ConnmanTestMsg::FlushSendBuffer(CNode& node) const
         if (to_send.empty()) break;
         node.m_transport->MarkBytesSent(to_send.size());
     }
+    return true;
 }
 
 bool ConnmanTestMsg::ReceiveMsgFrom(CNode& node, CSerializedNetMsg&& ser_msg) const

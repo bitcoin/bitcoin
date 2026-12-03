@@ -34,6 +34,7 @@ class FastRandomContext;
 
 struct ConnmanTestMsg : public CConnman {
     using CConnman::CConnman;
+    using CConnman::InactivityCheck;
 
     void SetMsgProc(NetEventsInterface* msgproc)
     {
@@ -101,17 +102,18 @@ struct ConnmanTestMsg : public CConnman {
                    bool relay_txs)
         EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex);
 
-    bool ProcessMessagesOnce(CNode& node) EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex)
+    bool ProcessMessagesOnce(CNode& node, bool resume_send = true) EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex)
     {
         // The test send buffer limit is 0. Clear the pause so the next message can be processed.
-        node.fPauseSend = false;
+        if (resume_send) node.fPauseSend = false;
         return m_msgproc->ProcessMessages(node, flagInterruptMsgProc);
     }
 
     void NodeReceiveMsgBytes(CNode& node, std::span<const uint8_t> msg_bytes, bool& complete) const;
 
     bool ReceiveMsgFrom(CNode& node, CSerializedNetMsg&& ser_msg) const;
-    void FlushSendBuffer(CNode& node) const;
+    //! If expected is given, require exactly that reply before draining the buffer
+    bool FlushSendBuffer(CNode& node, const char* expected = nullptr) const;
 
     bool AlreadyConnectedToAddressPublic(const CNetAddr& addr) { return AlreadyConnectedToAddress(addr); };
 
