@@ -92,6 +92,23 @@ protocol in v27.0 and prior releases.
 | HTTP codes in response | `200` unless there is any kind of RPC error (invalid parameters, method not found, etc) | Always `200` unless there is an actual HTTP server error (request body is not valid JSON, endpoint not found, etc) |
 | Notifications: requests that get no reply | (not supported) | Supported for valid requests that exclude the "id" field. Returns HTTP status `204` "No Content" |
 
+## Batch requests
+
+The request body can also be a JSON array of requests (a batch), in either
+JSON-RPC version. The server handles each request in a batch independently
+and replies with HTTP status `200` and an array holding one response per
+request, leaving out JSON-RPC 2.0 notifications. A request that is malformed
+or fails gets an error in its place and does not affect the others. A batch
+of only notifications gets HTTP status `204` and no body.
+
+The exception is a batch containing a method the user is not permitted to call
+under `-rpcwhitelist`. It is refused as a whole: none of its requests run, and
+each gets an error.
+
+(Currently, a refused batch gets HTTP status `403` and an empty body instead of
+an error for each request, and for users listed in `-rpcwhitelist`, a
+malformed request makes the whole batch fail with an HTTP error.)
+
 ## Security
 
 The RPC interface allows other programs to control Bitcoin Core,
