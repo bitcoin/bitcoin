@@ -119,12 +119,12 @@ bool BlockFilterIndex::CustomInit(const std::optional<interfaces::BlockRef>& blo
     }
 
     if (block) {
-        auto op_last_header = ReadFilterHeader(block->height, block->hash);
-        if (!op_last_header) {
+        if (DBVal entry; index_util::LookUpOne(*m_db, *block, entry)) {
+            m_last_header = entry.header;
+        } else {
             LogError("Cannot read last block filter header; index may be corrupted");
             return false;
         }
-        m_last_header = *op_last_header;
     }
 
     return true;
