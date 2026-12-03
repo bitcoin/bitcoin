@@ -474,6 +474,8 @@ public:
     using Options = kernel::MemPoolOptions;
 
     const int64_t m_max_size_bytes;
+    const uint64_t m_lock_fee_start_bytes;
+    const uint64_t m_lock_fee_step_bytes;
     const std::chrono::seconds m_expiry;
     const CFeeRate m_incremental_relay_feerate;
     const CFeeRate m_min_relay_feerate;
@@ -691,6 +693,9 @@ public:
         AssertLockHeld(cs);
         return m_pinned_usage;
     }
+    /** The feerate a transaction in this mempool has to pay for a masternode to sign an InstantSend lock
+     *  for it: the minimum relay fee times GetLockFeeMultiplier() of the locked transactions' usage. */
+    CFeeRate GetInstantSendMinFee() const EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     /**
      * Calculate the ancestor and descendant count for the given transaction.

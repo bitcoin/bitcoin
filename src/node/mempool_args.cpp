@@ -93,6 +93,19 @@ std::optional<bilingual_str> ApplyArgsManOptions(const ArgsManager& argsman, con
         return strprintf(Untranslated("acceptnonstdtxn is not currently supported for %s chain"), chainparams.NetworkIDString());
     }
 
+    if (argsman.IsArgSet("-instantsendfeestart") || argsman.IsArgSet("-instantsendfeestep")) {
+        if (!chainparams.IsMockableChain()) {
+            return Untranslated("-instantsendfeestart and -instantsendfeestep are only supported on regtest");
+        }
+        const auto start{argsman.GetIntArg("-instantsendfeestart", mempool_opts.lock_fee_start_bytes)};
+        const auto step{argsman.GetIntArg("-instantsendfeestep", mempool_opts.lock_fee_step_bytes)};
+        if (start < 0 || step <= 0) {
+            return Untranslated("-instantsendfeestart must not be negative and -instantsendfeestep must be positive");
+        }
+        mempool_opts.lock_fee_start_bytes = start;
+        mempool_opts.lock_fee_step_bytes = step;
+    }
+
     ApplyArgsManOptions(argsman, mempool_opts.limits);
 
     mempool_opts.address_index_enabled = argsman.GetBoolArg("-addressindex", DEFAULT_ADDRESSINDEX);

@@ -11,6 +11,7 @@
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
+#include <limits>
 #include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(mempool_tests, TestingSetup)
@@ -621,6 +622,54 @@ inline CTransactionRef make_tx(std::vector<CAmount>&& output_values, std::vector
     return MakeTransactionRef(tx);
 }
 
+
+BOOST_AUTO_TEST_CASE(LockFeeMultiplierTest)
+{
+    // The feerate asked for a lock doubles once locked transactions take up 24 MB, and every 24 MB after that,
+    // up to 1024 times the minimum relay fee
+    const std::vector<std::pair<uint64_t, uint64_t>> pinned_multiplier{
+        {0, 1},
+        {23'999'999, 1},
+        {24'000'000, 2},
+        {24'000'001, 2},
+        {47'999'999, 2},
+        {48'000'000, 4},
+        {48'000'001, 4},
+        {71'999'999, 4},
+        {72'000'000, 8},
+        {72'000'001, 8},
+        {95'999'999, 8},
+        {96'000'000, 16},
+        {96'000'001, 16},
+        {119'999'999, 16},
+        {120'000'000, 32},
+        {120'000'001, 32},
+        {143'999'999, 32},
+        {144'000'000, 64},
+        {144'000'001, 64},
+        {167'999'999, 64},
+        {168'000'000, 128},
+        {168'000'001, 128},
+        {191'999'999, 128},
+        {192'000'000, 256},
+        {192'000'001, 256},
+        {215'999'999, 256},
+        {216'000'000, 512},
+        {216'000'001, 512},
+        {239'999'999, 512},
+        {240'000'000, 1024},
+        {240'000'001, 1024},
+        {500'000'000, 1024},
+        {std::numeric_limits<uint64_t>::max(), 1024},
+    };
+    for (const auto& [pinned, multiplier] : pinned_multiplier) {
+        BOOST_TEST_CONTEXT("pinned usage " << pinned)
+        {
+            BOOST_CHECK_EQUAL(GetLockFeeMultiplier(pinned, MEMPOOL_LOCK_FEE_START_BYTES, MEMPOOL_LOCK_FEE_STEP_BYTES), multiplier);
+        }
+    }
+    BOOST_CHECK_EQUAL(GetLockFeeMultiplier(std::numeric_limits<uint64_t>::max(), 0, 1), 1024);
+}
 
 BOOST_AUTO_TEST_CASE(MempoolAncestryTests)
 {

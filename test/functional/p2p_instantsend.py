@@ -60,8 +60,9 @@ class InstantSendTest(DashTestFramework):
         # The isolated node runs the smallest mempool allowed, and relays the large transactions
         # test_full_mempool_keeps_locked_txs fills it with
         self.extra_args[self.isolated_idx] += ["-maxmempool=5", "-datacarriersize=100000"]
-        # The masternode's small mempool makes it stop locking transactions sooner
-        self.extra_args[-1] += ["-maxmempool=5"]
+        # The masternode's small mempool makes it stop locking transactions sooner, and it asks more
+        # for a lock from 500 kB of locked transactions instead of 24 MB
+        self.extra_args[-1] += ["-maxmempool=5", "-instantsendfeestart=500000", "-instantsendfeestep=500000"]
 
     def run_test(self):
         self.nodes[0].sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0)
@@ -267,12 +268,13 @@ class InstantSendTest(DashTestFramework):
         # Large transactions only the small node accepts: nobody else relays or locks them
         num_big_txs = 80
         num_locked_txs = 40
+        num_cheap_txs = 1
         wallet = MiniWallet(small)
         fund_id = self.nodes[0].sendtoaddress(wallet.get_address(), 100)
         self.wait_for_instantlock(fund_id)
         self.generate(self.nodes[0], 1)
         wallet.rescan_utxos()
-        split_id = wallet.send_self_transfer_multi(from_node=small, num_outputs=num_big_txs + num_locked_txs)["txid"]
+        split_id = wallet.send_self_transfer_multi(from_node=small, num_outputs=num_big_txs + num_locked_txs + num_cheap_txs)["txid"]
         self.wait_for_instantlock(split_id)
 
         sender_addr = sender.getnewaddress()
@@ -286,6 +288,8 @@ class InstantSendTest(DashTestFramework):
 
         self.log.info("Fill the small mempool with transactions paying more than the locked one")
         txouts = gen_return_txouts()
+        # Pays about the minimum relay fee like the locked one, but has no lock
+        cheap_id = create_lots_of_big_transactions(wallet, small, 70 * relayfee, 1, txouts)[0]
         for i in range(num_big_txs):
             # each is about 65 kB, so this starts at twice the minimum relay feerate
             create_lots_of_big_transactions(wallet, small, (i + 1) * 130 * relayfee, 1, txouts)
@@ -293,6 +297,7 @@ class InstantSendTest(DashTestFramework):
 
         assert locked_id in small.getrawmempool()
         assert small.getrawtransaction(locked_id, True)["instantlock_internal"]
+        assert cheap_id not in small.getrawmempool()
         assert_raises_rpc_error(-26, "tx-txlock-conflict", small.sendrawtransaction, dblspnd_tx["hex"])
 
         self.log.info("A locked transaction is accepted below the fee floor of a full mempool")
@@ -324,33 +329,72 @@ class InstantSendTest(DashTestFramework):
                 log.seek(log_start)
                 return f"txid={txid}: not signing, locked transactions take up half of the mempool" in log.read()
 
-        locked_ids = []
-        while True:
+        def skipped_for_fee(txid):
+            with open(mn.debug_log_path, encoding="utf-8", errors="replace") as log:
+                log.seek(log_start)
+                return f"txid={txid}: not signing, pays less than" in log.read()
+
+        def lock_big_tx():
             # about 100 kB each, the largest transaction relayed by default
             txid = wallet.send_self_transfer_multi(from_node=mn, num_outputs=2700)["txid"]
             self.wait_until(lambda: mn.getrawtransaction(txid, True)["instantlock_internal"] or not_signed(txid))
+            return txid
+
+        self.log.info("Before locked transactions take up 500 kB, it locks one paying the minimum relay fee")
+        assert_equal(mn.getmempoolinfo()["instantsendminfee"], relayfee)
+        low_fee_id = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1, fee_rate=1)
+        self.wait_for_instantlock(low_fee_id)
+        locked_ids = []
+        while mn.getmempoolinfo()["instantsendminfee"] == relayfee:
+            locked_ids.append(lock_big_tx())
+        assert_equal(mn.getmempoolinfo()["instantsendminfee"], 2 * relayfee)
+
+        self.log.info("Then one paying less than twice that is relayed but not locked")
+        # The small node's rolling fee floor is still up from filling its mempool, so it does not take these
+        skipped_id = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1, fee_rate=1)
+        # Kept out of blocks until the masternode has locked it, see below
+        retry_id = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1, fee_rate=1)
+        self.nodes[0].prioritisetransaction(retry_id, -COIN)
+        self.bump_mocktime(30)
+        self.sync_mempools(others)
+        self.wait_until(lambda: skipped_for_fee(skipped_id) and skipped_for_fee(retry_id))
+        paying_id = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1, fee_rate=2)
+        self.wait_for_instantlock(paying_id, nodes=others)
+        for node in others:
+            assert not node.getrawtransaction(skipped_id, True)["instantlock_internal"]
+            assert not node.getrawtransaction(retry_id, True)["instantlock_internal"]
+
+        while True:
+            txid = lock_big_tx()
             if not_signed(txid):
                 break
             locked_ids.append(txid)
-        assert_greater_than(len(locked_ids), 0)
         self.bump_mocktime(30)
-        self.sync_mempools()
-        for node in self.nodes:
+        self.sync_mempools(others)
+        for node in others:
             assert not node.getrawtransaction(txid, True)["instantlock_internal"]
 
-        self.log.info("It is locked once it is mined, and transactions are locked in the mempool again")
-        # Without ChainLocks, or its block could be ChainLocked before the masternode gets to lock it
+        self.log.info("Those it leaves out are locked once they are mined, and transactions are locked in the mempool again")
+        # Without ChainLocks, or a block could be ChainLocked before the masternode gets to lock what it holds
         self.nodes[0].sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 4000000000)
         self.wait_for_sporks_same()
-        # Mined on its own: the locked transactions stay in the masternode's mempool meanwhile
+        # Mined on their own: the locked transactions stay in the masternode's mempool meanwhile
         for locked_id in locked_ids:
             self.nodes[0].prioritisetransaction(locked_id, -COIN)
         self.bump_mocktime(10 * 60 + 1)
-        self.generate(self.nodes[0], 1)
-        self.wait_until(lambda: all(node.getrawtransaction(txid, True)["instantlock_internal"] for node in self.nodes))
-        assert_equal(sorted(mn.getrawmempool()), sorted(locked_ids))
+        self.generate(self.nodes[0], 1, sync_fun=self.sync_blocks)
+        self.wait_until(lambda: all(node.getrawtransaction(mined_id, True)["instantlock_internal"]
+                                    for node in others for mined_id in [txid, skipped_id]))
+        assert_equal(sorted(mn.getrawmempool()), sorted(locked_ids + [retry_id]))
+
+        self.log.info("Once the locked transactions are mined, it locks one it left out for its fee before that is mined")
         for locked_id in locked_ids:
             self.nodes[0].prioritisetransaction(locked_id, COIN)
+        while self.nodes[0].getrawmempool() != [retry_id]:
+            self.generate(self.nodes[0], 1, sync_fun=self.sync_blocks)
+        assert_equal(mn.getmempoolinfo()["instantsendminfee"], relayfee)
+        self.wait_for_instantlock(retry_id, nodes=others)
+        self.nodes[0].prioritisetransaction(retry_id, COIN)
         self.nodes[0].sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 0)
         self.wait_for_sporks_same()
         while self.nodes[0].getrawmempool():
@@ -358,7 +402,6 @@ class InstantSendTest(DashTestFramework):
         self.wait_for_chainlocked_block_all_nodes(tip)
         resumed_id = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1)
         self.wait_for_instantlock(resumed_id)
-
 
 if __name__ == '__main__':
     InstantSendTest().main()

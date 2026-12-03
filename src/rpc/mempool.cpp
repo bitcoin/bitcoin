@@ -669,6 +669,7 @@ UniValue MempoolInfoToJSON(const CTxMemPool& pool, const llmq::CInstantSendManag
     ret.pushKV("maxmempool", pool.m_max_size_bytes);
     ret.pushKV("mempoolminfee", ValueFromAmount(std::max(pool.GetMinFee(), pool.m_min_relay_feerate).GetFeePerK()));
     ret.pushKV("minrelaytxfee", ValueFromAmount(pool.m_min_relay_feerate.GetFeePerK()));
+    ret.pushKV("instantsendminfee", ValueFromAmount(pool.GetInstantSendMinFee().GetFeePerK()));
     ret.pushKV("instantsendlocks", isman.GetInstantSendLockCount());
     ret.pushKV("unbroadcastcount", pool.GetUnbroadcastTxs().size());
     ret.pushKV("pendingassetunlocks", ValueFromAmount(pool.GetPendingAssetUnlockAmount()));
@@ -691,6 +692,7 @@ static RPCHelpMan getmempoolinfo()
                 {RPCResult::Type::NUM, "maxmempool", "Maximum memory usage for the mempool"},
                 {RPCResult::Type::STR_AMOUNT, "mempoolminfee", "Minimum fee rate in " + CURRENCY_UNIT + "/kB for tx to be accepted. Is the maximum of minrelaytxfee and minimum mempool fee"},
                 {RPCResult::Type::STR_AMOUNT, "minrelaytxfee", "Current minimum relay fee for transactions"},
+                {RPCResult::Type::STR_AMOUNT, "instantsendminfee", "Minimum fee rate in " + CURRENCY_UNIT + "/kB for a masternode with this mempool to sign an InstantSend lock for an unconfirmed tx. It rises as locked txs take up more of the mempool. While they take up more than half of the mempool, or 250 MB if that is less, no lock is signed until they are mined"},
                 {RPCResult::Type::NUM, "instantsendlocks", "Number of unconfirmed InstantSend locks"},
                 {RPCResult::Type::NUM, "unbroadcastcount", "Current number of transactions that haven't passed initial broadcast yet"},
                 {RPCResult::Type::STR_AMOUNT, "pendingassetunlocks", "Sum of the withdrawal amounts (outputs plus fee) of the Asset Unlock transactions in the mempool in " + CURRENCY_UNIT}

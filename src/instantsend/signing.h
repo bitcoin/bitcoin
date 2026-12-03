@@ -5,11 +5,16 @@
 #ifndef BITCOIN_INSTANTSEND_SIGNING_H
 #define BITCOIN_INSTANTSEND_SIGNING_H
 
+#include <consensus/amount.h>
 #include <instantsend/lock.h>
 #include <llmq/signing.h>
+#include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <sync.h>
 #include <threadsafety.h>
+
+#include <atomic>
+#include <optional>
 
 class CMasternodeSync;
 class ChainstateManager;
@@ -63,6 +68,10 @@ private:
     // maps from txid to the in-progress islock
     Uint256HashMap<InstantSendLock*> txToCreatingInstantSendLocks GUARDED_BY(cs_creating);
 
+    /** The highest feerate asked for a lock that left out a transaction since they were last offered
+     *  again, MAX_MONEY if one was left out while no locks were signed, 0 if none was left out */
+    std::atomic<CAmount> m_skipped_lock_fee{0};
+
 public:
     InstantSendSigner() = delete;
     InstantSendSigner(const InstantSendSigner&) = delete;
@@ -88,6 +97,12 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_creating, !cs_input_requests);
     void ProcessTx(const CTransaction& tx, bool fRetroactive, const Consensus::Params& params)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_creating, !cs_input_requests);
+    /** Whether the feerate asked for a lock fell below one that left out a transaction, or signing resumed
+     *  after leaving one out */
+    [[nodiscard]] bool LockFeeFloorFell();
+    /** Try to lock those of the unconfirmed transactions that pay the feerate asked for a lock */
+    void RetryTxsPayingLockFee(const std::vector<CTransactionRef>& txs)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_creating, !cs_input_requests);
 
 private:
     [[nodiscard]] bool CheckCanLock(const CTransaction& tx, bool printDebug, const Consensus::Params& params) const;
@@ -105,6 +120,11 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_creating);
 
     [[nodiscard]] bool IsInstantSendMempoolSigningEnabled() const;
+
+    /** The feerate an unconfirmed transaction has to pay for a lock, or nullopt while no locks are signed */
+    [[nodiscard]] std::optional<CFeeRate> GetLockFeeFloor() const;
+    [[nodiscard]] bool PaysLockFee(const CTransaction& tx, const CFeeRate& lock_fee) const;
+    void RecordSkippedLockFee(CAmount lock_fee);
 
     [[nodiscard]] bool TrySignInputLocks(const CTransaction& tx, bool allowResigning, Consensus::LLMQType llmqType,
                                          const Consensus::Params& params)

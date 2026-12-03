@@ -204,6 +204,13 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
     return true;
 }
 
+uint64_t GetLockFeeMultiplier(uint64_t pinned_usage, uint64_t start_bytes, uint64_t step_bytes)
+{
+    if (pinned_usage < start_bytes) return 1;
+    const uint64_t steps{step_bytes > 0 ? (pinned_usage - start_bytes) / step_bytes : MEMPOOL_LOCK_FEE_MAX_DOUBLINGS};
+    return uint64_t{1} << (1 + std::min(steps, MEMPOOL_LOCK_FEE_MAX_DOUBLINGS - 1));
+}
+
 int64_t GetVirtualTransactionSize(int64_t nSize, int64_t nSigOp, unsigned int bytes_per_sigop)
 {
     return std::max(nSize, nSigOp * bytes_per_sigop);

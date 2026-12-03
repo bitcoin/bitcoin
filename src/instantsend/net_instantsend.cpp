@@ -572,6 +572,10 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
         // The new tip may have moved a pending withdrawal into its height window or freed
         // enough of the credit pool limit for every pending withdrawal to fit
         m_is_manager.RetryUnminedAssetUnlocks();
+        // Locked transactions it mined leave the mempool, so the feerate asked for a lock may fall
+        if (m_signer && m_signer->LockFeeFloorFell()) {
+            m_signer->RetryTxsPayingLockFee(m_is_manager.GetUnminedNonLockedTxs());
+        }
     }
     m_is_manager.WriteBlockISLocks(pblock, pindex);
 }

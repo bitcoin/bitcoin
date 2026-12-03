@@ -395,6 +395,8 @@ CTxMemPool::CTxMemPool(const Options& opts)
       m_dmnman{*Assert(opts.dmnman)},
       m_isman{*Assert(opts.isman)},
       m_max_size_bytes{opts.max_size_bytes},
+      m_lock_fee_start_bytes{opts.lock_fee_start_bytes},
+      m_lock_fee_step_bytes{opts.lock_fee_step_bytes},
       m_expiry{opts.expiry},
       m_incremental_relay_feerate{opts.incremental_relay_feerate},
       m_min_relay_feerate{opts.min_relay_feerate},
@@ -2025,6 +2027,13 @@ void CTxMemPool::Pin(txiter it)
     if (it->IsInstantSendPinned()) return;
     mapTx.modify(it, [](CTxMemPoolEntry& e) { e.PinForInstantSend(); });
     m_pinned_usage += EntryUsage(*it);
+}
+
+CFeeRate CTxMemPool::GetInstantSendMinFee() const
+{
+    AssertLockHeld(cs);
+    const uint64_t multiplier{GetLockFeeMultiplier(m_pinned_usage, m_lock_fee_start_bytes, m_lock_fee_step_bytes)};
+    return CFeeRate{m_min_relay_feerate.GetFeePerK() * static_cast<CAmount>(multiplier)};
 }
 
 void CTxMemPool::PinInstantSendLocked(const uint256& txid)

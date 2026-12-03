@@ -261,6 +261,28 @@ void CInstantSendManager::RetryUnminedAssetUnlocks()
     }
 }
 
+std::vector<CTransactionRef> CInstantSendManager::GetUnminedNonLockedTxs() const
+{
+    std::vector<CTransactionRef> txns;
+    LOCK(cs_nonLocked);
+    for (const auto& [_, info] : nonLockedTxs) {
+        if (info.tx && !info.pindexMined) txns.push_back(info.tx);
+    }
+    return txns;
+}
+
+bool CInstantSendManager::IsMinedNonLocked(const uint256& txid) const
+{
+    LOCK(cs_nonLocked);
+    const auto it{nonLockedTxs.find(txid)};
+    return it != nonLockedTxs.end() && it->second.pindexMined != nullptr;
+}
+
+void CInstantSendManager::RemovePendingRetry(const uint256& txid)
+{
+    WITH_LOCK(cs_pendingRetry, pendingRetryTxs.erase(txid));
+}
+
 std::vector<CTransactionRef> CInstantSendManager::PrepareTxToRetry()
 {
     std::vector<CTransactionRef> txns{};
