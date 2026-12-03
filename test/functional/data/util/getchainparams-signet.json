@@ -17,7 +17,7 @@
     "magic": "0a03cf40",
     "dns_seeds": [
       "seed.signet.bitcoin.sprovoost.nl.",
-      "seed.signet.achownodes.xyz."
+      "seed.signet.achownodes.org."
     ]
   },
   "addresses": {
