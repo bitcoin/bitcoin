@@ -249,6 +249,11 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, TestChain100Setup)
     uint256 restarted_header{chainB_last_header};
     mineBlocks(1);
     CheckFilterLookups(filter_index, current_tip(), restarted_header, m_node.chainman->m_blockman);
+
+    BOOST_REQUIRE(chainstate.InvalidateBlock(state, current_tip())); // Make the next block rewind through old_tip's displaced height entry
+    BOOST_REQUIRE_EQUAL(current_tip(), old_tip);
+    mineBlocks(1);
+    CheckFilterLookups(filter_index, current_tip(), chainB_last_header, m_node.chainman->m_blockman);
     StopIndex(filter_index, m_node);
 }
 

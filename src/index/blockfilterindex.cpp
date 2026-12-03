@@ -237,22 +237,6 @@ uint64_t BlockFilterIndex::WriteFilterToDisk(FlatFilePos& pos, const BlockFilter
     return data_size;
 }
 
-std::optional<uint256> BlockFilterIndex::ReadFilterHeader(int height, const uint256& expected_block_hash)
-{
-    std::pair<uint256, DBVal> read_out;
-    if (!m_db->Read(index_util::DBHeightKey(height), read_out)) {
-        return std::nullopt;
-    }
-
-    if (read_out.first != expected_block_hash) {
-        LogError("previous block header belongs to unexpected block %s; expected %s",
-                 read_out.first.ToString(), expected_block_hash.ToString());
-        return std::nullopt;
-    }
-
-    return read_out.second.header;
-}
-
 bool BlockFilterIndex::CustomAppend(const interfaces::BlockInfo& block)
 {
     BlockFilter filter(m_filter_type, *Assert(block.data), *Assert(block.undo_data));
@@ -297,8 +281,12 @@ bool BlockFilterIndex::CustomRemove(const interfaces::BlockInfo& block)
     batch.Write(DB_FILTER_POS, m_next_filter_pos);
     m_db->WriteBatch(batch);
 
-    // Update cached header to the previous block hash
-    m_last_header = *Assert(ReadFilterHeader(block.height - 1, *Assert(block.prev_hash)));
+    if (DBVal entry; index_util::LookUpOne(*m_db, {*Assert(block.prev_hash), block.height - 1}, entry)) {
+        m_last_header = entry.header;
+    } else {
+        LogError("previous block entry not found; expected %s", block.prev_hash->ToString());
+        return false;
+    }
     return true;
 }
 
