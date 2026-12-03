@@ -244,8 +244,11 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, TestChain100Setup)
     BOOST_REQUIRE_EQUAL(current_tip(), old_tip);
     m_node.validation_signals->SyncWithValidationInterfaceQueue(); // Deliver reconnect notifications before registering the restarted index
 
-    BOOST_REQUIRE(!filter_index.Init()); // TODO: Initialization must recover the locator header from its hash entry
+    BOOST_REQUIRE(filter_index.Init());
     BOOST_REQUIRE_EQUAL(filter_index.GetSummary().best_block_hash, old_tip->GetBlockHash());
+    uint256 restarted_header{chainB_last_header};
+    mineBlocks(1);
+    CheckFilterLookups(filter_index, current_tip(), restarted_header, m_node.chainman->m_blockman);
     StopIndex(filter_index, m_node);
 }
 
