@@ -267,13 +267,31 @@ void BlockManager::AddUnlinkedBlock(CBlockIndex* block)
     m_blocks_unlinked.emplace(block->pprev, block);
 }
 
-void BlockManager::PruneOneBlockFile(const int fileNumber)
+void BlockManager::PruneBlockFiles(const std::set<int>& setFilesToPrune)
 {
     AssertLockHeld(cs_main);
 
+    if (setFilesToPrune.empty()) {
+        return;
+    }
+
+    // Validate up front so an invalid file number fails before any block index
+    // entry is modified. The extremes of the sorted set bound every entry.
+    const int max_file{this->MaxBlockfileNum()};
+    if (*setFilesToPrune.begin() < 0 || *setFilesToPrune.rbegin() > max_file) {
+        throw std::out_of_range("PruneBlockFiles: file number out of range");
+    }
+
+    std::vector<bool> prune_file(max_file + 1, false);
+    for (int fileNumber : setFilesToPrune) {
+        prune_file[fileNumber] = true;
+        m_blockfile_info.at(fileNumber) = CBlockFileInfo{};
+        m_dirty_fileinfo.insert(fileNumber);
+    }
+
     for (auto& entry : m_block_index) {
         CBlockIndex* pindex = &entry.second;
-        if (pindex->nFile == fileNumber) {
+        if (pindex->nFile >= 0 && pindex->nFile <= max_file && prune_file[pindex->nFile]) {
             pindex->nStatus &= ~BLOCK_HAVE_DATA;
             pindex->nStatus &= ~BLOCK_HAVE_UNDO;
             pindex->nFile = 0;
@@ -295,9 +313,6 @@ void BlockManager::PruneOneBlockFile(const int fileNumber)
             }
         }
     }
-
-    m_blockfile_info.at(fileNumber) = CBlockFileInfo{};
-    m_dirty_fileinfo.insert(fileNumber);
 }
 
 void BlockManager::FindFilesToPruneManual(
@@ -321,10 +336,10 @@ void BlockManager::FindFilesToPruneManual(
             continue;
         }
 
-        PruneOneBlockFile(fileNumber);
         setFilesToPrune.insert(fileNumber);
         count++;
     }
+    PruneBlockFiles(setFilesToPrune);
     LogInfo("[%s] Prune (Manual): prune_height=%d removed %d blk/rev pairs",
         chain.GetRole(), last_block_can_prune, count);
 }
@@ -396,12 +411,12 @@ void BlockManager::FindFilesToPrune(
                 continue;
             }
 
-            PruneOneBlockFile(fileNumber);
             // Queue up the files for removal
             setFilesToPrune.insert(fileNumber);
             nCurrentUsage -= nBytesToPrune;
             count++;
         }
+        PruneBlockFiles(setFilesToPrune);
     }
 
     LogDebug(BCLog::PRUNE, "[%s] target=%dMiB actual=%dMiB diff=%dMiB min_height=%d max_prune_height=%d removed %d blk/rev pairs\n",

@@ -18,6 +18,9 @@
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 
+#include <map>
+#include <set>
+#include <stdexcept>
 #include <utility>
 
 using kernel::CBlockFileInfo;
@@ -76,7 +79,7 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_scan_unlink_already_pruned_files, TestChain
     {
         LOCK(chainman.GetMutex());
         file_number = old_tip->GetBlockPos().nFile;
-        blockman.PruneOneBlockFile(file_number);
+        blockman.PruneBlockFiles({file_number});
     }
 
     const FlatFilePos pos(file_number, 0);
@@ -101,6 +104,37 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_scan_unlink_already_pruned_files, TestChain
     const int new_file_number{WITH_LOCK(chainman.GetMutex(), return new_tip->GetBlockPos().nFile)};
     const FlatFilePos new_pos(new_file_number, 0);
     BOOST_CHECK(!blockman.OpenBlockFile(new_pos, true).IsNull());
+}
+
+BOOST_FIXTURE_TEST_CASE(blockmanager_prune_unlinked_siblings, TestingSetup)
+{
+    auto& chainman{*Assert(m_node.chainman)};
+    auto& blockman{chainman.m_blockman};
+    LOCK(::cs_main);
+    const CBlock& genesis{chainman.GetParams().GenesisBlock()};
+    CBlockHeader parent_header{genesis};
+    parent_header.hashPrevBlock = chainman.ActiveChain().Tip()->GetBlockHash();
+    auto* parent{blockman.AddToBlockIndex(parent_header, chainman.m_best_header)};
+    for (int file : {1, 2, 3}) {
+        CBlock block{genesis};
+        block.hashPrevBlock = parent->GetBlockHash();
+        block.nNonce = file;
+        const FlatFilePos pos{file, STORAGE_HEADER_BYTES};
+        blockman.UpdateBlockInfo(block, parent->nHeight + 1, pos);
+        auto* child{blockman.AddToBlockIndex(block, chainman.m_best_header)};
+        chainman.ReceivedBlockTransactions(block, child, pos);
+    }
+
+    BOOST_REQUIRE_EQUAL(blockman.m_blocks_unlinked.count(parent), 3U);
+    BOOST_CHECK_THROW(blockman.PruneBlockFiles({-1}), std::out_of_range);
+    BOOST_CHECK_THROW(blockman.PruneBlockFiles({1, 4}), std::out_of_range);
+    BOOST_CHECK_GT(blockman.GetBlockFileInfo(1)->nSize, 0U);
+
+    blockman.PruneBlockFiles({1, 3});
+    BOOST_REQUIRE_EQUAL(blockman.m_blocks_unlinked.count(parent), 1U);
+    const auto* retained{blockman.m_blocks_unlinked.find(parent)->second};
+    BOOST_CHECK_EQUAL(retained->nFile, 2);
+    BOOST_CHECK(retained->nStatus & BLOCK_HAVE_DATA);
 }
 
 // Prune mode is required for FindFilesToPruneManual, and -prune=1 keeps automatic pruning disabled.
