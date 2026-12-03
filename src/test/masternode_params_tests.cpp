@@ -48,7 +48,7 @@ BOOST_AUTO_TEST_CASE(default_relay_policy_is_not_stricter)
 BOOST_AUTO_TEST_CASE(looser_relay_policy_is_not_stricter)
 {
     BOOST_CHECK(StricterFor({"-minrelaytxfee=0.000001", "-limitancestorcount=50", "-datacarriersize=160",
-                             "-maxmempool=301", "-mempoolexpiry=337"})
+                             "-maxmempool=501", "-mempoolexpiry=337"})
                     .empty());
 }
 
@@ -66,7 +66,7 @@ BOOST_AUTO_TEST_CASE(each_stricter_relay_option_is_reported)
     BOOST_CHECK(StricterFor({"-limitancestorsize=50"}) == V{"-limitancestorsize"});
     BOOST_CHECK(StricterFor({"-limitdescendantcount=5"}) == V{"-limitdescendantcount"});
     BOOST_CHECK(StricterFor({"-limitdescendantsize=50"}) == V{"-limitdescendantsize"});
-    BOOST_CHECK(StricterFor({"-maxmempool=299"}) == V{"-maxmempool"});
+    BOOST_CHECK(StricterFor({"-maxmempool=499"}) == V{"-maxmempool"});
     BOOST_CHECK(StricterFor({"-mempoolexpiry=335"}) == V{"-mempoolexpiry"});
     BOOST_CHECK(StricterFor({"-mempoolexpiry=-1"}) == V{"-mempoolexpiry"});
 }
