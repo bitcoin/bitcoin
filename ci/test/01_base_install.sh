@@ -88,6 +88,34 @@ if [[ -n "${USE_INSTRUMENTED_LIBCPP}" ]]; then
 
   ninja -C /cxx_build/ "$MAKEJOBS"
 
+# The libFuzzer from apt.llvm.org is built against libstdc++, so can't be
+# linked against the libc++ built above.
+  cmake -G Ninja -B /fuzzer_build/ \
+    -DLLVM_ENABLE_RUNTIMES="compiler-rt" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang \
+    -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_C_COMPILER_TARGET="$(clang -print-target-triple)" \
+    -DCMAKE_CXX_COMPILER_TARGET="$(clang -print-target-triple)" \
+    -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF \
+    -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
+    -DCOMPILER_RT_BUILD_BUILTINS=OFF \
+    -DCOMPILER_RT_BUILD_CTX_PROFILE=OFF \
+    -DCOMPILER_RT_BUILD_GWP_ASAN=OFF \
+    -DCOMPILER_RT_BUILD_LIBFUZZER=ON \
+    -DCOMPILER_RT_BUILD_MEMPROF=OFF \
+    -DCOMPILER_RT_BUILD_ORC=OFF \
+    -DCOMPILER_RT_BUILD_PROFILE=OFF \
+    -DCOMPILER_RT_BUILD_SANITIZERS=OFF \
+    -DCOMPILER_RT_BUILD_XRAY=OFF \
+    -S /llvm-project/runtimes
+
+  ninja -C /fuzzer_build/ "$MAKEJOBS" fuzzer
+
+  LIBFUZZER="libclang_rt.fuzzer-$(uname --machine).a"
+  cp "$(find /fuzzer_build/ -name "${LIBFUZZER}")" "$(clang -print-file-name="${LIBFUZZER}")"
+  rm -rf /fuzzer_build
+
   # Clear no longer needed source folder
   du -sh /llvm-project
   rm -rf /llvm-project
