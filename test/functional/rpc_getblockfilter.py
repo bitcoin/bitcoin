@@ -4,6 +4,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the getblockfilter RPC."""
 
+import re
+
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal, assert_is_hex_string, assert_raises_rpc_error,
@@ -63,6 +65,22 @@ class GetBlockFilterTest(BitcoinTestFramework):
         # Test getblockfilter with undefined filter type
         genesis_hash = self.nodes[0].getblockhash(0)
         assert_raises_rpc_error(-5, "Unknown filtertype", self.nodes[0].getblockfilter, genesis_hash, "unknown")
+
+        # Test rewinding across a parent whose height entry was overwritten before an unclean restart
+        self.restart_node(0)
+        self.nodes[0].invalidateblock(chain1_hashes[1])
+        self.nodes[0].wait_for_index_sync()
+        self.nodes[0].kill_process()
+        self.start_node(0)
+        assert_equal(self.nodes[0].getblockcount(), 4)
+        self.nodes[1].invalidateblock(self.nodes[1].getbestblockhash())
+        self.connect_nodes(0, 1)
+        tip = self.generatetodescriptor(self.nodes[1], 2, "raw(55)", sync_fun=self.no_op)[-1]
+        assert_equal(self.nodes[1].getbestblockhash(), tip)
+        self.nodes[0].wait_until_stopped(
+            expected_ret_code=[-6, 3, 0xC0000409],
+            expected_stderr=re.compile(r"`ReadFilterHeader\(block\.height - 1, \*Assert\(block\.prev_hash\)\)` check failed"),
+        )  # TODO: Rewind must recover the previous filter header from its hash entry
 
         # Test getblockfilter fails on node without compact block filter index
         self.restart_node(0, extra_args=["-blockfilterindex=0"])
