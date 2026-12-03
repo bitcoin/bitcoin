@@ -16,6 +16,22 @@ let
     if crossPkgs != null then crossPkgs
     else if windows then pkgs.pkgsCross.mingwW64
     else pkgs;
+  # MCF thread runtime used for Windows builds and tests. Pinned to a release
+  # newer than the 2.3.x in nixos-26.05, because mcfgthread before 2.4 hangs
+  # mptest's "Thread exiting while its connection is destroyed" test (fixed by
+  # mcfgthread commit ca3396fb, which stopped running thread-local destructors
+  # under the DLL loader lock); see the comment there. Overriding only this package (not the cross stdenv's copy)
+  # avoids rebuilding the cross compiler; the 2.x DLLs are ABI compatible.
+  mcfgthreads = effectiveCrossPkgs.windows.mcfgthreads.overrideAttrs (old: {
+    version = "2.5-ga.1";
+    src = pkgs.fetchFromGitHub {
+      owner = "lhmouse";
+      repo = "mcfgthread";
+      rev = "v2.5-ga.1";
+      hash = "sha256-vQiNWMWpxrun32gyw90jGsWLFQ13f05RpNvX0FbUSug=";
+    };
+    patches = [];
+  });
   llvmBase = pkgs.llvmPackages_21;
   llvm = llvmBase // lib.optionalAttrs (libcxxSanitizers != null) {
     libcxx = llvmBase.libcxx.override {
@@ -79,8 +95,8 @@ let
     # 2. The clang wrapper's cc-ldflags is missing the GCC target lib directory
     #    that contains libgcc_s.a.  We add it in preConfigure.
     buildInputs = (old.buildInputs or []) ++ [
-      effectiveCrossPkgs.windows.mcfgthreads.dev  # provides mcfgthread/gthr.h
-      effectiveCrossPkgs.windows.mcfgthreads      # provides libmcfgthread.a for linking
+      mcfgthreads.dev  # provides mcfgthread/gthr.h
+      mcfgthreads      # provides libmcfgthread.a for linking
     ];
     preConfigure = (old.preConfigure or "") + ''
       # The nixpkgs clang-mingw wrapper omits the GCC target lib directory
@@ -123,6 +139,8 @@ let
 in effectiveCrossPkgs.mkShell {
   buildInputs = lib.optionals (capnprotoVersion != "none") [
     capnproto
+  ] ++ lib.optionals windows [
+    mcfgthreads.dev  # put the pinned mcfgthread headers ahead of the toolchain's
   ];
   nativeBuildInputs = with pkgs; [
     autoconf
@@ -166,10 +184,15 @@ in effectiveCrossPkgs.mkShell {
   NATIVE_OPENSSL_LIB = if windows then "${pkgs.openssl.out}" else null;
   NATIVE_ZLIB_DEV    = if windows then "${pkgs.zlib.dev}" else null;
   NATIVE_ZLIB_LIB    = if windows then "${pkgs.zlib}" else null;
+  # Put the pinned mcfgthread headers ahead of the 2.3.x ones the cross
+  # toolchain adds, so code built here (including the version check in the
+  # thread exit test) sees the mcfgthread version it links and runs with.
+  # Setup hooks append their -isystem flags to this variable.
+  NIX_CFLAGS_COMPILE = if windows then "-isystem ${mcfgthreads.dev}/include" else null;
   # GCC and MCF thread runtime DLL directories needed by wine to run mptest.exe.
   # libstdc++-6.dll and libgcc_s_seh-1.dll are in the GCC cross-compiler lib dir;
   # libmcfgthread-2.dll is in the mcfgthreads package's bin dir.
   WIN_RUNTIME_DLLS = if windows then
-    "${effectiveCrossPkgs.buildPackages.gcc.cc.lib}/x86_64-w64-mingw32/lib:${effectiveCrossPkgs.windows.mcfgthreads}/bin"
+    "${effectiveCrossPkgs.buildPackages.gcc.cc.lib}/x86_64-w64-mingw32/lib:${mcfgthreads}/bin"
     else null;
 }
