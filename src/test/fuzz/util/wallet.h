@@ -32,24 +32,25 @@ namespace wallet {
  */
 struct FuzzedWallet {
     static constexpr size_t DESTINATION_POOL_SIZE{16};
-    static constexpr uint64_t REBUILD_INTERVAL{1000};
+    static constexpr size_t SPARE_CHANGE_KEYS{2};
 
     std::shared_ptr<CWallet> wallet;
 
     FuzzedWallet(interfaces::Chain& chain, const std::string& name, const std::string& seed_insecure)
-        : m_chain{chain}, m_name{name}, m_seed_insecure{seed_insecure}
     {
-        Build();
+        Build(chain, name, seed_insecure);
     }
 
     void Reset()
     {
-        if (++m_iterations >= REBUILD_INTERVAL) {
-            Build();
-            return;
-        }
         m_cursors.fill(0);
         m_change_cursors.fill(0);
+        for (DescriptorScriptPubKeyMan* spkm : m_internal_spkms) {
+            int64_t next{spkm->GetEndRange() - static_cast<int64_t>(spkm->GetKeyPoolSize())};
+            while (next > static_cast<int64_t>(DESTINATION_POOL_SIZE)) {
+                spkm->ReturnDestination(--next);
+            }
+        }
         {
             LOCK(wallet->cs_wallet);
             wallet->ClearInMemoryTxStateForTest();
@@ -81,11 +82,6 @@ struct FuzzedWallet {
 
 private:
     using DestinationPool = std::array<std::vector<CTxDestination>, OUTPUT_TYPES.size()>;
-
-    interfaces::Chain& m_chain;
-    const std::string m_name;
-    const std::string m_seed_insecure;
-
     using PoolCursors = std::array<size_t, OUTPUT_TYPES.size()>;
 
     DestinationPool m_dests;
@@ -102,29 +98,37 @@ private:
     }
 
     std::vector<DescriptorScriptPubKeyMan*> m_spkms;
-    uint64_t m_iterations{0};
+    std::vector<DescriptorScriptPubKeyMan*> m_internal_spkms;
 
-    void Build()
+    void Build(interfaces::Chain& chain, const std::string& name, const std::string& seed_insecure)
     {
-        m_spkms.clear();
-        for (auto& pool : m_dests) pool.clear();
-        for (auto& pool : m_change_dests) pool.clear();
-        m_cursors.fill(0);
-        m_change_cursors.fill(0);
-
-        wallet = std::make_shared<CWallet>(&m_chain, m_name, CreateMockableWalletDatabase());
+        wallet = std::make_shared<CWallet>(&chain, name, CreateMockableWalletDatabase());
         {
             LOCK(wallet->cs_wallet);
             wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-            auto height{*Assert(m_chain.getHeight())};
-            wallet->SetLastBlockProcessed(height, m_chain.getBlockHash(height));
+            auto height{*Assert(chain.getHeight())};
+            wallet->SetLastBlockProcessed(height, chain.getBlockHash(height));
         }
         wallet->m_keypool_size = 1; // Avoid timeout in TopUp()
         assert(wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
-        ImportDescriptors(m_seed_insecure);
+        ImportDescriptors(seed_insecure);
         PrecomputeDestinations();
-
-        m_iterations = 0;
+        // Pre-top-up spare change keys so CreateTransaction() reservations never
+        // expand descriptor ranges or trigger key derivation during fuzz inputs.
+        for (DescriptorScriptPubKeyMan* spkm : m_internal_spkms) {
+            assert(spkm->TopUp(SPARE_CHANGE_KEYS));
+        }
+        // Pre-warm DescriptorScriptPubKeyMan::m_map_signing_providers so lookups
+        // hit the cache deterministically on every input.
+        for (DescriptorScriptPubKeyMan* spkm : m_spkms) {
+            for (const CScript& spk : spkm->GetScriptPubKeys()) {
+                Assert(spkm->GetSolvingProvider(spk));
+            }
+        }
+        {
+            LOCK(wallet->cs_wallet);
+            wallet->ClearInMemoryTxStateForTest();
+        }
     }
 
     void ImportDescriptors(const std::string& seed_insecure)
@@ -154,6 +158,7 @@ private:
                 auto& spk_manager = Assert(wallet->AddWalletDescriptor(w_desc, keys, /*label=*/"", internal))->get();
                 wallet->AddActiveScriptPubKeyMan(spk_manager.GetID(), *Assert(w_desc.descriptor->GetOutputType()), internal);
                 m_spkms.push_back(&spk_manager);
+                if (internal) m_internal_spkms.push_back(&spk_manager);
             }
         }
     }

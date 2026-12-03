@@ -49,17 +49,15 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
     ArgsManager& args = *node.args;
     args.ForceSetArg("-dustrelayfee", ToString(fuzzed_data_provider.ConsumeIntegralInRange<CAmount>(0, MAX_MONEY)));
     FuzzedWallet& fuzzed_wallet{*g_wallet};
-    fuzzed_wallet.Reset();
-    struct DriftCheck {
+    struct ResetGuard {
         FuzzedWallet& w;
         int64_t before;
-        ~DriftCheck()
+        ~ResetGuard()
         {
-            const int64_t drift{w.RangeTotal() - before};
-            assert(drift >= 0);
-            assert(drift <= 2);
+            assert(w.RangeTotal() == before);
+            w.Reset();
         }
-    } drift_check{fuzzed_wallet, fuzzed_wallet.RangeTotal()};
+    } reset_guard{fuzzed_wallet, fuzzed_wallet.RangeTotal()};
 
     CCoinControl coin_control;
     if (fuzzed_data_provider.ConsumeBool()) coin_control.m_version = fuzzed_data_provider.ConsumeIntegral<unsigned int>();
