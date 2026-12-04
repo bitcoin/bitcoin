@@ -33,14 +33,6 @@ public:
     //! Create a LegacyDataSPKM and set it for all legacy output types and both internal and external chains.
     void SetupLegacyDataSPKM();
 
-    /** Move all records from the BDB database to a new SQLite database for storage.
-     * The new database is built in a temporary directory and then moved into place, replacing the original one.
-     * A backup is not created.
-     * Returns false, with the original database untouched, if the new one can't be built. Once the original
-     * database may have been erased or replaced, failures throw instead, so the caller restores the backup.
-     */
-    bool MigrateToSQLite(bilingual_str& error) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-
     //! Get all of the descriptors from a legacy wallet
     std::optional<MigrationData> GetDescriptorsForLegacy(bilingual_str& error) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 

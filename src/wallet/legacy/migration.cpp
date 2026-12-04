@@ -66,29 +66,6 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
     return true;
 }
 
-bool LegacyWallet::MigrateToSQLite(bilingual_str& error)
-{
-    AssertLockHeld(cs_wallet);
-
-    WalletLogPrintf("Migrating wallet storage database from BerkeleyDB to SQLite.");
-
-    // Create an in memory database that will be persisted later
-    std::unique_ptr<WalletDatabase> new_db = MakeInMemoryWalletDatabase();
-    if (!Assume(new_db)) {
-        return false;
-    }
-
-    // Copy records into the new DB that descriptor wallets expect to be the same
-    const bool written = CopyMigrationRecords(GetBDBRODatabase(), *new_db, {});
-    if (!written) {
-        error = strprintf(_("Error: Unable to write records into the new database for wallet '%s'"), GetName());
-        return false;
-    }
-
-    m_database = std::move(new_db);
-    return true;
-}
-
 std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str& error) const
 {
     AssertLockHeld(cs_wallet);
