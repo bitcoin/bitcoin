@@ -123,6 +123,9 @@ public:
     //! any blocks)
     virtual std::optional<int> getHeight() = 0;
 
+    /** Whether this node opted into experimental PQ rules and its tip predates activation. */
+    virtual bool isExperimentalPQPending() = 0;
+
     //! Get block hash. Height must be valid or this function will abort.
     virtual uint256 getBlockHash(int height) = 0;
 

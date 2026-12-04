@@ -1470,6 +1470,11 @@ util::Result<CreatedTransactionResult> CreateTransaction(
     if (vecSend.empty()) {
         return util::Error{_("Transaction must have at least one recipient")};
     }
+    if (std::ranges::any_of(vecSend, [](const CRecipient& recipient) {
+            return GetScriptForDestination(recipient.dest).IsExperimentalPQ();
+        }) && wallet.chain().isExperimentalPQPending()) {
+        return util::Error{_("Experimental post-quantum payments require an active regtest tip")};
+    }
 
     LOCK(wallet.cs_wallet);
 
