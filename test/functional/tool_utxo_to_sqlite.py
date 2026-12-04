@@ -82,6 +82,97 @@ class UtxoToSqliteTest(BitcoinTestFramework):
     def skip_test_if_missing_module(self):
         self.skip_if_no_py_sqlite3()
 
+    def assert_truncated_snapshot(self, utxo_to_sqlite_path, name, snapshot):
+        input_filename = os.path.join(self.options.tmpdir, f'truncated_{name}.dat')
+        output_filename = os.path.join(self.options.tmpdir, f'truncated_{name}.sqlite')
+        with open(input_filename, 'wb') as f:
+            f.write(snapshot)
+        result = subprocess.run(
+            [sys.executable, utxo_to_sqlite_path, input_filename, output_filename],
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 1, f'{name}: expected exit status 1, got {result.returncode}\n{result.stdout}\n{result.stderr}'
+        assert 'Unexpected end of snapshot' in result.stderr, f'{name}: {result.stderr}'
+
+    def test_truncated_header(self, utxo_to_sqlite_path, header_fields):
+        """Reject a header ending inside any metadata field or before the UTXO count."""
+        prefix = b''
+        for name, field in header_fields:
+            if name == 'utxo_count':
+                # An absent count used to decode as zero and allow conversion to succeed.
+                self.assert_truncated_snapshot(utxo_to_sqlite_path, 'missing_utxo_count', prefix)
+            self.assert_truncated_snapshot(utxo_to_sqlite_path, f'header_{name}', prefix + field[:-1])
+            prefix += field
+
+    def test_truncated_coin_fields(self, utxo_to_sqlite_path, header):
+        """Remove the last byte of each field in a single OP_TRUE coin."""
+        coin_fields = (
+            ('txid', bytes(32)),
+            ('output_count', b'\x01'),  # One output for this transaction.
+            ('vout', b'\x00'),
+            ('height', b'\x02'),  # Height 1, not coinbase.
+            ('amount', b'\x01'),  # Compressed encoding of one satoshi.
+            ('script_size', b'\x07'),  # One script byte plus the compression offset of 6.
+            ('script_bytes', b'\x51'),  # OP_TRUE.
+        )
+        prefix = header
+        for name, field in coin_fields:
+            self.assert_truncated_snapshot(utxo_to_sqlite_path, f'coin_{name}', prefix + field[:-1])
+            prefix += field
+
+    def test_truncated_compactsize(self, utxo_to_sqlite_path, header):
+        """Reject short 2-, 4-, and 8-byte CompactSize payloads in both count and index."""
+        txid = bytes(32)
+        output_count = b'\x01'
+        for name, prefix in (('output_count', header + txid), ('vout', header + txid + output_count)):
+            for marker, size in ((253, 2), (254, 4), (255, 8)):
+                snapshot = prefix + bytes([marker]) + bytes(size - 1)
+                self.assert_truncated_snapshot(utxo_to_sqlite_path, f'compactsize_{name}_{marker}', snapshot)
+
+    def test_truncated_varints(self, utxo_to_sqlite_path, header):
+        """End each VarInt after a byte indicating that another byte must follow."""
+        txid = bytes(32)
+        output_count = b'\x01'
+        vout = b'\x00'
+        prefix = header + txid + output_count + vout
+        for name, valid_field in (('height', b'\x02'), ('amount', b'\x01'), ('script_size', b'\x07')):
+            self.assert_truncated_snapshot(utxo_to_sqlite_path, f'varint_{name}', prefix + b'\x80')
+            prefix += valid_field
+
+    def test_truncated_scripts(self, utxo_to_sqlite_path, header):
+        """Remove one payload byte from every compressed script type and a plain script."""
+        txid = bytes(32)
+        output_count = b'\x01'
+        vout = b'\x00'
+        height = b'\x02'
+        amount = b'\x01'
+        prefix = header + txid + output_count + vout + height + amount
+        script_types = (
+            (0, 20),  # P2PKH.
+            (1, 20),  # P2SH.
+            (2, 32), (3, 32),  # P2PK with a compressed public key.
+            (4, 32), (5, 32),  # P2PK with an uncompressed public key.
+            (10, 4),  # Four uncompressed script bytes plus the compression offset of 6.
+        )
+        for script_type, size in script_types:
+            snapshot = prefix + bytes([script_type]) + bytes(size - 1)
+            self.assert_truncated_snapshot(utxo_to_sqlite_path, f'script_type_{script_type}', snapshot)
+
+    def test_truncated_snapshots(self, utxo_to_sqlite_path):
+        header_fields = (
+            ('magic', b'utxo\xff'),
+            ('version', (2).to_bytes(2, 'little')),
+            ('network', bytes.fromhex('fabfb5da')),  # Regtest.
+            ('block_hash', bytes(32)),
+            ('utxo_count', (1).to_bytes(8, 'little')),
+        )
+        header = b''.join(field for _, field in header_fields)
+        self.test_truncated_header(utxo_to_sqlite_path, header_fields)
+        self.test_truncated_coin_fields(utxo_to_sqlite_path, header)
+        self.test_truncated_compactsize(utxo_to_sqlite_path, header)
+        self.test_truncated_varints(utxo_to_sqlite_path, header)
+        self.test_truncated_scripts(utxo_to_sqlite_path, header)
+
     def run_test(self):
         node = self.nodes[0]
         wallet = MiniWallet(node)
@@ -150,6 +241,8 @@ class UtxoToSqliteTest(BitcoinTestFramework):
             muhash_index = node.gettxoutsetinfo('muhash', target_height)['muhash']
             assert_equal(muhash_index, muhash_direct_sqlite)
             os.remove(fifo_filename)
+
+        self.test_truncated_snapshots(utxo_to_sqlite_path)
 
 
 if __name__ == "__main__":
