@@ -6,7 +6,7 @@
 
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
 from test_framework.crypto import ed448
-from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut, sha256
+from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut, SEQUENCE_FINAL, sha256
 from test_framework.script import CScript, Ed448SignatureHash, OP_16, OP_TRUE
 from test_framework.script_util import script_to_p2wsh_script
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
@@ -51,12 +51,15 @@ class Ed448Test(BitcoinTestFramework):
         seed = bytes(ed448.SIZE)
         pubkey, _ = ed448.sign(seed, b'')
         script = CScript([OP_16, sha256(pubkey)])
+        witness_script = CScript([OP_TRUE])
+        witness_v0 = script_to_p2wsh_script(witness_script)
 
         funding = []
         for height in range(1, ACTIVATION_HEIGHT - 1):
-            block = self.make_block(coinbase_script=script if height <= 3 else None,
+            coinbase_script = script if height <= 3 else witness_v0 if height == 4 else None
+            block = self.make_block(coinbase_script=coinbase_script,
                                     extra_outputs=MAX_ED448_INPUTS if height == 3 else 0)
-            if height <= 3:
+            if height <= 4:
                 funding.append(block.vtx[0])
             for node in self.nodes:
                 assert_equal(node.submitblock(block.serialize().hex()), None)
@@ -140,6 +143,29 @@ class Ed448Test(BitcoinTestFramework):
         assert_equal(upgraded.submitblock(too_many.serialize().hex()), 'bad-blk-sigops')
         at_limit = self.make_block([spend_many(MAX_ED448_INPUTS)])
         assert_equal(upgraded.submitblock(at_limit.serialize().hex()), None)
+
+        self.log.info('Check a mixed witness transaction and its previous output commitments')
+        prevouts = [funding[3].vout[0], funding[2].vout[MAX_ED448_INPUTS]]
+        mixed = CTransaction()
+        mixed.vin = [CTxIn(COutPoint(funding[3].txid_int, 0), nSequence=SEQUENCE_FINAL),
+                     CTxIn(COutPoint(funding[2].txid_int, MAX_ED448_INPUTS), nSequence=SEQUENCE_FINAL)]
+        mixed.vout = [CTxOut(sum(out.nValue for out in prevouts) - 1_000, witness_v0)]
+        mixed.wit.vtxinwit = [CTxInWitness(), CTxInWitness()]
+        mixed.wit.vtxinwit[0].scriptWitness.stack = [witness_script]
+        _, mixed_sig = ed448.sign(seed, Ed448SignatureHash(mixed, prevouts, 1))
+
+        bad_amount = [CTxOut(prevouts[0].nValue + 1, prevouts[0].scriptPubKey), prevouts[1]]
+        bad_script = [CTxOut(prevouts[0].nValue, script), prevouts[1]]
+        for incorrect_prevouts in (bad_amount, bad_script):
+            _, bad_sig = ed448.sign(seed, Ed448SignatureHash(mixed, incorrect_prevouts, 1))
+            mixed.wit.vtxinwit[1].scriptWitness.stack = [bad_sig, pubkey]
+            assert upgraded.submitblock(self.make_block([mixed]).serialize().hex()) is not None
+
+        mixed.wit.vtxinwit[1].scriptWitness.stack = [mixed_sig, pubkey]
+        altered = CTransaction(mixed)
+        altered.vin[0].nSequence -= 1
+        assert upgraded.submitblock(self.make_block([altered]).serialize().hex()) is not None
+        assert_equal(upgraded.submitblock(self.make_block([mixed]).serialize().hex()), None)
 
 
 if __name__ == '__main__':

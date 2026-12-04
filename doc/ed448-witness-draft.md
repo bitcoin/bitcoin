@@ -8,6 +8,12 @@ This proposal defines an opt-in Ed448 spending rule for a native witness output.
 
 Mainnet activation would be considered separately and only if independently reviewable evidence establishes a classical asymptotic improvement in solving the elliptic-curve discrete logarithm problem that materially reduces the estimated cost of recovering secp256k1 private keys. The same analysis would need to show that Ed448 retains an adequate margin under the identified attack. Any activation proposal would need its own review.
 
+## Activation
+
+On regtest, `-ed448activationheight=<height>` sets the height of the first block that enforces the Ed448 witness rules. Earlier blocks follow the rules for an unassigned witness program. Regtest requires an explicit height to enable the rules.
+
+A future mainnet deployment proposal would specify the activation mechanism and its parameters, including how to determine the first enforcing block. A versionbits deployment, for example, would specify the signaling bit, start and timeout, signaling period and threshold, and any minimum activation height. The evidence condition above governs consideration of that proposal. It is a review criterion outside the consensus rules.
+
 ## Witness program
 
 The experimental regtest encoding uses native witness version 16 and a 32-byte program. The version and program length for a future BIP are subject to review. The program is the SHA256 digest of the 57-byte RFC 8032 Ed448 public key. As with other native witness programs the `scriptSig` must be empty.
@@ -37,6 +43,8 @@ This construction uses the same transaction-wide component hashes as BIP 341 wit
 Use pure Ed448 with the empty context as defined in RFC 8032, sections 5.2.2 through 5.2.7. Decode the public key `A` and the first 57 bytes of the signature `R` using the canonical point decoding in section 5.2.3. Decode the final 57 bytes as the unsigned little-endian scalar `S`, requiring `S < L`, where `L` is the base-point order.
 
 Reject a public key `A` for which `[4]A` is the identity. Compute the challenge `k` as specified in section 5.2.7 and require the cofactored equation `[4][S]B = [4]R + [4][k]A`. The exact equation and encoding rules are part of consensus, including when a library accepts a wider set of encodings or uses the alternative equation in RFC 8032.
+
+The regtest verifier uses fixed-width field arithmetic and Bitcoin Core's existing Keccak permutation. It adds no cryptographic library or multiprecision dependency to consensus validation. The field unit test uses Boost multiprecision as an independent arithmetic oracle.
 
 ## Compatibility and validation cost
 
