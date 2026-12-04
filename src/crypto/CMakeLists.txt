@@ -30,7 +30,6 @@ target_link_libraries(bitcoin_crypto
 
 if(ENABLE_EXPERIMENTAL_ED448)
   target_sources(bitcoin_crypto PRIVATE ed448.cpp)
-  target_link_libraries(bitcoin_crypto PRIVATE Boost::headers)
 endif()
 
 if(HAVE_SSE41)

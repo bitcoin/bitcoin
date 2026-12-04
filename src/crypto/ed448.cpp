@@ -4,110 +4,151 @@
 
 #include <crypto/ed448.h>
 
+#include <crypto/ed448_field.h>
 #include <crypto/sha3.h>
+#include <util/strencodings.h>
 
-#include <boost/multiprecision/cpp_int.hpp>
-
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace {
-// Reference arithmetic for the regtest prototype. All operands here are public.
-using Int = boost::multiprecision::cpp_int;
+using namespace util::hex_literals;
 
-const Int FIELD{(Int{1} << 448) - (Int{1} << 224) - 1};
-const Int ORDER{(Int{1} << 446) - Int{"13818066809895115352007386748515426880336692474882178609894547503885"}};
-const Int X_SIGN_BIT{Int{1} << 455};
-constexpr int D{-39081};
+using ed448::Field;
+
+constexpr Field ZERO;
+constexpr Field ONE{1};
+constexpr Field D{ZERO - Field{39081}};
 
 struct Point {
-    Int x;
-    Int y;
-    Int z;
+    Field x;
+    Field y;
+    Field z;
 };
 
-const Point IDENTITY{0, 1, 1};
-const Point BASE{
-    Int{"224580040295924300187604334099896036246789641632564134246125461686950415467406032909029192869357953282578032075146446173674602635247710"},
-    Int{"298819210078481492676017930443930673437544040154080242095928241372331506189835876003536878655418784733982303233503462500531545062832660"},
-    1,
+constexpr Point IDENTITY{ZERO, ONE, ONE};
+constexpr Point BASE{
+    *Field::Decode("5ec00cc72ba826268e93008be1803b431165b62af71aae1264a4d3a324e36dea"
+                   "67170f477065149eda36bf22a6151d22ed0ded6bc670194f"_hex_u8),
+    *Field::Decode("14fa30f25b790898adc8d74e2c13bdfdc4397ce61cffd33ad7c2a0051e9c788"
+                   "74098a36c7373ea4b62c7c9563720768824bcb66e71463f69"_hex_u8),
+    ONE,
 };
 
-Int Mod(Int x)
+constexpr auto ORDER{"f34458ab92c27823558fc58d72c26c219036d6ae49db4ec4e923ca7c"
+                     "ffffffffffffffffffffffffffffffffffffffffffffffffffffff3f"_hex_u8};
+static_assert(ORDER.size() == 56);
+
+bool IsCanonicalScalar(std::span<const unsigned char, 56> scalar)
 {
-    x %= FIELD;
-    if (x < 0) x += FIELD;
-    return x;
+    return std::lexicographical_compare(scalar.rbegin(), scalar.rend(), ORDER.rbegin(), ORDER.rend());
 }
 
-Int DecodeInt(std::span<const unsigned char> bytes)
+std::array<unsigned char, 56> ReduceScalar(std::span<const unsigned char> bytes)
 {
-    Int value;
-    boost::multiprecision::import_bits(value, bytes.begin(), bytes.end(), /*chunk_size=*/8, /*msv_first=*/false);
-    return value;
+    std::array<unsigned char, 56> scalar{};
+    for (auto byte = bytes.rbegin(); byte != bytes.rend(); ++byte) {
+        for (int bit = 7; bit >= 0; --bit) {
+            // Before each shift scalar is less than L, so 2*scalar + 1 fits in 56 bytes.
+            unsigned carry{(unsigned{*byte} >> bit) & 1U};
+            for (auto& limb : scalar) {
+                const unsigned value{2U * limb + carry};
+                limb = static_cast<unsigned char>(value);
+                carry = value >> 8;
+            }
+            if (!IsCanonicalScalar(scalar)) {
+                unsigned borrow{0};
+                for (size_t i = 0; i < scalar.size(); ++i) {
+                    const unsigned value{256U + scalar[i] - ORDER[i] - borrow};
+                    scalar[i] = static_cast<unsigned char>(value);
+                    borrow = value < 256;
+                }
+            }
+        }
+    }
+    return scalar;
 }
 
-std::optional<Point> DecodePoint(std::span<const unsigned char> bytes)
+std::optional<Point> DecodePoint(std::span<const unsigned char, ED448_PUBLIC_KEY_SIZE> bytes)
 {
-    const Int encoded{DecodeInt(bytes)};
-    const bool odd{encoded >= X_SIGN_BIT};
-    const Int y{encoded & (X_SIGN_BIT - 1)};
-    if (y >= FIELD) return std::nullopt;
+    if (bytes.back() & 0x7f) return std::nullopt;
+    const bool odd{(bytes.back() & 0x80) != 0};
+    const auto y{Field::Decode(bytes.first<56>())};
+    if (!y) return std::nullopt;
 
     // RFC 8032 section 5.2.3, using one modular exponentiation.
-    const Int y_squared{Mod(y * y)};
-    const Int u{Mod(y_squared - 1)};
-    const Int v{Mod(D * y_squared - 1)};
-    const Int u_squared{Mod(u * u)};
-    const Int v_squared{Mod(v * v)};
-    const Int u_cubed_v{Mod(u_squared * u * v)};
-    const Int power_base{Mod(u_cubed_v * u_squared * v_squared)};
-    const Int power{boost::multiprecision::powm(power_base, (FIELD - 3) / 4, FIELD)};
-    Int x{Mod(u_cubed_v * power)};
-    if (Mod(v * x * x) != u || (x == 0 && odd)) return std::nullopt;
-    if (static_cast<bool>(x & 1) != odd) x = FIELD - x;
-    return Point{x, y, 1};
+    const Field y_squared{*y * *y};
+    const Field u{y_squared - ONE};
+    const Field v{D * y_squared - ONE};
+    const Field u_squared{u * u};
+    const Field u_cubed_v{u_squared * u * v};
+    const Field power_base{u_cubed_v * u_squared * v * v};
+    Field power{ONE};
+    // (p - 3) / 4 = 2^446 - 2^222 - 1.
+    for (int bit = 445; bit >= 0; --bit) {
+        power = power * power;
+        if (bit != 222) power = power * power_base;
+    }
+    Field x{u_cubed_v * power};
+    if (v * x * x != u || (x == ZERO && odd)) return std::nullopt;
+    if (x.IsOdd() != odd) x = ZERO - x;
+    return Point{x, *y, ONE};
 }
 
 Point Add(const Point& left, const Point& right)
 {
     // Complete projective addition from RFC 8032 section 5.2.4.
-    const Int zz{Mod(left.z * right.z)};
-    const Int xx{Mod(left.x * right.x)};
-    const Int yy{Mod(left.y * right.y)};
-    const Int product{Mod(D * xx * yy)};
-    const Int minus{Mod(zz * zz - product)};
-    const Int plus{Mod(zz * zz + product)};
+    const Field zz{left.z * right.z};
+    const Field xx{left.x * right.x};
+    const Field yy{left.y * right.y};
+    const Field product{D * xx * yy};
+    const Field squared{zz * zz};
+    const Field minus{squared - product};
+    const Field plus{squared + product};
+    const Field cross{(left.x + left.y) * (right.x + right.y) - xx - yy};
     return {
-        Mod(zz * minus * (left.x * right.y + right.x * left.y)),
-        Mod(zz * plus * (yy - xx)),
-        Mod(minus * plus),
+        zz * minus * cross,
+        zz * plus * (yy - xx),
+        minus * plus,
     };
 }
 
-Point Multiply(Int scalar, Point point)
+Point Double(const Point& point)
+{
+    // Projective doubling from RFC 8032 section 5.2.4.
+    const Field xy{point.x + point.y};
+    const Field xx{point.x * point.x};
+    const Field yy{point.y * point.y};
+    const Field sum{xx + yy};
+    const Field zz{point.z * point.z};
+    const Field j{sum - zz - zz};
+    return {(xy * xy - sum) * j, sum * (xx - yy), sum * j};
+}
+
+Point Multiply(std::span<const unsigned char, 56> scalar, Point point)
 {
     Point result{IDENTITY};
-    while (scalar != 0) {
-        if (static_cast<bool>(scalar & 1)) result = Add(result, point);
-        point = Add(point, point);
-        scalar >>= 1;
+    for (size_t bit = 0; bit < 446; ++bit) {
+        if ((scalar[bit / 8] >> (bit % 8)) & 1U) result = Add(result, point);
+        point = Double(point);
     }
     return result;
 }
 
 bool Equal(const Point& left, const Point& right)
 {
-    return Mod(left.x * right.z - right.x * left.z) == 0 &&
-           Mod(left.y * right.z - right.y * left.z) == 0;
+    return left.x * right.z == right.x * left.z && left.y * right.z == right.y * left.z;
 }
 
-Int Challenge(std::span<const unsigned char> r, std::span<const unsigned char> pubkey,
-              std::span<const unsigned char> message)
+std::array<unsigned char, 56> Challenge(std::span<const unsigned char> r,
+                                        std::span<const unsigned char> pubkey,
+                                        std::span<const unsigned char> message)
 {
     // dom4(0, "") followed by R, A and the message, squeezed with SHAKE256.
-    constexpr std::array<unsigned char, 10> DOMAIN{'S', 'i', 'g', 'E', 'd', '4', '4', '8', 0, 0};
+    constexpr auto DOMAIN{"53696745643434380000"_hex_u8};
     constexpr size_t RATE{136};
     uint64_t state[25]{};
     size_t pos{0};
@@ -130,7 +171,7 @@ Int Challenge(std::span<const unsigned char> r, std::span<const unsigned char> p
     for (size_t i = 0; i < output.size(); ++i) {
         output[i] = static_cast<unsigned char>(state[i / 8] >> (8 * (i % 8)));
     }
-    return DecodeInt(output) % ORDER;
+    return ReduceScalar(output);
 }
 } // namespace
 
@@ -139,16 +180,16 @@ bool VerifyEd448(std::span<const unsigned char> pubkey, std::span<const unsigned
 {
     if (pubkey.size() != ED448_PUBLIC_KEY_SIZE || signature.size() != ED448_SIGNATURE_SIZE) return false;
 
-    const auto r_bytes{signature.first(ED448_PUBLIC_KEY_SIZE)};
-    const Int s{DecodeInt(signature.last(ED448_PUBLIC_KEY_SIZE))};
-    if (s >= ORDER) return false;
-    const auto key{DecodePoint(pubkey)};
+    const auto r_bytes{signature.first<ED448_PUBLIC_KEY_SIZE>()};
+    const auto s{signature.subspan<ED448_PUBLIC_KEY_SIZE, 56>()};
+    if (signature.back() != 0 || !IsCanonicalScalar(s)) return false;
+    const auto key{DecodePoint(pubkey.first<ED448_PUBLIC_KEY_SIZE>())};
     const auto r{DecodePoint(r_bytes)};
     if (!key || !r) return false;
 
-    const Point cofactored_key{Multiply(4, *key)};
+    const Point cofactored_key{Double(Double(*key))};
     if (Equal(cofactored_key, IDENTITY)) return false;
 
-    const Int k{Challenge(r_bytes, pubkey, message)};
-    return Equal(Multiply(4 * s, BASE), Add(Multiply(4, *r), Multiply(k, cofactored_key)));
+    const auto k{Challenge(r_bytes, pubkey, message)};
+    return Equal(Double(Double(Multiply(s, BASE))), Add(Double(Double(*r)), Multiply(k, cofactored_key)));
 }

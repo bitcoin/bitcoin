@@ -238,9 +238,6 @@ add_boost_if_needed()
 endif()
 
 if(ENABLE_EXPERIMENTAL_ED448)
-  if(NOT TARGET Boost::headers)
-    message(FATAL_ERROR "The Ed448 reference implementation requires Boost headers.")
-  endif()
   target_compile_definitions(core_interface INTERFACE ENABLE_EXPERIMENTAL_ED448)
 endif()
 

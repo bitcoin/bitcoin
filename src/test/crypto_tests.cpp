@@ -6,6 +6,7 @@
 #include <crypto/chacha20.h>
 #include <crypto/chacha20poly1305.h>
 #include <crypto/ed448.h>
+#include <crypto/ed448_field.h>
 #include <crypto/hkdf_sha256_32.h>
 #include <crypto/hmac_sha256.h>
 #include <crypto/hmac_sha512.h>
@@ -26,9 +27,13 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
+#ifdef ENABLE_EXPERIMENTAL_ED448
+#include <boost/multiprecision/cpp_int.hpp>
+#endif
 
 using namespace util::hex_literals;
 
@@ -380,6 +385,50 @@ const std::string test1 = LongTestString();
 BOOST_FIXTURE_TEST_SUITE(crypto_tests, CryptoTest)
 
 #ifdef ENABLE_EXPERIMENTAL_ED448
+BOOST_AUTO_TEST_CASE(ed448_field_arithmetic)
+{
+    using boost::multiprecision::cpp_int;
+    using ed448::Field;
+    const cpp_int modulus{(cpp_int{1} << 448) - (cpp_int{1} << 224) - 1};
+    const auto encode = [](const cpp_int& value) {
+        std::vector<unsigned char> bytes;
+        boost::multiprecision::export_bits(value, std::back_inserter(bytes), 8, /*msv_first=*/false);
+        std::array<unsigned char, 56> result{};
+        assert(bytes.size() <= result.size());
+        std::copy(bytes.begin(), bytes.end(), result.begin());
+        return result;
+    };
+    const auto check = [&](const cpp_int& a, const cpp_int& b) {
+        const auto lhs{Field::Decode(encode(a))};
+        const auto rhs{Field::Decode(encode(b))};
+        BOOST_REQUIRE(lhs && rhs);
+        BOOST_CHECK(*lhs + *rhs == Field::Decode(encode((a + b) % modulus)));
+        BOOST_CHECK(*lhs - *rhs == Field::Decode(encode((a + modulus - b) % modulus)));
+        BOOST_CHECK(*lhs * *rhs == Field::Decode(encode(a * b % modulus)));
+    };
+
+    const std::array<cpp_int, 9> boundaries{
+        0, 1, (cpp_int{1} << 28) - 1, (cpp_int{1} << 28),
+        (cpp_int{1} << 224) - 1, (cpp_int{1} << 224), (cpp_int{1} << 447),
+        modulus - 2, modulus - 1,
+    };
+    for (const auto& a : boundaries) {
+        for (const auto& b : boundaries) check(a, b);
+    }
+    BOOST_CHECK(!Field::Decode(encode(modulus)));
+    BOOST_CHECK(!Field::Decode(encode((cpp_int{1} << 448) - 1)));
+
+    FastRandomContext rng{/*fDeterministic=*/true};
+    const auto random_field = [&] {
+        const auto bytes{rng.randbytes<56, unsigned char>()};
+        cpp_int value;
+        boost::multiprecision::import_bits(value, bytes.begin(), bytes.end(), 8, /*msv_first=*/false);
+        value %= modulus;
+        return value;
+    };
+    for (int i = 0; i < 1000; ++i) check(random_field(), random_field());
+}
+
 BOOST_AUTO_TEST_CASE(ed448_rfc8032)
 {
     constexpr auto pubkey{"5fd7449b59b461fd2ce787ec616ad46a1da1342485a70e1f8a0ea75d80e96778"
