@@ -572,7 +572,7 @@ public:
         m_is_mockable_chain = true;
 
         m_assumeutxo_data = {
-            // For use by test/functional/feature_assumeutxo.py and test/functional/tool_bitcoin_chainstate.py
+            // For use by test/functional/feature_assumeutxo_hash.py
             .height = 299,
             .hash_serialized = AssumeutxoHash{uint256{"106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac"}},
             .m_chain_tx_count = 334,
