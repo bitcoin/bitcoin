@@ -2269,6 +2269,9 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(DISCOURAGE_UPGRADABLE_PUBKEYTYPE),
         FLAG_NAME(DISCOURAGE_OP_SUCCESS),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
+#ifdef ENABLE_EXPERIMENTAL_ED448
+        FLAG_NAME(ED448),
+#endif
     };
 #undef FLAG_NAME
     return g_names_to_enum;

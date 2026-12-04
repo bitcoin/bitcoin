@@ -443,17 +443,20 @@ void check_computeblockversion(VersionBitsCache& versionbitscache, const Consens
 
 BOOST_FIXTURE_TEST_CASE(blockscriptflags, RegTestingSetup)
 {
-    // RegTest should have all possible flags enabled by default
-    // If this check fails, then either remove the flag from
-    // CONSENSUS_SCRIPT_VERIFY_FLAGS, so that it's never a consensus
-    // flag for any chain, or ensure the deployment is enabled by
-    // default for RegTest.
+    // RegTest should have all possible flags enabled by default, except for
+    // experimental rules that require an explicit activation height.
+    script_verify_flags default_regtest_flags{CONSENSUS_SCRIPT_VERIFY_FLAGS};
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    default_regtest_flags &= ~SCRIPT_VERIFY_ED448;
+    const auto configured_regtest{CChainParams::RegTest({.ed448_height = 100})};
+    BOOST_CHECK_EQUAL(ChainstateManager::GetAllConsensusScriptFlags(configured_regtest->GetConsensus()).as_int(), CONSENSUS_SCRIPT_VERIFY_FLAGS.as_int());
+#endif
     auto regtest{CreateChainParams(*m_node.args, ChainType::REGTEST)};
-    BOOST_CHECK_EQUAL(ChainstateManager::GetAllConsensusScriptFlags(regtest->GetConsensus()).as_int(), CONSENSUS_SCRIPT_VERIFY_FLAGS.as_int());
+    BOOST_CHECK_EQUAL(ChainstateManager::GetAllConsensusScriptFlags(regtest->GetConsensus()).as_int(), default_regtest_flags.as_int());
 
     // Check stored value is consistent
     ChainstateManager& chainman = *m_node.chainman;
-    BOOST_CHECK_EQUAL(chainman.m_all_consensus_script_flags.as_int(), CONSENSUS_SCRIPT_VERIFY_FLAGS.as_int());
+    BOOST_CHECK_EQUAL(chainman.m_all_consensus_script_flags.as_int(), default_regtest_flags.as_int());
 
     // Every other chain should have a subset (though this should already have been checked at compile-time)
     for (const auto& chain_type : {ChainType::MAIN, ChainType::TESTNET, ChainType::TESTNET4, ChainType::SIGNET}) {
