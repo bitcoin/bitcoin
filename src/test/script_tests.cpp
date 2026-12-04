@@ -18,6 +18,7 @@
 #include <serialize.h>
 #include <streams.h>
 #include <test/data/bip341_wallet_vectors.json.h>
+#include <test/data/experimental_pq.json.h>
 #include <test/data/script_tests.json.h>
 #include <test/util/common.h>
 #include <test/util/json.h>
@@ -100,7 +101,9 @@ static ScriptErrorDesc script_errors[]={
     {SCRIPT_ERR_TAPSCRIPT_MINIMALIF, "TAPSCRIPT_MINIMALIF"},
     {SCRIPT_ERR_OP_CODESEPARATOR, "OP_CODESEPARATOR"},
     {SCRIPT_ERR_SIG_FINDANDDELETE, "SIG_FINDANDDELETE"},
-    {SCRIPT_ERR_SCRIPTNUM, "SCRIPTNUM"}
+    {SCRIPT_ERR_SCRIPTNUM, "SCRIPTNUM"},
+    {SCRIPT_ERR_EXPERIMENTAL_PQ_WITNESS, "EXPERIMENTAL_PQ_WITNESS"},
+    {SCRIPT_ERR_EXPERIMENTAL_PQ_SIG, "EXPERIMENTAL_PQ_SIG"},
 };
 
 static std::string FormatScriptFlags(script_verify_flags flags)
@@ -1935,6 +1938,45 @@ BOOST_AUTO_TEST_CASE(script_witness_large_element)
     WriteCompactSize(stream, MAX_SIZE + 1);
     CScriptWitness deser;
     BOOST_CHECK_EXCEPTION(stream >> deser, std::ios_base::failure, HasReason{"ReadCompactSize(): size too large"});
+}
+
+BOOST_AUTO_TEST_CASE(experimental_pq_script)
+{
+    const auto fixture = read_json(json_tests::experimental_pq);
+    CMutableTransaction tx;
+    BOOST_REQUIRE(DecodeHexTx(tx, fixture["transaction"].get_str()));
+    BOOST_REQUIRE_EQUAL(tx.vin.size(), 1U);
+    const auto program = ParseHex(fixture["prev_script"].get_str());
+    const CTxOut prevout{fixture["prev_amount"].getInt<int64_t>(), CScript{program.begin(), program.end()}};
+    BOOST_REQUIRE(prevout.scriptPubKey.IsExperimentalPQ());
+    constexpr script_verify_flags pre_activation{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS};
+    constexpr script_verify_flags active{pre_activation | SCRIPT_VERIFY_EXPERIMENTAL_PQ};
+
+    const auto check = [](const CMutableTransaction& spending, const CTxOut& spent, script_verify_flags flags, ScriptError expected) {
+        PrecomputedTransactionData data;
+        data.Init(spending, {spent}, /*force=*/false, bool(flags & SCRIPT_VERIFY_EXPERIMENTAL_PQ));
+        const MutableTransactionSignatureChecker checker{&spending, 0, spent.nValue, data, MissingDataBehavior::FAIL};
+        ScriptError actual;
+        BOOST_CHECK_EQUAL(VerifyScript(spending.vin[0].scriptSig, spent.scriptPubKey, &spending.vin[0].scriptWitness,
+                                       flags, checker, &actual), expected == SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(actual, expected);
+    };
+
+    check(tx, prevout, active, SCRIPT_ERR_OK);
+    auto changed_amount = prevout;
+    ++changed_amount.nValue;
+    check(tx, changed_amount, active, SCRIPT_ERR_EXPERIMENTAL_PQ_SIG);
+    auto changed_tx = tx;
+    --changed_tx.vout[0].nValue;
+    check(changed_tx, prevout, active, SCRIPT_ERR_EXPERIMENTAL_PQ_SIG);
+    auto witness = tx.vin[0].scriptWitness.ToVectors();
+    witness[1][0] ^= 1;
+    changed_tx = tx;
+    changed_tx.vin[0].scriptWitness = CScriptWitness{witness};
+    check(changed_tx, prevout, active, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+    changed_tx.vin[0].scriptWitness = CScriptWitness{};
+    check(changed_tx, prevout, pre_activation, SCRIPT_ERR_OK);
+    check(changed_tx, prevout, active, SCRIPT_ERR_EXPERIMENTAL_PQ_WITNESS);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

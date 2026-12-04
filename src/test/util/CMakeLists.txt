@@ -29,3 +29,6 @@ target_link_libraries(test_util
   PUBLIC
     univalue
 )
+
+add_executable(test_mldsa65_signer mldsa65_signer.c)
+target_include_directories(test_mldsa65_signer PRIVATE ${PROJECT_SOURCE_DIR}/src/crypto/mldsa)

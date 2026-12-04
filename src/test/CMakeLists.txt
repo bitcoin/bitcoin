@@ -150,6 +150,7 @@ target_json_data_sources(test_bitcoin
   data/bip341_wallet_vectors.json
   data/bip352_send_and_receive_vectors.json
   data/blockfilters.json
+  data/experimental_pq.json
   data/key_io_invalid.json
   data/key_io_valid.json
   data/script_tests.json

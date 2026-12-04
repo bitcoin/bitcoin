@@ -140,6 +140,7 @@ BASE_SCRIPTS = [
     'p2p_headers_sync_with_minchainwork.py',
     'p2p_feefilter.py',
     'feature_config_args.py',
+    'feature_experimental_pq.py',
     'wallet_listtransactions.py',
     'wallet_listrawtransactions.py',
     'wallet_miniscript.py',
