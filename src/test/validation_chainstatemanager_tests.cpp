@@ -4,7 +4,6 @@
 //
 #include <chainparams.h>
 #include <consensus/validation.h>
-#include <kernel/disconnected_transactions.h>
 #include <node/block_template_manager.h>
 #include <node/chainstatemanager_args.h>
 #include <node/kernel_notifications.h>
@@ -13,7 +12,6 @@
 #include <test/util/chainstate.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
-#include <test/util/validation.h>
 #include <uint256.h>
 #include <util/byte_units.h>
 #include <util/result.h>
@@ -89,7 +87,6 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager, TestChain100Setup)
     BOOST_CHECK(c2.ActivateBestChain(_, nullptr));
 
     BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return *manager.CurrentChainstate().m_from_snapshot_blockhash), snapshot_blockhash);
-    BOOST_CHECK(WITH_LOCK(::cs_main, return manager.CurrentChainstate().m_assumeutxo == Assumeutxo::UNVALIDATED));
     BOOST_CHECK_EQUAL(&c2, &manager.ActiveChainstate());
     BOOST_CHECK(&c1 != &manager.ActiveChainstate());
     {
@@ -157,19 +154,16 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_rebalance_caches, TestChain100Setup)
     c2.InitCoinsDB(
         /*cache_size_bytes=*/8_MiB, /*in_memory=*/true, /*should_wipe=*/false);
 
-    // Reset the IBD latch so the snapshot chainstate with no tip gets the IBD cache budget.
-    static_cast<TestChainstateManager&>(manager).ResetIbd();
-
     {
         LOCK(::cs_main);
         c2.InitCoinsCache(8_MiB);
         manager.MaybeRebalanceCaches();
     }
 
-    BOOST_CHECK_EQUAL(c1.m_coinstip_cache_size_bytes, size_t(max_cache * 0.05));
-    BOOST_CHECK_EQUAL(c1.m_coinsdb_cache_size_bytes, size_t(max_cache * 0.05));
-    BOOST_CHECK_EQUAL(c2.m_coinstip_cache_size_bytes, size_t(max_cache * 0.95));
-    BOOST_CHECK_EQUAL(c2.m_coinsdb_cache_size_bytes, size_t(max_cache * 0.95));
+    BOOST_CHECK_EQUAL(c1.m_coinstip_cache_size_bytes, 0);
+    BOOST_CHECK_EQUAL(c1.m_coinsdb_cache_size_bytes, 0);
+    BOOST_CHECK_EQUAL(c2.m_coinstip_cache_size_bytes, max_cache);
+    BOOST_CHECK_EQUAL(c2.m_coinsdb_cache_size_bytes, max_cache);
 }
 
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_ibd_exit_after_loading_blocks, ChainTestingSetup)
@@ -211,8 +205,8 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_ibd_exit_after_loading_blocks, ChainTe
 }
 
 struct SnapshotTestSetup : TestChain100Setup {
-    // Run with coinsdb on the filesystem to support, e.g., moving invalidated
-    // chainstate dirs to "*_invalid".
+    // Run with coinsdb on the filesystem to support, e.g., removing the
+    // chainstate dir of a snapshot that failed to activate.
     //
     // Note that this means the tests run considerably slower than in-memory DB
     // tests, but we can't otherwise test this functionality since it relies on
@@ -708,12 +702,11 @@ BOOST_FIXTURE_TEST_CASE(invalidate_block_and_reconsider_fork, TestChain100Setup)
     }
 }
 
-//! Ensure that snapshot chainstate can be loaded when found on disk after a
-//! restart, and that new blocks can be connected to both chainstates.
+//! Ensure that a snapshot chainstate can be loaded after restart without
+//! advancing the inactive chainstate.
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_init, SnapshotTestSetup)
 {
     ChainstateManager& chainman = *Assert(m_node.chainman);
-    Chainstate& bg_chainstate = chainman.ActiveChainstate();
 
     this->SetupSnapshot();
 
@@ -727,22 +720,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_init, SnapshotTestSetup)
 
     BOOST_CHECK_EQUAL(WITH_LOCK(chainman.GetMutex(), return chainman.m_chainstates.size()), 2);
 
-    // "Rewind" the background chainstate so that its tip is not at the
-    // base block of the snapshot - this is so after simulating a node restart,
-    // it will initialize instead of attempting to complete validation.
-    //
-    // Note that this is not a realistic use of DisconnectTip().
-    DisconnectedBlockTransactions unused_pool{MAX_DISCONNECTED_TX_POOL_BYTES};
-    BlockValidationState unused_state;
-    {
-        LOCK2(::cs_main, bg_chainstate.MempoolMutex());
-        BOOST_CHECK(bg_chainstate.DisconnectTip(unused_state, &unused_pool));
-        unused_pool.clear();  // to avoid queuedTx assertion errors on teardown
-    }
-    BOOST_CHECK_EQUAL(bg_chainstate.m_chain.Height(), 109);
-
-    // Test that simulating a shutdown (resetting ChainstateManager) and then performing
-    // chainstate reinitializing successfully reloads both chainstates.
+    // Test that simulating a shutdown and reinitializing reloads both chainstates.
     ChainstateManager& chainman_restarted = this->SimulateNodeRestart();
 
     BOOST_TEST_MESSAGE("Performing Load/Verify/Activate of chainstate");
@@ -753,19 +731,14 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_init, SnapshotTestSetup)
     {
         LOCK(chainman_restarted.GetMutex());
         BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates.size(), 2);
-        // Background chainstate has height of 109 not 110 here due to a quirk
-        // of LoadVerifyActivateChainstate() only calling ActivateBestChain on one
-        // chainstate. The height would be 110 after a real restart, but it's
-        // fine for this test which is focused on the snapshot chainstate.
-        BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates[0]->m_chain.Height(), 109);
+        BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates[0]->m_chain.Height(), 110);
         BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates[1]->m_chain.Height(), 210);
 
         BOOST_CHECK(chainman_restarted.CurrentChainstate().m_from_snapshot_blockhash);
-        BOOST_CHECK(chainman_restarted.CurrentChainstate().m_assumeutxo == Assumeutxo::UNVALIDATED);
 
         BOOST_CHECK_EQUAL(chainman_restarted.ActiveTip()->GetBlockHash(), snapshot_tip_hash);
         BOOST_CHECK_EQUAL(chainman_restarted.ActiveHeight(), 210);
-        BOOST_CHECK_EQUAL(chainman_restarted.HistoricalChainstate()->m_chain.Height(), 109);
+        BOOST_CHECK_EQUAL(chainman_restarted.HistoricalChainstate()->m_chain.Height(), 110);
     }
 
     BOOST_TEST_MESSAGE(
@@ -775,12 +748,11 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_init, SnapshotTestSetup)
         LOCK(chainman_restarted.GetMutex());
         BOOST_CHECK_EQUAL(chainman_restarted.ActiveHeight(), 220);
 
-        // Background chainstate should be unaware of new blocks on the snapshot
-        // chainstate, but the block disconnected above is now reattached.
+        // The inactive chainstate remains at the snapshot base.
         BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates.size(), 2);
         BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates[0]->m_chain.Height(), 110);
         BOOST_CHECK_EQUAL(chainman_restarted.m_chainstates[1]->m_chain.Height(), 220);
-        BOOST_CHECK_EQUAL(chainman_restarted.HistoricalChainstate(), nullptr);
+        BOOST_CHECK_EQUAL(chainman_restarted.HistoricalChainstate()->m_chain.Height(), 110);
     }
 }
 
