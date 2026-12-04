@@ -24,12 +24,6 @@ class ReindexInitTest(BitcoinTestFramework):
             "Please restart with -reindex or -reindex-chainstate to recover.",
         )
 
-        self.log.info("A snapshot import must not retry with -reindex")
-        node.assert_start_raises_init_error(
-            extra_args=["-loadtxoutset=unused", "-test=reindex_after_failure_noninteractive_yes"],
-            expected_msg="Error: Error initializing block database",
-        )
-
         self.log.info("Allowing the reindex should work fine")
         self.start_node(0, extra_args=["-test=reindex_after_failure_noninteractive_yes"])
         assert_equal(node.getblockcount(), 200)
