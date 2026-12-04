@@ -158,6 +158,9 @@ public:
         DeploymentOptions dep_opts{};
         bool fastprune{false};
         bool enforce_bip94{false};
+#ifdef ENABLE_EXPERIMENTAL_ED448
+        std::optional<int> ed448_height;
+#endif
     };
 
     struct MainNetOptions {

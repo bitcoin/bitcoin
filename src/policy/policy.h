@@ -101,7 +101,11 @@ inline constexpr script_verify_flags MANDATORY_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY
                                                              SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY |
                                                              SCRIPT_VERIFY_CHECKSEQUENCEVERIFY |
                                                              SCRIPT_VERIFY_WITNESS |
-                                                             SCRIPT_VERIFY_TAPROOT};
+                                                             SCRIPT_VERIFY_TAPROOT
+#ifdef ENABLE_EXPERIMENTAL_ED448
+                                                             | SCRIPT_VERIFY_ED448
+#endif
+};
 
 /**
  * Standard script verification flags that standard transactions will comply

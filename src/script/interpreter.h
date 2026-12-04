@@ -146,6 +146,10 @@ enum class script_verify_flag_name : uint8_t {
     // Making unknown public key versions (in BIP 342 scripts) non-standard
     SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE,
 
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    SCRIPT_VERIFY_ED448,
+#endif
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER
@@ -238,6 +242,10 @@ struct ScriptExecutionData
 inline constexpr size_t WITNESS_V0_SCRIPTHASH_SIZE = 32;
 inline constexpr size_t WITNESS_V0_KEYHASH_SIZE = 20;
 inline constexpr size_t WITNESS_V1_TAPROOT_SIZE = 32;
+inline constexpr int ED448_WITNESS_VERSION{16};
+inline constexpr size_t ED448_WITNESS_PROGRAM_SIZE{32};
+// A provisional charge for the slow reference verifier used on regtest.
+inline constexpr size_t ED448_EXPERIMENTAL_SIGOPS_COST{1000};
 
 inline constexpr uint8_t TAPROOT_LEAF_MASK = 0xfe;
 inline constexpr uint8_t TAPROOT_LEAF_TAPSCRIPT = 0xc0;
@@ -290,6 +298,13 @@ public:
          return false;
     }
 
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    virtual bool CheckEd448Signature(std::span<const unsigned char> signature, std::span<const unsigned char> pubkey) const
+    {
+        return false;
+    }
+#endif
+
     virtual bool CheckSequence(const CScriptNum& nSequence) const
     {
          return false;
@@ -331,6 +346,9 @@ public:
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    bool CheckEd448Signature(std::span<const unsigned char> signature, std::span<const unsigned char> pubkey) const override;
+#endif
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
 
@@ -359,6 +377,12 @@ public:
     {
         return m_checker.CheckLockTime(nLockTime);
     }
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    bool CheckEd448Signature(std::span<const unsigned char> signature, std::span<const unsigned char> pubkey) const override
+    {
+        return m_checker.CheckEd448Signature(signature, pubkey);
+    }
+#endif
     bool CheckSequence(const CScriptNum& nSequence) const override
     {
         return m_checker.CheckSequence(nSequence);

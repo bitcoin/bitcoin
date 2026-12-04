@@ -120,6 +120,16 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
 
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    if (const auto value{args.GetArg("-ed448activationheight")}) {
+        const auto height{ToIntegral<int>(*value)};
+        if (!height || *height < 1) {
+            throw std::runtime_error("Invalid -ed448activationheight. Expected a positive block height.");
+        }
+        options.ed448_height = *height;
+    }
+#endif
+
     HandleDeploymentArgs(args, options.dep_opts);
 }
 
@@ -132,6 +142,11 @@ const CChainParams &Params() {
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const ChainType chain)
 {
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    if (chain != ChainType::REGTEST && args.IsArgSet("-ed448activationheight")) {
+        throw std::runtime_error("-ed448activationheight may only be used on regtest.");
+    }
+#endif
     switch (chain) {
     case ChainType::MAIN: {
         auto opts = CChainParams::MainNetOptions{};

@@ -1439,6 +1439,9 @@ inline constexpr script_verify_flags CONSENSUS_SCRIPT_VERIFY_FLAGS{
     | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY
     | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY
     | SCRIPT_VERIFY_NULLDUMMY
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    | SCRIPT_VERIFY_ED448
+#endif
 };
 
 // Returns the script flags which should be checked for a given block

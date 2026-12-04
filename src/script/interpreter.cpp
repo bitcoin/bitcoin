@@ -5,6 +5,7 @@
 
 #include <script/interpreter.h>
 
+#include <crypto/ed448.h>
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
@@ -1428,6 +1429,13 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
                 // will fail anyway. Note that this branch may trigger for scriptPubKeys that aren't actually segwit
                 // but in that case validation will fail as SCRIPT_ERR_WITNESS_UNEXPECTED anyway.
                 uses_bip341_taproot = true;
+#ifdef ENABLE_EXPERIMENTAL_ED448
+            } else if (m_spent_outputs_ready &&
+                       m_spent_outputs[inpos].scriptPubKey.size() == 2 + ED448_WITNESS_PROGRAM_SIZE &&
+                       m_spent_outputs[inpos].scriptPubKey[0] == OP_16) {
+                // Ed448 uses the same transaction-wide component hashes as BIP 341.
+                uses_bip341_taproot = true;
+#endif
             } else {
                 // Treat every spend that's not known to native witness v1 as a Witness v0 spend. This branch may
                 // also be taken for unknown witness versions, but it is harmless, and being precise would require
@@ -1484,6 +1492,26 @@ static bool HandleMissingData(MissingDataBehavior mdb)
     }
     assert(!"Unknown MissingDataBehavior value");
 }
+
+#ifdef ENABLE_EXPERIMENTAL_ED448
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckEd448Signature(std::span<const unsigned char> signature,
+                                                                std::span<const unsigned char> pubkey) const
+{
+    assert(nIn < txTo->vin.size());
+    if (!txdata || !txdata->m_bip341_taproot_ready || !txdata->m_spent_outputs_ready) {
+        return HandleMissingData(m_mdb);
+    }
+    static const HashWriter HASHER_ED448SIGHASH{TaggedHash("Ed448SigHash")};
+    auto writer{HASHER_ED448SIGHASH};
+    writer << uint8_t{0} << txTo->version << txTo->nLockTime
+           << txdata->m_prevouts_single_hash << txdata->m_spent_amounts_single_hash
+           << txdata->m_spent_scripts_single_hash << txdata->m_sequences_single_hash
+           << txdata->m_outputs_single_hash << uint32_t{nIn};
+    const auto digest{writer.GetSHA256()};
+    return VerifyEd448(pubkey, signature, {digest.begin(), digest.size()});
+}
+#endif
 
 template<typename T>
 bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, SigVersion sigversion, const PrecomputedTransactionData& cache, MissingDataBehavior mdb)
@@ -1930,6 +1958,27 @@ static bool VerifyTaprootCommitment(const std::vector<unsigned char>& control, c
 
 static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, const std::vector<unsigned char>& program, script_verify_flags flags, const BaseSignatureChecker& checker, ScriptError* serror, bool is_p2sh)
 {
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    if (!is_p2sh && witversion == ED448_WITNESS_VERSION && program.size() == ED448_WITNESS_PROGRAM_SIZE &&
+        (flags & SCRIPT_VERIFY_ED448)) {
+        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
+            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+        }
+        if (witness.size() != 2) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        const auto signature{witness.front()};
+        const auto pubkey{witness.back()};
+        if (signature.size() != ED448_SIGNATURE_SIZE || pubkey.size() != ED448_PUBLIC_KEY_SIZE) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        uint256 pubkey_hash;
+        CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(pubkey_hash.begin());
+        if (!std::equal(program.begin(), program.end(), pubkey_hash.begin())) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        if (!checker.CheckEd448Signature(signature, pubkey)) return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
+        return set_success(serror);
+    }
+#endif
     CScript exec_script; //!< Actually executed script (last stack item in P2WSH; implied P2PKH script in P2WPKH; leaf script in P2TR)
     // The witness stack. Elements with other roles (the witness script, the annex, the control block,
     // and the leaf script) are popped from it, and the remaining elements are moved into the initial
@@ -2170,6 +2219,12 @@ size_t CountWitnessSigOps(const CScript& scriptSig, const CScript& scriptPubKey,
     int witnessversion;
     std::vector<unsigned char> witnessprogram;
     if (scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+#ifdef ENABLE_EXPERIMENTAL_ED448
+        if ((flags & SCRIPT_VERIFY_ED448) && witnessversion == ED448_WITNESS_VERSION &&
+            witnessprogram.size() == ED448_WITNESS_PROGRAM_SIZE) {
+            return ED448_EXPERIMENTAL_SIGOPS_COST;
+        }
+#endif
         return WitnessSigOps(witnessversion, witnessprogram, witness);
     }
 

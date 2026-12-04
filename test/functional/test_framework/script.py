@@ -860,6 +860,22 @@ def TaprootSignatureMsg(txTo, spent_utxos, hash_type, input_index=0, *, scriptpa
 def TaprootSignatureHash(*args, **kwargs):
     return TaggedHash("TapSighash", TaprootSignatureMsg(*args, **kwargs))
 
+
+def Ed448SignatureHash(tx, spent_outputs, input_index):
+    assert_equal(len(tx.vin), len(spent_outputs))
+    assert 0 <= input_index < len(tx.vin)
+    return TaggedHash("Ed448SigHash", b''.join((
+        b'\x00',
+        tx.version.to_bytes(4, 'little'),
+        tx.nLockTime.to_bytes(4, 'little'),
+        BIP341_sha_prevouts(tx),
+        BIP341_sha_amounts(spent_outputs),
+        BIP341_sha_scriptpubkeys(spent_outputs),
+        BIP341_sha_sequences(tx),
+        BIP341_sha_outputs(tx),
+        input_index.to_bytes(4, 'little'),
+    )))
+
 def taproot_tree_helper(scripts):
     if len(scripts) == 0:
         return ([], bytes())

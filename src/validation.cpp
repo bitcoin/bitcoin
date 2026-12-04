@@ -894,7 +894,13 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_WITNESS_MUTATED, "bad-witness-nonstandard");
     }
 
-    int64_t nSigOpsCost = GetTransactionSigOpCost(tx, m_view, STANDARD_SCRIPT_VERIFY_FLAGS);
+    script_verify_flags sigops_flags{STANDARD_SCRIPT_VERIFY_FLAGS};
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    if (!(m_active_chainstate.m_chainman.m_all_consensus_script_flags & SCRIPT_VERIFY_ED448)) {
+        sigops_flags &= ~SCRIPT_VERIFY_ED448;
+    }
+#endif
+    int64_t nSigOpsCost = GetTransactionSigOpCost(tx, m_view, sigops_flags);
 
     // Keep track of transactions that spend a coinbase, which we re-scan
     // during reorgs to ensure COINBASE_MATURITY is still met.
@@ -2309,6 +2315,9 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY>(params, Consensus::DEPLOYMENT_CLTV);
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSEQUENCEVERIFY>(params, Consensus::DEPLOYMENT_CSV);
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    if (params.ed448_height) flags |= SCRIPT_VERIFY_ED448;
+#endif
 
     return flags;
 }
@@ -2352,6 +2361,12 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_SEGWIT)) {
         flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
+
+#ifdef ENABLE_EXPERIMENTAL_ED448
+    if (consensusparams.ed448_height && block_index.nHeight >= *consensusparams.ed448_height) {
+        flags |= SCRIPT_VERIFY_ED448;
+    }
+#endif
 
     // Note: flags returned from this function must also be included in
     // GetAllConsensusScriptFlags() above.
@@ -2632,7 +2647,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
             }
         }
 
-        // GetTransactionSigOpCost counts 3 types of sigops:
+        // GetTransactionSigOpCost counts legacy, P2SH, and witness sigops:
         // * legacy (always)
         // * p2sh (when P2SH enabled in flags and excludes coinbase)
         // * witness (when witness enabled in flags and excludes coinbase)

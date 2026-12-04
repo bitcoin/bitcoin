@@ -623,6 +623,9 @@ public:
         pchMessageStart[3] = 0xda;
         nDefaultPort = 18444;
         nPruneAfterHeight = opts.fastprune ? 100 : 1000;
+#ifdef ENABLE_EXPERIMENTAL_ED448
+        consensus.ed448_height = opts.ed448_height;
+#endif
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
 
