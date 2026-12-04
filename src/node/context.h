@@ -46,6 +46,7 @@ class SignalInterrupt;
 
 namespace node {
 class BlockTemplateManager;
+class HistoricalReplayVerifier;
 class KernelNotifications;
 class Warnings;
 
@@ -94,6 +95,8 @@ struct NodeContext {
     std::unique_ptr<PeerManager> peerman;
     std::unique_ptr<TorController> tor_controller;
     std::unique_ptr<ChainstateManager> chainman;
+    //! Validates a UTXO snapshot in the background.
+    std::unique_ptr<HistoricalReplayVerifier> historical_verifier;
     std::unique_ptr<BanMan> banman;
     ArgsManager* args{nullptr}; // Currently a raw pointer because the memory is not managed by this struct
     std::vector<BaseIndex*> indexes; // raw pointers because memory is managed by index owner members below

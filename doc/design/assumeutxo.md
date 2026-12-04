@@ -18,110 +18,65 @@ For notes on the usage of Assumeutxo, please refer to [the usage doc](/doc/assum
   a pruned chain.
 
   Logic outside ChainstateManager should try not to know about snapshots, instead
-  preferring to work in terms of more general states like assumed-valid.
+  preferring to work in terms of more general states like assumed-valid. The exception
+  is `node::HistoricalReplayVerifier`, which validates the snapshot.
 
+## Loading a snapshot
 
-## Chainstate phases
+There is a single `Chainstate` object at all times. `loadtxoutset` calls
+`ChainstateManager::ActivateSnapshot()`, which loads the snapshot into a temporary
+chainstate and checks its hash against the compiled value in
+`CMainParams::m_assumeutxo_data` (see `PopulateAndValidateSnapshot()`). The chainstate
+keeps syncing during that time.
 
-Chainstate within the system goes through a number of phases when UTXO snapshots are
-used, as managed by `ChainstateManager`. At various points there can be multiple
-`Chainstate` objects in existence to facilitate both maintaining the network tip and
-performing historical validation of the assumed-valid chain.
+The coins of the snapshot then replace the coins of the chainstate, which continues from
+the base block of the snapshot while it is only assumed to be valid. That block has to
+be a descendant of the tip the chainstate had. The previous coins stay open and are
+used to validate the snapshot, so no block is connected twice.
 
-It is worth noting that though there are multiple separate chainstates, those
-chainstates share use of a common block index (i.e. they hold the same `BlockManager`
-reference).
+## Background validation
 
-The subheadings below outline the phases and the corresponding changes to chainstate
-data.
+`node::HistoricalReplayVerifier` connects the blocks before the snapshot to the previous
+coins of the chainstate, on its own thread and with `Chainstate::ConnectBlock()`. It
+selects no chain, and `BlockChecked` is the only ValidationInterface callback it sends.
 
-### "Normal" operation via initial block download
+- Blocks for the tip are downloaded with priority over the blocks the verifier needs.
+- The chainstate gets most of the cache until it leaves IBD. After that most of it goes
+  to the verifier (see `MaybeRebalanceCaches()`).
+- A prune lock keeps the blocks the verifier still needs. It is taken when the snapshot
+  is loaded, and the verifier narrows it whenever it writes its coins to disk.
+- Indexes need blocks in order, so they follow what the verifier has written to disk
+  (see `ChainstateManager::ValidatedTip()`) until the snapshot is validated.
 
-`ChainstateManager` manages a single Chainstate object, for which
-`m_from_snapshot_blockhash` is `std::nullopt`. This chainstate is (maybe obviously)
-considered active. This is the "traditional" mode of operation for bitcoind.
+Validation does not start the verifier. A program that uses validation without it, like
+a libbitcoinkernel application, keeps working on the snapshot and leaves it unvalidated.
 
-|    |    |
-| ---------- | ----------- |
-| number of chainstates | 1 |
-| active chainstate | ibd |
+Once the verifier has connected the base block of the snapshot, it hashes its UTXO set
+without holding `cs_main` and compares the hash with the value in `m_assumeutxo_data`
+(see `HistoricalReplayVerifier::Validate()`). If it matches, the chainstate is fully
+validated from then on, without a restart.
 
-### User loads a UTXO snapshot via `loadtxoutset` RPC
+If the hash does not match, or if a block before the snapshot is invalid, the snapshot
+is invalid and the node stops with a fatal error (see `HandleInvalidSnapshot()`).
 
-`ChainstateManager` initializes a new chainstate (see `ActivateSnapshot()`) to load the
-snapshot contents into. During snapshot load and validation (see
-`PopulateAndValidateSnapshot()`), the new chainstate is not considered active and the
-original chainstate remains in use as active.
+## Data on disk
 
-|    |    |
-| ---------- | ----------- |
-| number of chainstates | 2 |
-| active chainstate | ibd |
+While a snapshot is not validated, the datadir has two coins databases:
 
-Once the snapshot chainstate is loaded and validated, it is promoted to active
-chainstate and a sync to tip begins. A new chainstate directory is created in the
-datadir for the snapshot chainstate called `chainstate_snapshot`.
+- `chainstate_snapshot` has the coins of the chainstate.
+- `chainstate` has the coins of the verifier.
 
-When this directory is present in the datadir, the snapshot chainstate will be detected
-and loaded as active on node startup (via `LoadAssumeutxoChainstate()`).
+`chainstate_snapshot` also has a file `base_blockhash` with the serialized `uint256` of
+the base block of the snapshot, which startup needs to continue from the snapshot. The
+result of the validation is recorded there with an empty file, `snapshot_validated` or
+`snapshot_invalid`.
 
-A special file is created within that directory, `base_blockhash`, which contains the
-serialized `uint256` of the base block of the snapshot. This is used to reinitialize
-the snapshot chainstate on subsequent inits. Otherwise, the directory is a normal
-leveldb database.
+If the node is shut down before the snapshot is validated, both databases are detected
+during the next startup and the validation resumes. After the validation, the next
+startup acts on its result (see `LoadChainstate()`):
 
-|    |    |
-| ---------- | ----------- |
-| number of chainstates | 2 |
-| active chainstate | snapshot |
-
-The snapshot begins to sync to tip from its base block, technically in parallel with
-the original chainstate, but it is given priority during block download and is
-allocated most of the cache (see `MaybeRebalanceCaches()` and usages) as our chief
-goal is getting to network tip.
-
-**Failure consideration:** if shutdown happens at any point during this phase, both
-chainstates will be detected during the next init and the process will resume.
-
-### Snapshot chainstate hits network tip
-
-Once the snapshot chainstate leaves IBD, caches are rebalanced
-(via `MaybeRebalanceCaches()` in `ActivateBestChain()`) and more cache is given
-to the background chainstate, which is responsible for doing full validation of the
-assumed-valid parts of the chain.
-
-**Note:** at this point, ValidationInterface callbacks will be coming in from both
-chainstates. Considerations here must be made for indexing, which may no longer be happening
-sequentially.
-
-### Background chainstate hits snapshot base block
-
-Once the tip of the background chainstate hits the base block of the snapshot
-chainstate, we hash the
-background chainstate's UTXO set contents and ensure it matches the compiled value in
-`CMainParams::m_assumeutxo_data`.
-
-|    |    |
-| ---------- | ----------- |
-| number of chainstates | 2 |
-| active chainstate | snapshot |
-
-The background chainstate data lingers on disk until the program is restarted.
-
-### Bitcoind restarts sometime after snapshot validation has completed
-
-After a shutdown and subsequent restart, `LoadChainstate()` cleans up the background
-chainstate with `ValidatedSnapshotCleanup()`, which renames the `chainstate_snapshot`
-datadir as `chainstate` and removes the now unnecessary background chainstate data.
-
-|    |    |
-| ---------- | ----------- |
-| number of chainstates | 1 |
-| active chainstate | ibd (was snapshot, but is now fully validated) |
-
-What began as the snapshot chainstate is now indistinguishable from a chainstate that
-has been built from the traditional IBD process, and will be initialized as such.
-
-A file will be left in `chainstate/base_blockhash`, which indicates that the
-chainstate, even though now fully validated, was originally started from a snapshot
-with the corresponding base blockhash.
+- A validated `chainstate_snapshot` replaces `chainstate`. It is then indistinguishable
+  from coins that were built by the traditional IBD process, apart from the
+  `base_blockhash` file that stays in it.
+- An invalid `chainstate_snapshot` is renamed to `chainstate_snapshot_INVALID`, and the
+  node continues from `chainstate`.

@@ -20,16 +20,19 @@ load it.
 $ bitcoin-cli -rpcclienttimeout=0 loadtxoutset /path/to/input
 ```
 
-After the snapshot has loaded, the syncing process of both the snapshot chain
-and the background IBD chain can be monitored with the `getchainstates` RPC.
+The block of the snapshot has to be a descendant of the node's current chain tip, and
+the node has to have finished starting up.
+
+After the snapshot has loaded, the sync to the tip and the background validation
+can be monitored with the `getchainstates` RPC.
 
 ### Pruning
 
 A pruned node can load a snapshot. To save space, it's possible to delete the
 snapshot file as soon as `loadtxoutset` finishes.
 
-The minimum `-prune` setting is 550 MiB, but this functionality ignores that
-minimum and uses at least 1100 MiB.
+The blocks before the snapshot that still have to be validated in the
+background are kept in addition to what `-prune` allows for.
 
 As the background sync continues there will be temporarily two chainstate
 directories, each multiple gigabytes in size (likely growing larger than the

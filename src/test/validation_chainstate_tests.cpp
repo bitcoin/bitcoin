@@ -3,11 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
 #include <chain.h>
-#include <chainparams.h>
 #include <coins.h>
 #include <consensus/amount.h>
-#include <consensus/validation.h>
 #include <node/blockstorage.h>
+#include <node/historical_verify.h>
 #include <node/kernel_notifications.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -40,8 +39,8 @@ BOOST_AUTO_TEST_CASE(validation_chainstate_resize_caches)
     ChainstateManager& manager = *Assert(m_node.chainman);
     CTxMemPool& mempool = *Assert(m_node.mempool);
     Chainstate& c1 = WITH_LOCK(cs_main, return manager.InitializeChainstate(&mempool));
-    c1.InitCoinsDB(
-        /*cache_size_bytes=*/8_MiB, /*in_memory=*/true, /*should_wipe=*/false);
+    WITH_LOCK(::cs_main, c1.InitCoinsDB(
+        /*cache_size_bytes=*/8_MiB, /*in_memory=*/true, /*should_wipe=*/false));
     WITH_LOCK(::cs_main, c1.InitCoinsCache(8_MiB));
     BOOST_REQUIRE(manager.LoadGenesisBlock()); // Need at least one block loaded to be able to flush caches
 
@@ -51,23 +50,17 @@ BOOST_AUTO_TEST_CASE(validation_chainstate_resize_caches)
         const auto outpoint = AddTestCoin(m_rng, c1.CoinsTip());
 
         // Set a meaningless bestblock value in the coinsview cache - otherwise we won't
-        // flush during ResizeCoinsCaches() and will subsequently hit an assertion.
+        // flush during ResizeCoinsCache() and will subsequently hit an assertion.
         c1.CoinsTip().SetBestBlock(m_rng.rand256());
 
         BOOST_CHECK(c1.CoinsTip().HaveCoinInCache(outpoint));
 
-        c1.ResizeCoinsCaches(
-            16_MiB, // upsizing the coinsview cache
-            4_MiB // downsizing the coinsdb cache
-        );
+        c1.ResizeCoinsCache(16_MiB);
 
         // View should still have the coin cached, since we haven't destructed the cache on upsize.
         BOOST_CHECK(c1.CoinsTip().HaveCoinInCache(outpoint));
 
-        c1.ResizeCoinsCaches(
-            4_MiB, // downsizing the coinsview cache
-            8_MiB // upsizing the coinsdb cache
-        );
+        c1.ResizeCoinsCache(4_MiB);
 
         // The view cache should be empty since we had to destruct to downsize.
         BOOST_CHECK(!c1.CoinsTip().HaveCoinInCache(outpoint));
@@ -98,10 +91,10 @@ BOOST_FIXTURE_TEST_CASE(connect_tip_does_not_cache_inputs_on_failed_connect, Tes
     BOOST_CHECK(!chainstate.CoinsTip().HaveCoinInCache(outpoint));    // input not cached
 }
 
-//! Test UpdateTip behavior for both active and background chainstates.
+//! Test UpdateTip behavior while a snapshot is validated in the background.
 //!
-//! When run on the background chainstate, UpdateTip should do a subset
-//! of what it does for the active chainstate.
+//! Connecting a block to validate a snapshot in the background should not
+//! do what UpdateTip does for the chainstate.
 BOOST_FIXTURE_TEST_CASE(chainstate_update_tip, TestChain100Setup)
 {
     ChainstateManager& chainman = *Assert(m_node.chainman);
@@ -142,34 +135,20 @@ BOOST_FIXTURE_TEST_CASE(chainstate_update_tip, TestChain100Setup)
 
     curr_tip = get_notify_tip();
 
-    Chainstate& background_cs{*Assert(WITH_LOCK(::cs_main, return chainman.HistoricalChainstate()))};
+    node::HistoricalReplayVerifier verifier{chainman, {}};
+    BOOST_REQUIRE(verifier.Load());
 
     // Append the first block to the background chain.
-    BlockValidationState state;
-    CBlockIndex* pindex = nullptr;
-    const CChainParams& chainparams = Params();
-    bool newblock = false;
-
-    // TODO: much of this is inlined from ProcessNewBlock(); just reuse PNB()
-    // once it is changed to support multiple chainstates.
-    {
-        LOCK(::cs_main);
-        bool checked = CheckBlock(*pblockone, state, chainparams.GetConsensus());
-        BOOST_CHECK(checked);
-        bool accepted = chainman.AcceptBlock(
-            pblockone, state, &pindex, true, nullptr, &newblock, true);
-        BOOST_CHECK(accepted);
-    }
-
-    // UpdateTip is called here
-    bool block_added = background_cs.ActivateBestChain(state, pblockone);
+    BOOST_CHECK(chainman.ProcessNewBlock(pblockone, /*force_processing=*/true, /*min_pow_checked=*/true, /*new_block=*/nullptr));
+    BOOST_CHECK(verifier.Advance() == node::HistoricalReplayVerifier::Step::PROGRESS);
 
     // Ensure tip is as expected
-    BOOST_CHECK_EQUAL(background_cs.m_chain.Tip()->GetBlockHash(), pblockone->GetHash());
+    BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return chainman.m_historical_tip)->GetBlockHash(), pblockone->GetHash());
+    // Indexes only follow it once it was written to disk.
+    BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return chainman.ValidatedTip())->nHeight, 0);
 
     // get_notify_tip() should be unchanged after adding a block to the background
     // validation chain.
-    BOOST_CHECK(block_added);
     BOOST_CHECK_EQUAL(curr_tip, get_notify_tip());
 }
 

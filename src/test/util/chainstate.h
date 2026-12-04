@@ -130,8 +130,8 @@ CreateAndActivateUTXOSnapshot(
 
     auto res = node.chainman->ActivateSnapshot(auto_infile, metadata, in_memory_chainstate);
 
-    // Restore the old tip.
-    new_active.m_chain.SetTip(*tip);
+    // Restore the old tip, unless the chainstate continued from the snapshot.
+    if (!res) new_active.m_chain.SetTip(*tip);
     return !!res;
 }
 

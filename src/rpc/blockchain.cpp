@@ -34,6 +34,7 @@
 #include <node/block_template_manager.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
+#include <node/historical_verify.h>
 #include <node/indexes.h>
 #include <node/utxo_snapshot.h>
 #include <node/warnings.h>
@@ -3506,11 +3507,10 @@ static RPCMethod loadtxoutset()
     return RPCMethod{
         "loadtxoutset",
         "Load the serialized UTXO set from a file.\n"
-        "Once this snapshot is loaded, its contents will be "
-        "deserialized into a second chainstate data structure, which is then used to sync to "
-        "the network's tip. "
-        "Meanwhile, the original chainstate will complete the initial block download process in "
-        "the background, eventually validating up to the block that the snapshot is based upon.\n\n"
+        "Once this snapshot is loaded, the chainstate continues from "
+        "the block that the snapshot is based upon to sync to the network's tip. "
+        "Meanwhile, the blocks up to that block are downloaded and validated in "
+        "the background, which eventually validates the snapshot.\n\n"
 
         "The result is a usable bitcoind instance that is current with the network tip in a "
         "matter of minutes rather than hours. UTXO snapshot are typically obtained from "
@@ -3541,6 +3541,11 @@ static RPCMethod loadtxoutset()
 {
     NodeContext& node = EnsureAnyNodeContext(request.context);
     ChainstateManager& chainman = EnsureChainman(node);
+    // Indexes are restarted below, which must not race with starting them
+    // during init. The mempool is loaded after that.
+    if (!EnsureMemPool(node).GetLoadTried()) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Can't load a snapshot before the node has finished starting up, including any reindex or block import");
+    }
     const fs::path path{AbsPathForConfigVal(EnsureArgsman(node), fs::u8path(self.Arg<std::string_view>("path")))};
 
     FILE* file{fsbridge::fopen(path, "rb")};
@@ -3558,9 +3563,27 @@ static RPCMethod loadtxoutset()
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, strprintf("Unable to parse metadata: %s", e.what()));
     }
 
+    static GlobalMutex g_loadtxoutset_mutex;
+    TRY_LOCK(g_loadtxoutset_mutex, load_lock);
+    if (!load_lock) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Another snapshot is being loaded");
+    }
+
     auto activation_result{chainman.ActivateSnapshot(afile, metadata, false)};
     if (!activation_result) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, strprintf("Unable to load UTXO snapshot: %s. (%s)", util::ErrorString(activation_result).original, path.utf8string()));
+    }
+
+    // Indexes must not follow the tip while the snapshot is not validated.
+    for (auto* index : node.indexes) {
+        index->Interrupt();
+        index->Stop();
+    }
+    CHECK_NONFATAL(node.validation_signals)->SyncWithValidationInterfaceQueue();
+    for (auto* index : node.indexes) {
+        if (!(index->Init() && index->StartBackgroundSync())) {
+            LogWarning("[snapshot] Failed to restart index %s on snapshot chain", index->GetName());
+        }
     }
 
     // Because we can't provide historical blocks during tip or background sync.
@@ -3569,6 +3592,10 @@ static RPCMethod loadtxoutset()
     // Setting the limited state is usually redundant because the node can always
     // provide the last 288 blocks, but it doesn't hurt to set it.
     node.connman->AddLocalServices(NODE_NETWORK_LIMITED);
+
+    auto& verifier{*CHECK_NONFATAL(node.historical_verifier)};
+    CHECK_NONFATAL(verifier.Load());
+    verifier.Start();
 
     CBlockIndex& snapshot_index{*CHECK_NONFATAL(*activation_result)};
 
@@ -3618,36 +3645,41 @@ return RPCMethod{
 
     ChainstateManager& chainman = EnsureAnyChainman(request.context);
 
-    auto make_chain_data = [&](const Chainstate& cs) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+    auto make_chain_data = [&](const CBlockIndex* tip, size_t coins_db_cache_bytes, size_t coins_tip_cache_bytes,
+                               const std::optional<uint256>& snapshot_blockhash, bool validated) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         AssertLockHeld(::cs_main);
         UniValue data(UniValue::VOBJ);
-        if (!cs.m_chain.Tip()) {
+        if (!tip) {
             return data;
         }
-        const CChain& chain = cs.m_chain;
-        const CBlockIndex* tip = chain.Tip();
 
-        data.pushKV("blocks", chain.Height());
+        data.pushKV("blocks", tip->nHeight);
         data.pushKV("bestblockhash",         tip->GetBlockHash().GetHex());
         data.pushKV("bits", strprintf("%08x", tip->nBits));
         data.pushKV("target", GetTarget(*tip, chainman.GetConsensus().powLimit).GetHex());
         data.pushKV("difficulty", GetDifficulty(*tip));
         data.pushKV("verificationprogress", chainman.GuessVerificationProgress(tip));
-        data.pushKV("coins_db_cache_bytes",  cs.m_coinsdb_cache_size_bytes);
-        data.pushKV("coins_tip_cache_bytes", cs.m_coinstip_cache_size_bytes);
-        if (cs.m_from_snapshot_blockhash) {
-            data.pushKV("snapshot_blockhash", cs.m_from_snapshot_blockhash->ToString());
+        data.pushKV("coins_db_cache_bytes",  coins_db_cache_bytes);
+        data.pushKV("coins_tip_cache_bytes", coins_tip_cache_bytes);
+        if (snapshot_blockhash) {
+            data.pushKV("snapshot_blockhash", snapshot_blockhash->ToString());
         }
-        data.pushKV("validated", cs.m_assumeutxo == Assumeutxo::VALIDATED);
+        data.pushKV("validated", validated);
         return data;
     };
 
     obj.pushKV("headers", chainman.m_best_header ? chainman.m_best_header->nHeight : -1);
     UniValue obj_chainstates{UniValue::VARR};
-    if (const Chainstate * cs{chainman.HistoricalChainstate()}) {
-        obj_chainstates.push_back(make_chain_data(*cs));
+    const Chainstate& cs{chainman.CurrentChainstate()};
+    // The coins validating a snapshot in the background are reported like a
+    // fully validated chainstate.
+    if (const auto historical_blocks{chainman.GetHistoricalBlockRange()}) {
+        obj_chainstates.push_back(make_chain_data(historical_blocks->first, chainman.m_total_coinsdb_cache,
+                                                  chainman.m_total_coinstip_cache - cs.m_coinstip_cache_size_bytes,
+                                                  /*snapshot_blockhash=*/std::nullopt, /*validated=*/true));
     }
-    obj_chainstates.push_back(make_chain_data(chainman.CurrentChainstate()));
+    obj_chainstates.push_back(make_chain_data(cs.m_chain.Tip(), cs.m_coinsdb_cache_size_bytes, cs.m_coinstip_cache_size_bytes,
+                                              cs.m_from_snapshot_blockhash, cs.m_assumeutxo == Assumeutxo::VALIDATED));
     obj.pushKV("chainstates", std::move(obj_chainstates));
     return obj;
 }

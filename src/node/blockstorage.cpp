@@ -7,6 +7,7 @@
 #include <arith_uint256.h>
 #include <chain.h>
 #include <consensus/params.h>
+#include <consensus/validation.h>
 #include <crypto/hex_base.h>
 #include <dbwrapper.h>
 #include <flatfile.h>
@@ -15,7 +16,6 @@
 #include <kernel/chainparams.h>
 #include <kernel/messagestartchars.h>
 #include <kernel/notifications_interface.h>
-#include <kernel/types.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -33,7 +33,6 @@
 #include <util/log.h>
 #include <util/obfuscation.h>
 #include <util/overflow.h>
-#include <util/result.h>
 #include <util/signalinterrupt.h>
 #include <util/strencodings.h>
 #include <util/syserror.h>
@@ -312,12 +311,12 @@ void BlockManager::FindFilesToPruneManual(
         return;
     }
 
-    const auto [min_block_to_prune, last_block_can_prune] = chain.GetPruneRange(nManualPruneHeight);
+    const int last_block_can_prune{std::min(nManualPruneHeight, std::max(0, chain.m_chain.Height() - int{MIN_BLOCKS_TO_KEEP}))};
 
     int count = 0;
     for (int fileNumber = 0; fileNumber < this->MaxBlockfileNum(); fileNumber++) {
         const auto& fileinfo = m_blockfile_info[fileNumber];
-        if (fileinfo.nSize == 0 || fileinfo.nHeightLast > (unsigned)last_block_can_prune || fileinfo.nHeightFirst < (unsigned)min_block_to_prune) {
+        if (fileinfo.nSize == 0 || fileinfo.nHeightLast > (unsigned)last_block_can_prune || IsPruneLocked(fileinfo)) {
             continue;
         }
 
@@ -325,8 +324,8 @@ void BlockManager::FindFilesToPruneManual(
         setFilesToPrune.insert(fileNumber);
         count++;
     }
-    LogInfo("[%s] Prune (Manual): prune_height=%d removed %d blk/rev pairs",
-        chain.GetRole(), last_block_can_prune, count);
+    LogInfo("Prune (Manual): prune_height=%d removed %d blk/rev pairs",
+        last_block_can_prune, count);
 }
 
 void BlockManager::FindFilesToPrune(
@@ -339,13 +338,9 @@ void BlockManager::FindFilesToPrune(
     // Compute `target` value with maximum size (in bytes) of blocks below the
     // `last_prune` height which should be preserved and not pruned. The
     // `target` value will be derived from the -prune preference provided by the
-    // user. If there is a historical chainstate being used to populate indexes
-    // and validate the snapshot, the target is divided by two so half of the
-    // block storage will be reserved for the historical chainstate, and the
-    // other half will be reserved for the most-work chainstate.
-    const int num_chainstates{chainman.HistoricalChainstate() ? 2 : 1};
+    // user.
     const auto target = std::max(
-        MIN_DISK_SPACE_FOR_BLOCK_FILES, GetPruneTarget() / num_chainstates);
+        MIN_DISK_SPACE_FOR_BLOCK_FILES, GetPruneTarget());
     const uint64_t target_sync_height = chainman.m_best_header->nHeight;
 
     if (chain.m_chain.Height() < 0 || target == 0) {
@@ -355,7 +350,7 @@ void BlockManager::FindFilesToPrune(
         return;
     }
 
-    const auto [min_block_to_prune, last_block_can_prune] = chain.GetPruneRange(last_prune);
+    const int last_block_can_prune{std::min(last_prune, std::max(0, chain.m_chain.Height() - int{MIN_BLOCKS_TO_KEEP}))};
 
     uint64_t nCurrentUsage = CalculateCurrentUsage();
     // We don't check to prune until after we've allocated new space for files
@@ -392,7 +387,7 @@ void BlockManager::FindFilesToPrune(
 
             // don't prune files that could have a block that's not within the allowable
             // prune range for the chain being pruned.
-            if (fileinfo.nHeightLast > (unsigned)last_block_can_prune || fileinfo.nHeightFirst < (unsigned)min_block_to_prune) {
+            if (fileinfo.nHeightLast > (unsigned)last_block_can_prune || IsPruneLocked(fileinfo)) {
                 continue;
             }
 
@@ -404,10 +399,10 @@ void BlockManager::FindFilesToPrune(
         }
     }
 
-    LogDebug(BCLog::PRUNE, "[%s] target=%dMiB actual=%dMiB diff=%dMiB min_height=%d max_prune_height=%d removed %d blk/rev pairs\n",
-             chain.GetRole(), target / 1_MiB, nCurrentUsage / 1_MiB,
+    LogDebug(BCLog::PRUNE, "target=%dMiB actual=%dMiB diff=%dMiB max_prune_height=%d removed %d blk/rev pairs\n",
+             target / 1_MiB, nCurrentUsage / 1_MiB,
              (int64_t(target) - int64_t(nCurrentUsage)) / int64_t(1_MiB),
-             min_block_to_prune, last_block_can_prune, count);
+             last_block_can_prune, count);
 }
 
 void BlockManager::UpdatePruneLock(const std::string& name, const PruneLockInfo& lock_info) {
@@ -419,6 +414,18 @@ bool BlockManager::DeletePruneLock(const std::string& name)
 {
     AssertLockHeld(::cs_main);
     return m_prune_locks.erase(name) > 0;
+}
+
+bool BlockManager::IsPruneLocked(const CBlockFileInfo& info) const
+{
+    AssertLockHeld(::cs_main);
+    return std::ranges::any_of(m_prune_locks, [&](const auto& prune_lock) {
+        const PruneLockInfo& lock{prune_lock.second};
+        // Locks without a height_last are applied by limiting the prune height instead.
+        if (lock.height_last == std::numeric_limits<int>::max()) return false;
+        return int64_t{info.nHeightFirst} <= lock.height_last &&
+               int64_t{info.nHeightLast} >= int64_t{lock.height_first} - PRUNE_LOCK_BUFFER;
+    });
 }
 
 CBlockIndex* BlockManager::InsertBlockIndex(const uint256& hash)
@@ -453,6 +460,10 @@ bool BlockManager::LoadBlockIndex(const std::optional<uint256>& snapshot_blockha
         const AssumeutxoData& au_data = *Assert(maybe_au_data);
         m_snapshot_height = au_data.height;
         CBlockIndex* base{LookupBlockIndex(*snapshot_blockhash)};
+        if (!base) {
+            LogError("[snapshot] the base block of the snapshot (%s) is not in the block index", snapshot_blockhash->ToString());
+            return false;
+        }
 
         // Since m_chain_tx_count (responsible for estimated progress) isn't persisted
         // to disk, we must bootstrap the value for assumedvalid chainstates
@@ -494,6 +505,9 @@ bool BlockManager::LoadBlockIndex(const std::optional<uint256>& snapshot_blockha
                         pindex->GetBlockHash() == *snapshot_blockhash) {
                     // Should have been set above; don't disturb it with code below.
                     Assert(pindex->m_chain_tx_count > 0);
+                    if (pindex->pprev->m_chain_tx_count == 0 && (pindex->nStatus & BLOCK_HAVE_DATA)) {
+                        AddUnlinkedBlock(pindex);
+                    }
                 } else if (pindex->pprev->m_chain_tx_count > 0) {
                     pindex->m_chain_tx_count = pindex->pprev->m_chain_tx_count + pindex->nTx;
                 } else {
@@ -1318,8 +1332,8 @@ void ImportBlocks(ChainstateManager& chainman, std::span<const fs::path> import_
     }
 
     // scan for better chains in the block chain database, that are not yet connected in the active best chain
-    if (auto result = chainman.ActivateBestChains(); !result) {
-        chainman.GetNotifications().fatalError(util::ErrorString(result));
+    if (BlockValidationState state; !chainman.ActiveChainstate().ActivateBestChain(state, nullptr)) {
+        chainman.GetNotifications().fatalError(Untranslated(strprintf("Failed to connect best block (%s)", state.ToString())));
     }
     // End scope of ImportingNow
 }

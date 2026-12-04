@@ -10,6 +10,7 @@
 #include <consensus/params.h>
 #include <kernel/caches.h>
 #include <node/blockstorage.h>
+#include <node/utxo_snapshot.h>
 #include <sync.h>
 #include <tinyformat.h>
 #include <txdb.h>
@@ -17,19 +18,20 @@
 #include <util/byte_units.h>
 #include <util/fs.h>
 #include <util/log.h>
+#include <util/result.h>
 #include <util/signalinterrupt.h>
 #include <util/time.h>
 #include <util/translation.h>
 #include <validation.h>
 
-#include <algorithm>
 #include <cassert>
+#include <optional>
 #include <vector>
 
 using kernel::CacheSizes;
 
 namespace node {
-// Complete initialization of chainstates after the initial call has been made
+// Complete initialization of the chainstate after the initial call has been made
 // to ChainstateManager::InitializeChainstate().
 static ChainstateLoadResult CompleteChainstateInitialization(
     ChainstateManager& chainman,
@@ -73,22 +75,16 @@ static ChainstateLoadResult CompleteChainstateInitialization(
     assert(chainman.m_total_coinstip_cache > 0);
     assert(chainman.m_total_coinsdb_cache > 0);
 
-    // If running with multiple chainstates, limit the cache sizes with a
-    // discount factor. If discounted the actual cache size will be
-    // recalculated by `chainman.MaybeRebalanceCaches()`. The discount factor
-    // is conservatively chosen such that the sum of the caches does not exceed
-    // the allowable amount during this temporary initialization state.
-    double init_cache_fraction = chainman.HistoricalChainstate() ? 0.2 : 1.0;
-
     // At this point we're either in reindex or we've loaded a useful
     // block tree into BlockIndex()!
 
-    for (const auto& chainstate : chainman.m_chainstates) {
+    {
+        Chainstate* chainstate{&chainman.CurrentChainstate()};
         LogInfo("Initializing chainstate %s", chainstate->ToString());
 
         try {
             chainstate->InitCoinsDB(
-                /*cache_size_bytes=*/chainman.m_total_coinsdb_cache * init_cache_fraction,
+                /*cache_size_bytes=*/chainman.m_total_coinsdb_cache,
                 /*in_memory=*/options.coins_db_in_memory,
                 /*should_wipe=*/options.wipe_chainstate_db);
         } catch (dbwrapper_error& err) {
@@ -114,7 +110,7 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         }
 
         // The on-disk coinsdb is now in a good state, create the cache
-        chainstate->InitCoinsCache(chainman.m_total_coinstip_cache * init_cache_fraction);
+        chainstate->InitCoinsCache(chainman.m_total_coinstip_cache);
         assert(chainstate->CanFlushToDisk());
 
         if (!is_coinsview_empty(*chainstate)) {
@@ -126,26 +122,57 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         }
     }
 
-    // Populate setBlockIndexCandidates in a separate loop, after all LoadChainTip()
-    // calls have finished modifying nSequenceId. Because nSequenceId is used in the
-    // set's comparator, changing it while blocks are in the set would be UB.
-    for (const auto& chainstate : chainman.m_chainstates) {
-        chainstate->PopulateBlockIndexCandidates();
-    }
+    // Populate setBlockIndexCandidates after LoadChainTip() has finished
+    // modifying nSequenceId. Because nSequenceId is used in the set's
+    // comparator, changing it while blocks are in the set would be UB.
+    chainman.CurrentChainstate().PopulateBlockIndexCandidates();
 
-    const auto& chainstates{chainman.m_chainstates};
-    if (std::any_of(chainstates.begin(), chainstates.end(),
-                    [](const auto& cs) EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return cs->NeedsRedownload(); })) {
+    if (chainman.CurrentChainstate().NeedsRedownload()) {
         return {ChainstateLoadStatus::FAILURE, strprintf(_("Witness data for blocks after height %d requires validation. Please restart with -reindex."),
                                                          chainman.GetConsensus().SegwitHeight)};
     };
 
-    // Now that chainstates are loaded and we're able to flush to
-    // disk, rebalance the coins caches to desired levels based
-    // on the condition of each chainstate.
-    chainman.MaybeRebalanceCaches();
-
     return {ChainstateLoadStatus::SUCCESS, {}};
+}
+
+/**
+ * Act on the result of a snapshot's validation by removing or renaming coins
+ * database directories, which can't be done while they are open.
+ *
+ * @returns the base block of the snapshot, if it still has to be validated.
+ */
+static util::Result<std::optional<uint256>> PrepareSnapshotChainstate(const fs::path& datadir, bool wipe) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    const std::optional<fs::path> snapshot_path{FindAssumeutxoChainstateDir(datadir)};
+    if (!snapshot_path) return std::optional<uint256>{};
+    const std::optional<uint256> base_blockhash{ReadSnapshotBaseBlockhash(*snapshot_path)};
+    if (!base_blockhash) return std::optional<uint256>{};
+
+    const fs::path background_path{datadir / "chainstate"};
+    fs::path rename_to;
+    if (wipe) {
+        LogInfo("[snapshot] deleting snapshot chainstate due to reindexing");
+        if (!RemoveCoinsDB(*snapshot_path)) return util::Error{Untranslated("Couldn't remove snapshot chainstate.")};
+    } else if (fs::exists(*snapshot_path / SNAPSHOT_INVALID_FILENAME)) {
+        // Continue from the background coins, without the snapshot.
+        rename_to = *snapshot_path + "_INVALID";
+    } else if (fs::exists(*snapshot_path / SNAPSHOT_VALIDATED_FILENAME)) {
+        LogInfo("[snapshot] cleaning up unneeded background chainstate");
+        if (!RemoveCoinsDB(background_path)) return util::Error{Untranslated("Background chainstate cleanup failed unexpectedly.")};
+        rename_to = background_path;
+    } else {
+        LogInfo("[snapshot] detected active snapshot chainstate (%s) - loading", fs::PathToString(*snapshot_path));
+        return base_blockhash;
+    }
+    if (!rename_to.empty()) {
+        try {
+            fs::rename(*snapshot_path, rename_to);
+            fs::remove(rename_to / SNAPSHOT_VALIDATED_FILENAME);
+        } catch (const fs::filesystem_error& e) {
+            return util::Error{strprintf(_("Rename of '%s' -> '%s' failed: %s"), fs::PathToString(*snapshot_path), fs::PathToString(rename_to), e.what())};
+        }
+    }
+    return std::optional<uint256>{};
 }
 
 ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSizes& cache_sizes,
@@ -172,69 +199,15 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
     chainman.m_total_coinstip_cache = cache_sizes.coins;
     chainman.m_total_coinsdb_cache = cache_sizes.coins_db;
 
-    // Load the fully validated chainstate.
-    Chainstate& validated_cs{chainman.InitializeChainstate(options.mempool)};
-
-    // Load a chain created from a UTXO snapshot, if any exist.
-    Chainstate* assumeutxo_cs{chainman.LoadAssumeutxoChainstate()};
-
-    if (assumeutxo_cs && options.wipe_chainstate_db) {
-        // Reset chainstate target to network tip instead of snapshot block.
-        validated_cs.SetTargetBlock(nullptr);
-        LogInfo("[snapshot] deleting snapshot chainstate due to reindexing");
-        if (!chainman.DeleteChainstate(*assumeutxo_cs)) {
-            return {ChainstateLoadStatus::FAILURE_FATAL, Untranslated("Couldn't remove snapshot chainstate.")};
-        }
-        assumeutxo_cs = nullptr;
+    std::optional<uint256> snapshot_blockhash;
+    if (!options.coins_db_in_memory) {
+        auto prepared{PrepareSnapshotChainstate(chainman.m_options.datadir, options.wipe_chainstate_db)};
+        if (!prepared) return {ChainstateLoadStatus::FAILURE_FATAL, util::ErrorString(prepared)};
+        snapshot_blockhash = *prepared;
     }
+    chainman.InitializeChainstate(options.mempool, snapshot_blockhash);
 
-    auto [init_status, init_error] = CompleteChainstateInitialization(chainman, options);
-    if (init_status != ChainstateLoadStatus::SUCCESS) {
-        return {init_status, init_error};
-    }
-
-    // If a snapshot chainstate was fully validated by a background chainstate during
-    // the last run, detect it here and clean up the now-unneeded background
-    // chainstate.
-    //
-    // Why is this cleanup done here (on subsequent restart) and not just when the
-    // snapshot is actually validated? Because this entails unusual
-    // filesystem operations to move leveldb data directories around, and that seems
-    // too risky to do in the middle of normal runtime.
-    auto snapshot_completion{assumeutxo_cs
-                             ? chainman.MaybeValidateSnapshot(validated_cs, *assumeutxo_cs)
-                             : SnapshotCompletionResult::SKIPPED};
-
-    if (snapshot_completion == SnapshotCompletionResult::SKIPPED) {
-        // do nothing; expected case
-    } else if (snapshot_completion == SnapshotCompletionResult::SUCCESS) {
-        LogInfo("[snapshot] cleaning up unneeded background chainstate, then reinitializing");
-        if (!chainman.ValidatedSnapshotCleanup(validated_cs, *assumeutxo_cs)) {
-            return {ChainstateLoadStatus::FAILURE_FATAL, Untranslated("Background chainstate cleanup failed unexpectedly.")};
-        }
-
-        // Because ValidatedSnapshotCleanup() has torn down chainstates with
-        // ChainstateManager::ResetChainstates(), reinitialize them here without
-        // duplicating the blockindex work above.
-        assert(chainman.m_chainstates.empty());
-
-        chainman.InitializeChainstate(options.mempool);
-
-        // A reload of the block index is required to recompute setBlockIndexCandidates
-        // for the fully validated chainstate.
-        chainman.ActiveChainstate().ClearBlockIndexCandidates();
-
-        auto [init_status, init_error] = CompleteChainstateInitialization(chainman, options);
-        if (init_status != ChainstateLoadStatus::SUCCESS) {
-            return {init_status, init_error};
-        }
-    } else {
-        return {ChainstateLoadStatus::FAILURE_FATAL, _(
-           "UTXO snapshot failed to validate. "
-           "Restart to resume normal initial block download, or try loading a different snapshot.")};
-    }
-
-    return {ChainstateLoadStatus::SUCCESS, {}};
+    return CompleteChainstateInitialization(chainman, options);
 }
 
 ChainstateLoadResult VerifyLoadedChainstate(ChainstateManager& chainman, const ChainstateLoadOptions& options)
@@ -245,7 +218,8 @@ ChainstateLoadResult VerifyLoadedChainstate(ChainstateManager& chainman, const C
 
     LOCK(cs_main);
 
-    for (auto& chainstate : chainman.m_chainstates) {
+    {
+        Chainstate* chainstate{&chainman.CurrentChainstate()};
         if (!is_coinsview_empty(*chainstate)) {
             const CBlockIndex* tip = chainstate->m_chain.Tip();
             if (tip && tip->nTime > GetTime() + MAX_FUTURE_BLOCK_TIME) {

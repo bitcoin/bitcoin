@@ -46,10 +46,8 @@ struct FormatString;
  * CValidationInterface and ensures blocks are indexed sequentially according
  * to their position in the active chain.
  *
- * In the presence of multiple chainstates (i.e. if a UTXO snapshot is loaded),
- * only the background "IBD" chainstate will be indexed to avoid building the
- * index out of order. When the background chainstate completes validation, the
- * index will be reinitialized and indexing will continue.
+ * While a UTXO snapshot is not validated, only the blocks validated in the
+ * background are indexed.
  */
 class BaseIndex : public CValidationInterface
 {
@@ -116,9 +114,9 @@ protected:
     const std::string m_name;
     const std::string m_thread_name;
 
-    void BlockConnected(const kernel::ChainstateRole& role, const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex) override;
+    void BlockConnected(const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex) override;
 
-    void ChainStateFlushed(const kernel::ChainstateRole& role, const CBlockLocator& locator) override;
+    void ChainStateFlushed(const CBlockLocator& locator) override;
 
     /// Initialize internal state from the database and block index.
     [[nodiscard]] virtual bool CustomInit(const std::optional<interfaces::BlockRef>& block) { return true; }

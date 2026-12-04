@@ -22,7 +22,6 @@
 #include <flatfile.h>
 #include <headerssync.h>
 #include <index/blockfilterindex.h>
-#include <kernel/types.h>
 #include <logging.h>
 #include <merkleblock.h>
 #include <net.h>
@@ -90,7 +89,6 @@
 #include <utility>
 #include <vector>
 
-using kernel::ChainstateRole;
 using namespace util::hex_literals;
 
 TRACEPOINT_SEMAPHORE(net, inbound_message);
@@ -577,7 +575,7 @@ public:
     /** Overridden from CValidationInterface. */
     void ActiveTipChange(const CBlockIndex& new_tip, bool) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
-    void BlockConnected(const ChainstateRole& role, const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexConnected) override
+    void BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexConnected) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
     void BlockDisconnected(const std::shared_ptr<const CBlock> &block, const CBlockIndex* pindex) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
@@ -1001,7 +999,7 @@ private:
      */
     void FindNextBlocksToDownload(const Peer& peer, unsigned int count, std::vector<const CBlockIndex*>& vBlocks, NodeId& nodeStaller) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
-    /** Request blocks for the background chainstate, if one is in use. */
+    /** Request blocks for the background validation of a snapshot, if one is in use. */
     void TryDownloadingHistoricalBlocks(const Peer& peer, unsigned int count, std::vector<const CBlockIndex*>& vBlocks, const CBlockIndex* from_tip, const CBlockIndex* target_block) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /**
@@ -1510,9 +1508,8 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
     // abort downloading blocks from peers that don't have the snapshot block in their best chain.
     // We can't reorg to this chain due to missing undo data until validation completes,
     // so downloading blocks from it would be futile.
-    const CBlockIndex* snap_base{m_chainman.CurrentChainstate().SnapshotBase()};
-    if (snap_base && m_chainman.CurrentChainstate().m_assumeutxo == Assumeutxo::UNVALIDATED &&
-        state->pindexBestKnownBlock->GetAncestor(snap_base->nHeight) != snap_base) {
+    const CBlockIndex* snap_base{m_chainman.AssumedValidBase()};
+    if (snap_base && state->pindexBestKnownBlock->GetAncestor(snap_base->nHeight) != snap_base) {
         LogDebug(BCLog::NET, "Not downloading blocks from peer=%d, which doesn't have the snapshot block in its best chain.\n", peer.m_id);
         return;
     }
@@ -2191,12 +2188,9 @@ void PeerManagerImpl::ActiveTipChange(const CBlockIndex& new_tip, bool is_ibd)
  * possibly reduce dynamic block stalling timeout.
  */
 void PeerManagerImpl::BlockConnected(
-    const ChainstateRole& role,
     const std::shared_ptr<const CBlock>& pblock,
     const CBlockIndex* pindex)
 {
-    // Update this for all chainstate roles so that we don't mistakenly see peers
-    // helping us do background IBD as having a stale tip.
     m_last_tip_update = GetTime<std::chrono::seconds>();
 
     // In case the dynamic timeout was doubled once or more, reduce it slowly back to its default value
@@ -2209,10 +2203,9 @@ void PeerManagerImpl::BlockConnected(
         }
     }
 
-    // The following task can be skipped since we don't maintain a mempool for
-    // the historical chainstate, or during ibd since we don't receive incoming
-    // transactions from peers into the mempool.
-    if (!role.historical && !m_chainman.IsInitialBlockDownload()) {
+    // The following task can be skipped during ibd since we don't receive
+    // incoming transactions from peers into the mempool.
+    if (!m_chainman.IsInitialBlockDownload()) {
         LOCK(m_tx_download_mutex);
         m_txdownloadman.BlockConnected(pblock);
     }
@@ -6527,19 +6520,16 @@ bool PeerManagerImpl::SendMessages(CNode& node)
                 return std::max(0, MAX_BLOCKS_IN_TRANSIT_PER_PEER - static_cast<int>(state.vBlocksInFlight.size()));
             };
 
-            // If there are multiple chainstates, download blocks for the
-            // current chainstate first, to prioritize getting to network tip
+            // If a snapshot is validated in the background, download blocks for
+            // the chainstate first, to prioritize getting to network tip
             // before downloading historical blocks.
             FindNextBlocksToDownload(peer, get_inflight_budget(), vToDownload, staller);
             auto historical_blocks{m_chainman.GetHistoricalBlockRange()};
             if (historical_blocks && !IsLimitedPeer(peer)) {
-                // If the first needed historical block is not an ancestor of the last,
-                // we need to start requesting blocks from their last common ancestor.
-                const CBlockIndex* from_tip = LastCommonAncestor(historical_blocks->first, historical_blocks->second);
                 TryDownloadingHistoricalBlocks(
                     peer,
                     get_inflight_budget(),
-                    vToDownload, from_tip, historical_blocks->second);
+                    vToDownload, historical_blocks->first, historical_blocks->second);
             }
             for (const CBlockIndex *pindex : vToDownload) {
                 uint32_t nFetchFlags = GetFetchFlags(peer);

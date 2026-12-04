@@ -112,6 +112,15 @@ public:
 //! chainstate directory with this filename present within it.
 inline const fs::path SNAPSHOT_BLOCKHASH_FILENAME{"base_blockhash"};
 
+//! Empty file in the chainstate directory of a snapshot that failed validation.
+inline const fs::path SNAPSHOT_INVALID_FILENAME{"snapshot_invalid"};
+
+//! Empty file in the chainstate directory of a snapshot that was validated.
+inline const fs::path SNAPSHOT_VALIDATED_FILENAME{"snapshot_validated"};
+
+//! Name of the prune lock that keeps the blocks needed to validate a snapshot.
+inline const std::string SNAPSHOT_PRUNE_LOCK_NAME{"assumeutxo"};
+
 //! Write out the blockhash of the snapshot base block that was used to construct
 //! this chainstate. This value is read in during subsequent initializations and
 //! used to reconstruct snapshot-based chainstates.
@@ -130,6 +139,9 @@ inline constexpr std::string_view SNAPSHOT_CHAINSTATE_SUFFIX = "_snapshot";
 
 //! Return a path to the snapshot-based chainstate dir, if one exists.
 std::optional<fs::path> FindAssumeutxoChainstateDir(const fs::path& data_dir);
+
+//! Remove the directory of a coins database that is not open.
+bool RemoveCoinsDB(const fs::path& path);
 
 } // namespace node
 

@@ -14,7 +14,6 @@
 #include <consensus/amount.h>
 #include <cuckoocache.h>
 #include <deploymentstatus.h>
-#include <kernel/chain.h>
 #include <kernel/chainparams.h>
 #include <kernel/chainstatemanager_opts.h>
 #include <kernel/cs_main.h> // IWYU pragma: export
@@ -59,9 +58,6 @@ class DisconnectedBlockTransactions;
 struct PrecomputedTransactionData;
 struct LockPoints;
 struct AssumeutxoData;
-namespace kernel {
-struct ChainstateRole;
-} // namespace kernel
 namespace node {
 class SnapshotMetadata;
 } // namespace node
@@ -528,8 +524,6 @@ enum class Assumeutxo {
     VALIDATED,
     //! Blocks after an assumeutxo snapshot have been validated but the snapshot itself has not been validated.
     UNVALIDATED,
-    //! The assumeutxo snapshot failed validation.
-    INVALID,
 };
 
 /**
@@ -551,13 +545,12 @@ class Chainstate
 protected:
     /**
      * The ChainState Mutex
-     * A lock that must be held when modifying this ChainState - held in ActivateBestChain() and
-     * InvalidateBlock()
+     * A lock that must be held when modifying this ChainState - held in ActivateBestChain(),
+     * InvalidateBlock() and ChainstateManager::ActivateSnapshot()
      */
     Mutex m_chainstate_mutex;
 
     //! Optional mempool that is kept in sync with the chain.
-    //! Only the active chainstate has a mempool.
     CTxMemPool* m_mempool;
 
     //! Manages the UTXO set, which is a reflection of the contents of `m_chain`.
@@ -566,15 +559,6 @@ protected:
     //! Cached result of LookupBlockIndex(*m_from_snapshot_blockhash)
     mutable const CBlockIndex* m_cached_snapshot_base GUARDED_BY(::cs_main){nullptr};
 
-    //! Target block for this chainstate. If this is not set, chainstate will
-    //! target the most-work, valid block. If this is set, ChainstateManager
-    //! considers this a "historical" chainstate since it will only contain old
-    //! blocks up to the target block, not newer blocks.
-    std::optional<uint256> m_target_blockhash GUARDED_BY(::cs_main);
-
-    //! Cached result of LookupBlockIndex(*m_target_blockhash)
-    mutable const CBlockIndex* m_cached_target_block GUARDED_BY(::cs_main){nullptr};
-
     std::optional<const char*> m_last_script_check_reason_logged GUARDED_BY(::cs_main){};
 
 public:
@@ -582,9 +566,7 @@ public:
     //! Chainstate instances.
     node::BlockManager& m_blockman;
 
-    //! The chainstate manager that owns this chainstate. The reference is
-    //! necessary so that this instance can check whether it is the active
-    //! chainstate within deeply nested method calls.
+    //! The chainstate manager that owns this chainstate.
     ChainstateManager& m_chainman;
 
     explicit Chainstate(
@@ -594,13 +576,7 @@ public:
         std::optional<uint256> from_snapshot_blockhash = std::nullopt);
 
     //! Return path to chainstate leveldb directory.
-    fs::path StoragePath() const;
-
-    //! Return the current role of the chainstate. See `ChainstateManager`
-    //! documentation for a description of the different types of chainstates.
-    //!
-    //! @sa ChainstateRole
-    kernel::ChainstateRole GetRole() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    fs::path StoragePath() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
      * Initialize the CoinsViews UTXO set database management data structures. The in-memory
@@ -611,7 +587,7 @@ public:
     void InitCoinsDB(
         size_t cache_size_bytes,
         bool in_memory,
-        bool should_wipe);
+        bool should_wipe) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Initialize the in-memory coins cache (to be done after the health of the on-disk database
     //! is verified).
@@ -639,11 +615,7 @@ public:
      *
      * std::nullopt if this chainstate was not created from a snapshot.
      */
-    const std::optional<uint256> m_from_snapshot_blockhash;
-
-    //! Hash of the UTXO set at the target block, computed when the chainstate
-    //! reaches the target block, and null before then.
-    std::optional<AssumeutxoHash> m_target_utxohash GUARDED_BY(::cs_main);
+    std::optional<uint256> m_from_snapshot_blockhash GUARDED_BY(::cs_main);
 
     /**
      * The base of the snapshot this chainstate was created from.
@@ -651,35 +623,6 @@ public:
      * nullptr if this chainstate was not created from a snapshot.
      */
     const CBlockIndex* SnapshotBase() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Return target block which chainstate tip is expected to reach, if this
-    //! is a historic chainstate being used to validate a snapshot, or null if
-    //! chainstate targets the most-work block. Requires the block index to be
-    //! loaded, so prefer TargetBlockHash() when the block itself is not needed.
-    const CBlockIndex* TargetBlock() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-    //! Return hash of the target block, or nullopt if chainstate targets the
-    //! most-work block. Unlike TargetBlock(), does not require the block index
-    //! to be loaded.
-    std::optional<uint256> TargetBlockHash() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
-    {
-        AssertLockHeld(::cs_main);
-        return m_target_blockhash;
-    }
-    //! Set target block for this chainstate. If null, chainstate will target
-    //! the most-work valid block. If non-null chainstate will be a historic
-    //! chainstate and target the specified block.
-    void SetTargetBlock(CBlockIndex* block) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-    //! Set target block for this chainstate using just a block hash. Useful
-    //! when the block database has not been loaded yet.
-    void SetTargetBlockHash(uint256 block_hash) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Return true if chainstate reached target block.
-    bool ReachedTarget() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
-    {
-        const CBlockIndex* target_block{TargetBlock()};
-        assert(!target_block || target_block->GetAncestor(m_chain.Height()) == m_chain.Tip());
-        return target_block && target_block == m_chain.Tip();
-    }
 
     /**
      * The set of all CBlockIndex entries that have as much work as our current
@@ -728,10 +671,9 @@ public:
     //! The cache size of the in-memory coins view.
     size_t m_coinstip_cache_size_bytes{0};
 
-    //! Resize the CoinsViews caches dynamically and flush state to disk.
+    //! Resize the in-memory coins cache dynamically and flush state to disk.
     //! @returns true unless an error occurred during the flush.
-    bool ResizeCoinsCaches(size_t coinstip_size, size_t coinsdb_size)
-        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    bool ResizeCoinsCache(size_t coinstip_size) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
      * Update the on-disk chain state.
@@ -768,12 +710,6 @@ public:
      *
      * May not be called with cs_main held. May not be called in a
      * validationinterface callback.
-     *
-     * Note that if this is called while a snapshot chainstate is active, and if
-     * it is called on a validated chainstate whose tip has reached the base
-     * block of the snapshot, its execution will take *MINUTES* while it hashes
-     * the UTXO set to verify the assumeutxo value the snapshot was activated
-     * with. `cs_main` will be held during this time.
      *
      * @returns true unless a system error occurred
      */
@@ -814,6 +750,8 @@ public:
 
     /** Replay blocks that aren't fully applied to the database. */
     bool ReplayBlocks();
+    /** Same for a coins database that is not the one of this chainstate. */
+    bool ReplayBlocks(CCoinsView& db);
 
     /** Whether the chain state needs to be redownloaded due to lack of witness data */
     [[nodiscard]] bool NeedsRedownload() const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
@@ -853,11 +791,6 @@ public:
     {
         return m_mempool ? &m_mempool->cs : nullptr;
     }
-
-    //! Return the [start, end] (inclusive) of block heights we can prune.
-    //!
-    //! start > end is possible, meaning no blocks can be pruned.
-    std::pair<int, int> GetPruneRange(int last_height_can_prune) const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
 protected:
     bool ActivateBestChainStep(BlockValidationState& state, CBlockIndex& index_most_work, const std::shared_ptr<const CBlock>& pblock, bool& fInvalidFound, std::vector<ConnectedBlock>& connected_blocks) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
@@ -900,51 +833,18 @@ protected:
     NodeClock::time_point m_next_write{NodeClock::time_point::max()};
     const CBlockIndex* m_last_flushed_block GUARDED_BY(::cs_main){nullptr};
 
-    /**
-     * In case of an invalid snapshot, rename the coins leveldb directory so
-     * that it can be examined for issue diagnosis.
-     */
-    [[nodiscard]] util::Result<void> InvalidateCoinsDBOnDisk() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
     friend ChainstateManager;
 };
 
-enum class SnapshotCompletionResult {
-    SUCCESS,
-    SKIPPED,
-
-    // Expected assumeutxo configuration data is not found for the height of the
-    // base block.
-    MISSING_CHAINPARAMS,
-
-    // Failed to generate UTXO statistics (to check UTXO set hash) for the
-    // validated chainstate.
-    STATS_FAILED,
-
-    // The UTXO set hash of the validated chainstate does not match the one
-    // expected by assumeutxo chainparams.
-    HASH_MISMATCH,
-};
-
 /**
- * Interface for managing multiple \ref Chainstate objects, where each
- * chainstate is associated with chainstate* subdirectory in the data directory
- * and contains a database of UTXOs existing at a different point in history.
- * (See \ref Chainstate class for more information.)
+ * Interface for managing the \ref Chainstate object, which contains the UTXO
+ * set of chain tip if syncing is completed, or the UTXO set the most recent
+ * validated block if the initial sync is still in progress.
  *
- * Normally there is exactly one Chainstate, which contains the UTXO set of
- * chain tip if syncing is completed, or the UTXO set the most recent validated
- * block if the initial sync is still in progress.
- *
- * However, if an assumeutxo snapshot is loaded before syncing is completed,
- * there will be two chainstates. The original fully validated chainstate will
- * continue to exist and download new blocks in the background. But the new
- * snapshot which is loaded will become a second chainstate. The second
- * chainstate will be used as the chain tip for the wallet and RPCs even though
- * it is only assumed to be valid. When the initial chainstate catches up to the
- * snapshot height and confirms that the assumeutxo snapshot is actually valid,
- * the second chainstate will be marked validated and become the only chainstate
- * again.
+ * If an assumeutxo snapshot is loaded before syncing is completed, the
+ * chainstate continues from the snapshot and is used as the chain tip for the
+ * wallet and RPCs even though it is only assumed to be valid, until
+ * node::HistoricalReplayVerifier has validated the snapshot.
  */
 class ChainstateManager
 {
@@ -1009,10 +909,6 @@ public:
     using Options = kernel::ChainstateManagerOpts;
 
     explicit ChainstateManager(const util::SignalInterrupt& interrupt, Options options, node::BlockManager::Options blockman_options);
-
-    //! Function to restart active indexes; set dynamically to avoid a circular
-    //! dependency on `base/index.cpp`.
-    std::function<void()> snapshot_download_completed = std::function<void()>();
 
     const CChainParams& GetParams() const { return m_options.chainparams; }
     const Consensus::Params& GetConsensus() const { return m_options.chainparams.GetConsensus(); }
@@ -1094,11 +990,10 @@ public:
     CBlockIndex* m_best_header GUARDED_BY(::cs_main){nullptr};
 
     //! The total number of bytes available for us to use across all in-memory
-    //! coins caches. This will be split somehow across chainstates.
+    //! coins caches.
     size_t m_total_coinstip_cache{0};
     //
-    //! The total number of bytes available for us to use across all leveldb
-    //! coins databases. This will be split somehow across chainstates.
+    //! The number of bytes each leveldb coins database gets as its cache.
     size_t m_total_coinsdb_cache{0};
 
     /// Ensures a genesis block is in the block tree, possibly writing one to disk.
@@ -1108,9 +1003,11 @@ public:
     //!
     //! @param[in] mempool              The mempool to pass to the chainstate
     //                                  constructor
-    Chainstate& InitializeChainstate(CTxMemPool* mempool) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! @param[in] from_snapshot_blockhash  Base block of the UTXO snapshot the
+    //!                                     chainstate was loaded from, if any
+    Chainstate& InitializeChainstate(CTxMemPool* mempool, std::optional<uint256> from_snapshot_blockhash = std::nullopt) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
-    //! Construct and activate a Chainstate on the basis of UTXO snapshot data.
+    //! Continue the chainstate on the basis of UTXO snapshot data.
     //!
     //! Steps:
     //!
@@ -1119,60 +1016,22 @@ public:
     //! - Verify that the hash of the resulting coinsdb matches the expected hash
     //!   per assumeutxo chain parameters.
     //! - Wait for our headers chain to include the base block of the snapshot.
-    //! - "Fast forward" the tip of the new chainstate to the base of the snapshot.
-    //! - Construct the new Chainstate and add it to m_chainstates.
+    //! - Replace the coins of the chainstate with the loaded ones and "fast
+    //!   forward" its tip to the base of the snapshot.
     [[nodiscard]] util::Result<CBlockIndex*> ActivateSnapshot(
         AutoFile& coins_file, const node::SnapshotMetadata& metadata, bool in_memory);
 
-    //! Try to validate an assumeutxo snapshot by using a validated historical
-    //! chainstate targeted at the snapshot block. When the target block is
-    //! reached, the UTXO hash is computed and saved to
-    //! `validated_cs.m_target_utxohash`, and `unvalidated_cs.m_assumeutxo` will
-    //! be updated from UNVALIDATED to either VALIDATED or INVALID depending on
-    //! whether the hash matches. The INVALID case should not happen in practice
-    //! because the software should refuse to load unrecognized snapshots, but
-    //! if it does happen, it is a fatal error.
-    SnapshotCompletionResult MaybeValidateSnapshot(Chainstate& validated_cs, Chainstate& unvalidated_cs) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Return current chainstate targeting the most-work, network tip.
     Chainstate& CurrentChainstate() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
     {
-        for (auto& cs : m_chainstates) {
-            if (cs && cs->m_assumeutxo != Assumeutxo::INVALID && !cs->TargetBlockHash()) return *cs;
-        }
-        AssertUnreachable();
+        return *Assert(m_chainstate);
     }
 
-    //! Return historical chainstate targeting a specific block, if any.
-    Chainstate* HistoricalChainstate() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
+    //! Return the base block of the snapshot the current chainstate is built
+    //! on while that snapshot is not yet validated, otherwise nullptr.
+    const CBlockIndex* AssumedValidBase() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
     {
-        for (auto& cs : m_chainstates) {
-            if (cs && cs->m_assumeutxo != Assumeutxo::INVALID && cs->TargetBlockHash() && !cs->m_target_utxohash) return cs.get();
-        }
-        return nullptr;
-    }
-
-    //! Return fully validated chainstate that should be used for indexing, to
-    //! support indexes that need to index blocks in order and can't start from
-    //! the snapshot block.
-    Chainstate& ValidatedChainstate() const EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
-    {
-        for (auto* cs : {&CurrentChainstate(), HistoricalChainstate()}) {
-            if (cs && cs->m_assumeutxo == Assumeutxo::VALIDATED) return *cs;
-        }
-        AssertUnreachable();
-    }
-
-    //! Remove a chainstate.
-    std::unique_ptr<Chainstate> RemoveChainstate(Chainstate& chainstate) EXCLUSIVE_LOCKS_REQUIRED(GetMutex())
-    {
-        auto it{std::find_if(m_chainstates.begin(), m_chainstates.end(), [&](auto& cs) { return cs.get() == &chainstate; })};
-        if (it != m_chainstates.end()) {
-            auto ret{std::move(*it)};
-            m_chainstates.erase(it);
-            return ret;
-        }
-        return nullptr;
+        const Chainstate& cs{CurrentChainstate()};
+        return cs.m_assumeutxo == Assumeutxo::UNVALIDATED ? Assert(cs.SnapshotBase()) : nullptr;
     }
 
     //! Alternatives to CurrentChainstate() used by older code to query latest
@@ -1221,6 +1080,15 @@ public:
 
     /** Guess background verification progress in case assume-utxo was used (as a fraction between 0.0=genesis and 1.0=snapshot blocks). */
     double GetBackgroundVerificationProgress(const CBlockIndex& pindex) const EXCLUSIVE_LOCKS_REQUIRED(GetMutex());
+
+    //! The tip, or while a snapshot is not validated, the last block whose
+    //! background validation was written to disk. Indexes follow it, so they
+    //! are never ahead of the validation after an unclean shutdown.
+    const CBlockIndex* ValidatedTip() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Write the block index and the block and undo data of the blocks before
+    //! a snapshot to disk. Returns false on a fatal error.
+    bool FlushHistoricalBlockData() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
      * Import blocks from an external file
@@ -1329,7 +1197,7 @@ public:
     bool LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     //! Check to see if caches are out of balance and if so, call
-    //! ResizeCoinsCaches() as needed.
+    //! ResizeCoinsCache() as needed.
     void MaybeRebalanceCaches() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
@@ -1348,36 +1216,10 @@ public:
      *  information. */
     void ReportHeadersPresync(int64_t height, int64_t timestamp);
 
-    //! When starting up, search the datadir for a chainstate based on a UTXO
-    //! snapshot that is in the process of being validated and load it if found.
-    //! Return pointer to the Chainstate if it is loaded.
-    Chainstate* LoadAssumeutxoChainstate() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Add new chainstate.
-    Chainstate& AddChainstate(std::unique_ptr<Chainstate> chainstate) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
     void ResetChainstates() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Remove the chainstate and all on-disk artifacts.
-    //! Used when reindex{-chainstate} is called during snapshot use.
-    [[nodiscard]] bool DeleteChainstate(Chainstate& chainstate) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! If we have validated a snapshot chain during this runtime, copy its
-    //! chainstate directory over to the main `chainstate` location, completing
-    //! validation of the snapshot.
-    //!
-    //! If the cleanup succeeds, the caller will need to ensure chainstates are
-    //! reinitialized, since ResetChainstates() will be called before leveldb
-    //! directories are moved or deleted.
-    //!
-    //! @sa node/chainstate:LoadChainstate()
-    bool ValidatedSnapshotCleanup(Chainstate& validated_cs, Chainstate& unvalidated_cs) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Get range of historical blocks to download.
     std::optional<std::pair<const CBlockIndex*, const CBlockIndex*>> GetHistoricalBlockRange() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Call ActivateBestChain() on every chainstate.
-    util::Result<void> ActivateBestChains() LOCKS_EXCLUDED(::cs_main);
 
     //! If, due to invalidation / reconsideration of blocks, the previous
     //! best header is no longer valid / guaranteed to be the most-work
@@ -1392,14 +1234,18 @@ public:
 
     ~ChainstateManager();
 
-    //! List of chainstates. Note: in general, it is not safe to delete
-    //! Chainstate objects once they are added to this list because there is no
-    //! mutex that can be locked to prevent Chainstate pointers from being used
-    //! while they are deleted. (cs_main doesn't work because it is too narrow
-    //! and is released in the middle of Chainstate::ActivateBestChain to let
-    //! notifications be processed. m_chainstate_mutex doesn't work because it
-    //! is not locked at other times when the chainstate is in use.)
-    std::vector<std::unique_ptr<Chainstate>> m_chainstates GUARDED_BY(::cs_main);
+    //! Never replaced, so references to it stay valid.
+    std::unique_ptr<Chainstate> m_chainstate GUARDED_BY(::cs_main);
+
+    //! The last block connected by the background validation of a snapshot.
+    //! While it is null, the blocks before the snapshot are not downloaded.
+    const CBlockIndex* m_historical_tip GUARDED_BY(::cs_main){nullptr};
+    //! The last of these blocks that was written to disk.
+    const CBlockIndex* m_historical_flushed GUARDED_BY(::cs_main){nullptr};
+
+    //! The coins the chainstate had before a snapshot was loaded. They stay open
+    //! for readers, and the background validation takes them over.
+    std::unique_ptr<CoinsViews> m_historical_coins GUARDED_BY(::cs_main);
 };
 
 /** Deployment* info via ChainstateManager */
