@@ -1452,6 +1452,8 @@ static ChainstateLoadResult InitAndLoadChainstate(
     Assert(!node.chainman); // Was reset above
     try {
         node.chainman = std::make_unique<ChainstateManager>(*Assert(node.shutdown_signal), chainman_opts, blockman_opts);
+    } catch (const ChainstateManager::InvalidDataDir& e) {
+        return {ChainstateLoadStatus::FAILURE_FATAL, e.message};
     } catch (dbwrapper_error& e) {
         LogError("%s", e.what());
         return {ChainstateLoadStatus::FAILURE, _("Error opening block database")};
@@ -2033,11 +2035,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             uiInterface.InitMessage(_("Pruning blockstore…"));
             chainman.ActiveChainstate().PruneAndFlush();
         }
-    } else if (!WITH_LOCK(chainman.GetMutex(), return bool{chainman.CurrentChainstate().m_from_snapshot_blockhash})) {
+    } else {
         LogInfo("Setting NODE_NETWORK in non-prune mode");
         g_local_services = ServiceFlags(g_local_services | NODE_NETWORK);
-    } else {
-        LogInfo("Running node in NODE_NETWORK_LIMITED mode because snapshot history is unavailable");
     }
 
     // ********************************************************* Step 11: import blocks
@@ -2444,10 +2444,6 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 bool StartIndexBackgroundSync(NodeContext& node)
 {
     ChainstateManager& chainman = *Assert(node.chainman);
-    if (WITH_LOCK(::cs_main, return bool{chainman.CurrentChainstate().m_from_snapshot_blockhash})) {
-        for (auto* index : node.indexes) index->StopForSnapshot();
-        return true;
-    }
     const CChain& index_chain = chainman.ActiveChainstate().m_chain;
     const int current_height = WITH_LOCK(::cs_main, return index_chain.Height());
 
