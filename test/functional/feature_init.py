@@ -17,7 +17,7 @@ from test_framework.test_node import (
     BITCOIN_PID_FILENAME_DEFAULT,
     ErrorMatch,
 )
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, sha256sum_file
 
 ALL_INDEX_ARGS = [
     '-txindex=1',
@@ -273,6 +273,46 @@ class InitTest(BitcoinTestFramework):
         self.stop_node(0)
         assert not custom_pidfile_absolute.exists()
 
+    def init_snapshot_test(self):
+        node = self.nodes[0]
+        snapshot_dir = node.chain_path / "chainstate_snapshot"
+        normalized_marker = node.chain_path / "chainstate" / "base_blockhash"
+        malformed_msg = "Ignoring malformed AssumeUTXO snapshot directory"
+        self.log.info("Ignore a regular file and the snapshot marker left in a fully validated chainstate")
+        snapshot_dir.touch()
+        normalized_marker.write_bytes(bytes(32))
+        with node.assert_debug_log([], unexpected_msgs=[malformed_msg]):
+            self.check_clean_start(node, [])
+            self.stop_node(0)
+        snapshot_dir.unlink()
+        normalized_marker.unlink()
+
+        self.log.info("Warn about a malformed snapshot directory")
+        snapshot_dir.mkdir()
+        with node.assert_debug_log([malformed_msg]):
+            self.check_clean_start(node, [])
+            self.stop_node(0)
+        assert_equal(list(snapshot_dir.iterdir()), [])
+
+        self.log.info("Reject unfinished AssumeUTXO snapshots without changing storage")
+        marker = snapshot_dir / "base_blockhash"
+        marker.write_bytes(bytes(32))
+
+        def storage_hashes():
+            return {path: sha256sum_file(path)
+                    for directory in (node.blocks_path, node.chain_path / "chainstate", snapshot_dir)
+                    for path in directory.rglob("*") if path.is_file()}
+
+        before = storage_hashes()
+        for args in [[], ["-reindex"], ["-reindex-chainstate"]]:
+            node.assert_start_raises_init_error(
+                extra_args=args,
+                expected_msg=f"Error: An AssumeUTXO snapshot was found in {snapshot_dir}. Use a version that supports AssumeUTXO to finish any remaining background validation and restart it once before upgrading, or delete this directory and restart with -reindex to discard the snapshot and rebuild the block index.",
+            )
+            assert_equal(storage_hashes(), before)
+        marker.unlink()
+        snapshot_dir.rmdir()
+
     def break_wait_test(self):
         """Test what happens when a break signal is sent during a
         waitforblockheight RPC call with a long timeout. Ctrl-Break is sent on
@@ -430,6 +470,7 @@ class InitTest(BitcoinTestFramework):
         self.init_pid_test()
         self.init_stress_test_interrupt()
         self.init_stress_test_removals()
+        self.init_snapshot_test()
         self.break_wait_test()
         self.init_empty_test()
         self.init_rlimit_test()

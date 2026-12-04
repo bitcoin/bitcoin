@@ -3,8 +3,6 @@
 Bitcoin Core provides the newest AssumeUTXO UTXO-set commitment for each production network.
 Older commitments can be restored as `m_assumeutxo_data` in `src/kernel/chainparams.cpp` for research or compatibility testing.
 
-Existing snapshots can still resume, but new imports are disabled.
-
 ## Checking the commitment during block validation
 
 When a node syncing from genesis connects the committed block, it flushes the coins cache and hashes the UTXO set, which can take several minutes.
