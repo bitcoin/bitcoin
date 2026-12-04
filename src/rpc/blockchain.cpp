@@ -3065,7 +3065,7 @@ static RPCMethod dumptxoutset()
 {
     return RPCMethod{
         "dumptxoutset",
-        "Write the serialized UTXO set to a file. Use -loadtxoutset at startup to load a snapshot that matches the supported commitment.\n"
+        "Write the serialized UTXO set to a file.\n"
         "This creates a temporary UTXO database when rolling back, keeping the main chain intact. Should the node experience an unclean shutdown the temporary database may need to be removed from the datadir manually.\n"
         "For deep rollbacks, make sure to use no RPC timeout (bitcoin-cli -rpcclienttimeout=0) as it may take several minutes.",
         {
@@ -3141,8 +3141,9 @@ static RPCMethod dumptxoutset()
     UniValue result;
     Chainstate& chainstate{node.chainman->ActiveChainstate()};
     if (target_index == tip) {
-        // Dump the txoutset of the current tip
-        result = CreateUTXOSnapshot(node, chainstate, std::move(afile), path, temppath);
+        auto [cursor, stats, snapshot_tip]{WITH_LOCK(::cs_main, return PrepareUTXOSnapshot(chainstate, node.rpc_interruption_point))};
+        result = WriteUTXOSnapshot(chainstate, cursor.get(), &stats, snapshot_tip,
+                                   std::move(afile), path, temppath, node.rpc_interruption_point);
     } else {
         // Check pruning constraints before attempting rollback and prevent
         // pruning of the necessary blocks with a temporary prune lock
@@ -3451,27 +3452,9 @@ UniValue WriteUTXOSnapshot(
     return result;
 }
 
-UniValue CreateUTXOSnapshot(
-    node::NodeContext& node,
-    Chainstate& chainstate,
-    AutoFile&& afile,
-    const fs::path& path,
-    const fs::path& tmppath)
-{
-    auto [cursor, stats, tip]{WITH_LOCK(::cs_main, return PrepareUTXOSnapshot(chainstate, node.rpc_interruption_point))};
-    return WriteUTXOSnapshot(chainstate,
-                             cursor.get(),
-                             &stats,
-                             tip,
-                             std::move(afile),
-                             path,
-                             tmppath,
-                             node.rpc_interruption_point);
-}
-
 static RPCMethod loadtxoutset()
 {
-    return RPCMethod{"loadtxoutset", "The loadtxoutset RPC has been replaced by the -loadtxoutset=<file> startup option. Use a chainstate at genesis with the snapshot base header in the block index, and remove the option after a successful import.\n",
+    return RPCMethod{"loadtxoutset", "AssumeUTXO snapshot loading has been removed. Synchronize this node from genesis instead.",
         {{"path", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Unused snapshot path."}}, {}, RPCExamples{""},
         [] [[noreturn]] (const RPCMethod& self, const JSONRPCRequest&) -> UniValue {
             throw JSONRPCError(RPC_METHOD_NOT_FOUND, self.GetDescription());

@@ -54,6 +54,10 @@ class DumptxoutsetTest(BitcoinTestFramework):
         expected_path = node.chain_path / FILENAME
 
         assert expected_path.is_file()
+
+        for args in ((), (out['path'],)):
+            assert_raises_rpc_error(-32601, "AssumeUTXO snapshot loading has been removed", node.loadtxoutset, *args)
+
         assert_equal(out['coins_written'], 100)
         assert_equal(out['base_height'], 100)
         assert_equal(out['path'], str(expected_path))
