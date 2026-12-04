@@ -5,9 +5,11 @@
 
 #include <script/interpreter.h>
 
+#include <crypto/mldsa65.h>
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
+#include <crypto/sha512.h>
 #include <prevector.h>
 #include <pubkey.h>
 #include <script/script.h>
@@ -17,6 +19,7 @@
 #include <uint256.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <compare>
 #include <cstring>
@@ -1406,7 +1409,7 @@ uint256 GetSpentScriptsSHA256(const std::vector<CTxOut>& outputs_spent)
 } // namespace
 
 template <class T>
-void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent_outputs, bool force)
+void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent_outputs, bool force, bool experimental_pq)
 {
     assert(!m_spent_outputs_ready);
 
@@ -1421,12 +1424,11 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
     bool uses_bip341_taproot = force;
     for (size_t inpos = 0; inpos < txTo.vin.size() && !(uses_bip143_segwit && uses_bip341_taproot); ++inpos) {
         if (!txTo.vin[inpos].scriptWitness.empty()) {
-            if (m_spent_outputs_ready && m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
-                m_spent_outputs[inpos].scriptPubKey[0] == OP_1) {
-                // Treat every witness-bearing spend with 34-byte scriptPubKey that starts with OP_1 as a Taproot
-                // spend. This only works if spent_outputs was provided as well, but if it wasn't, actual validation
-                // will fail anyway. Note that this branch may trigger for scriptPubKeys that aren't actually segwit
-                // but in that case validation will fail as SCRIPT_ERR_WITNESS_UNEXPECTED anyway.
+            if (m_spent_outputs_ready &&
+                ((m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
+                  m_spent_outputs[inpos].scriptPubKey[0] == OP_1) ||
+                 (experimental_pq && m_spent_outputs[inpos].scriptPubKey.IsExperimentalPQ()))) {
+                // Taproot and the experimental PQ program share the BIP341 transaction precomputations.
                 uses_bip341_taproot = true;
             } else {
                 // Treat every spend that's not known to native witness v1 as a Witness v0 spend. This branch may
@@ -1464,8 +1466,8 @@ PrecomputedTransactionData::PrecomputedTransactionData(const T& txTo)
 }
 
 // explicit instantiation
-template void PrecomputedTransactionData::Init(const CTransaction& txTo, std::vector<CTxOut>&& spent_outputs, bool force);
-template void PrecomputedTransactionData::Init(const CMutableTransaction& txTo, std::vector<CTxOut>&& spent_outputs, bool force);
+template void PrecomputedTransactionData::Init(const CTransaction& txTo, std::vector<CTxOut>&& spent_outputs, bool force, bool experimental_pq);
+template void PrecomputedTransactionData::Init(const CMutableTransaction& txTo, std::vector<CTxOut>&& spent_outputs, bool force, bool experimental_pq);
 template PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo);
 template PrecomputedTransactionData::PrecomputedTransactionData(const CMutableTransaction& txTo);
 
@@ -1756,6 +1758,21 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(std::span<cons
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckPostQuantumSignature(std::span<const unsigned char> signature,
+                                                                      std::span<const unsigned char> public_key) const
+{
+    if (!txdata) return HandleMissingData(m_mdb);
+    ScriptExecutionData execdata;
+    execdata.m_annex_init = true;
+    execdata.m_annex_present = false;
+    uint256 sighash;
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::TAPROOT, *txdata, m_mdb)) return false;
+    static constexpr unsigned char CONTEXT[] = "BitcoinRegtestMLDSA65Sig/v1";
+    return bitcoin_mldsa65_verify(signature.data(), signature.size(), public_key.data(), public_key.size(),
+                                  sighash.begin(), sighash.size(), CONTEXT, sizeof(CONTEXT) - 1);
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckLockTime(const CScriptNum& nLockTime) const
 {
     // There are two kinds of nLockTime: lock-by-blockheight
@@ -1930,6 +1947,24 @@ static bool VerifyTaprootCommitment(const std::vector<unsigned char>& control, c
 
 static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, const std::vector<unsigned char>& program, script_verify_flags flags, const BaseSignatureChecker& checker, ScriptError* serror, bool is_p2sh)
 {
+    if ((flags & SCRIPT_VERIFY_EXPERIMENTAL_PQ) && !is_p2sh &&
+        witversion == CScript::EXPERIMENTAL_PQ_VERSION && program.size() == CScript::EXPERIMENTAL_PQ_PROGRAM_SIZE) {
+        if (witness.size() != 2) return set_error(serror, SCRIPT_ERR_EXPERIMENTAL_PQ_WITNESS);
+        const auto signature = witness[0];
+        const auto public_key = witness[1];
+        if (signature.size() != MLDSA65_SIGNATURE_SIZE || public_key.size() != MLDSA65_PUBLIC_KEY_SIZE) {
+            return set_error(serror, SCRIPT_ERR_EXPERIMENTAL_PQ_WITNESS);
+        }
+        static constexpr unsigned char TAG[] = "BitcoinRegtestMLDSA65Key/v1";
+        std::array<unsigned char, CSHA512::OUTPUT_SIZE> digest;
+        CSHA512().Write(TAG, sizeof(TAG)).Write(public_key.data(), public_key.size()).Finalize(digest.data());
+        if (!std::equal(program.begin(), program.end(), digest.begin())) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        if (!checker.CheckPostQuantumSignature(signature, public_key)) return set_error(serror, SCRIPT_ERR_EXPERIMENTAL_PQ_SIG);
+        return set_success(serror);
+    }
+
     CScript exec_script; //!< Actually executed script (last stack item in P2WSH; implied P2PKH script in P2WPKH; leaf script in P2TR)
     // The witness stack. Elements with other roles (the witness script, the annex, the control block,
     // and the leaf script) are popped from it, and the remaining elements are moved into the initial
@@ -2211,6 +2246,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(WITNESS_PUBKEYTYPE),
         FLAG_NAME(CONST_SCRIPTCODE),
         FLAG_NAME(TAPROOT),
+        FLAG_NAME(EXPERIMENTAL_PQ),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_PUBKEYTYPE),
         FLAG_NAME(DISCOURAGE_OP_SUCCESS),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),

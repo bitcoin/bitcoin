@@ -548,6 +548,10 @@ public:
      */
     static bool IsPayToAnchor(int version, const std::vector<unsigned char>& program);
 
+    static constexpr int EXPERIMENTAL_PQ_VERSION{2};
+    static constexpr unsigned EXPERIMENTAL_PQ_PROGRAM_SIZE{40};
+    bool IsExperimentalPQ() const;
+
     bool IsPayToScriptHash() const;
     bool IsPayToWitnessScriptHash() const;
     bool IsWitnessProgram(int& version, std::vector<unsigned char>& program) const;

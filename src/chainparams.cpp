@@ -119,6 +119,14 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
 {
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
+    const auto heights = args.GetArgs("-regtestpqheight");
+    if (!heights.empty()) {
+        const auto height = ToIntegral<int>(heights.front());
+        if (heights.size() != 1 || !height || *height <= 0 || *height >= std::numeric_limits<int>::max()) {
+            throw std::runtime_error("-regtestpqheight requires exactly one positive block height below INT_MAX");
+        }
+        options.experimental_pq_height = *height;
+    }
 
     HandleDeploymentArgs(args, options.dep_opts);
 }
@@ -132,6 +140,9 @@ const CChainParams &Params() {
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const ChainType chain)
 {
+    if (chain != ChainType::REGTEST && args.IsArgSet("-regtestpqheight")) {
+        throw std::runtime_error("-regtestpqheight requires regtest");
+    }
     switch (chain) {
     case ChainType::MAIN: {
         auto opts = CChainParams::MainNetOptions{};

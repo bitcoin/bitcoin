@@ -231,6 +231,12 @@ bool CScript::IsPayToAnchor(int version, const std::vector<unsigned char>& progr
         program[1] == 0x73;
 }
 
+bool CScript::IsExperimentalPQ() const
+{
+    return size() == 2 + EXPERIMENTAL_PQ_PROGRAM_SIZE && (*this)[0] == OP_2 &&
+           (*this)[1] == EXPERIMENTAL_PQ_PROGRAM_SIZE;
+}
+
 bool CScript::IsPayToScriptHash() const
 {
     // Extra-fast test for pay-to-script-hash CScripts:

@@ -146,6 +146,9 @@ enum class script_verify_flag_name : uint8_t {
     // Making unknown public key versions (in BIP 342 scripts) non-standard
     SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE,
 
+    // Regtest-only ML-DSA-65 native witness program.
+    SCRIPT_VERIFY_EXPERIMENTAL_PQ,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER
@@ -192,7 +195,7 @@ struct PrecomputedTransactionData
      *                             regardless of what is in the inputs (used at signing
      *                             time, when the inputs aren't filled in yet). */
     template <class T>
-    void Init(const T& tx, std::vector<CTxOut>&& spent_outputs, bool force = false);
+    void Init(const T& tx, std::vector<CTxOut>&& spent_outputs, bool force = false, bool experimental_pq = false);
 
     template <class T>
     explicit PrecomputedTransactionData(const T& tx);
@@ -290,6 +293,12 @@ public:
          return false;
     }
 
+    virtual bool CheckPostQuantumSignature(std::span<const unsigned char> signature,
+                                           std::span<const unsigned char> public_key) const
+    {
+        return false;
+    }
+
     virtual bool CheckSequence(const CScriptNum& nSequence) const
     {
          return false;
@@ -330,6 +339,8 @@ public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(&txdataIn) {}
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
+    bool CheckPostQuantumSignature(std::span<const unsigned char> signature,
+                                   std::span<const unsigned char> public_key) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -344,6 +355,12 @@ protected:
 
 public:
     DeferringSignatureChecker(const BaseSignatureChecker& checker) : m_checker(checker) {}
+
+    bool CheckPostQuantumSignature(std::span<const unsigned char> signature,
+                                   std::span<const unsigned char> public_key) const override
+    {
+        return m_checker.CheckPostQuantumSignature(signature, public_key);
+    }
 
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override
     {

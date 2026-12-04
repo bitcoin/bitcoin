@@ -156,6 +156,7 @@ public:
      */
     struct RegTestOptions {
         DeploymentOptions dep_opts{};
+        std::optional<int> experimental_pq_height;
         bool fastprune{false};
         bool enforce_bip94{false};
     };

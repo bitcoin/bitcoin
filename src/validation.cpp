@@ -293,6 +293,18 @@ static bool IsCurrentForFeeEstimation(Chainstate& active_chainstate) EXCLUSIVE_L
     return true;
 }
 
+static bool TouchesExperimentalPQ(const CTransaction& tx, const CCoinsView& view)
+{
+    for (const auto& out : tx.vout) {
+        if (out.scriptPubKey.IsExperimentalPQ()) return true;
+    }
+    for (const auto& in : tx.vin) {
+        const auto coin = view.GetCoin(in.prevout);
+        if (coin && coin->out.scriptPubKey.IsExperimentalPQ()) return true;
+    }
+    return false;
+}
+
 void Chainstate::MaybeUpdateMempoolForReorg(
     DisconnectedBlockTransactions& disconnectpool,
     bool fAddToMempool)
@@ -345,6 +357,12 @@ void Chainstate::MaybeUpdateMempoolForReorg(
         AssertLockHeld(m_mempool->cs);
         AssertLockHeld(::cs_main);
         const CTransaction& tx = it->GetTx();
+
+        const auto pq_height = m_chainman.GetConsensus().experimental_pq_height;
+        if (pq_height && m_chain.Height() + 1 < *pq_height) {
+            const CCoinsViewMemPool view{&CoinsTip(), *m_mempool};
+            if (TouchesExperimentalPQ(tx, view)) return true;
+        }
 
         // The transaction must be final.
         if (!CheckFinalTxAtTip(*Assert(m_chain.Tip()), tx)) return true;
@@ -882,8 +900,14 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return false; // state filled in by CheckTxInputs
     }
 
+    const auto pq_height = m_active_chainstate.m_chainman.GetConsensus().experimental_pq_height;
+    const bool pq_active = pq_height && m_active_chainstate.m_chain.Height() + 1 >= *pq_height;
+    if (pq_height && !pq_active && TouchesExperimentalPQ(tx, m_view)) {
+        return state.Invalid(TxValidationResult::TX_NOT_STANDARD, "experimental-pq-inactive");
+    }
+
     if (m_pool.m_opts.require_standard) {
-        state = ValidateInputsStandardness(tx, m_view);
+        state = ValidateInputsStandardness(tx, m_view, pq_active);
         if (state.IsInvalid()) {
             return false;
         }
@@ -1125,7 +1149,13 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     const CTransaction& tx = *ws.m_ptx;
     TxValidationState& state = ws.m_state;
 
-    const script_verify_flags scriptVerifyFlags = (m_pool.m_opts.require_standard ? STANDARD_SCRIPT_VERIFY_FLAGS : m_active_chainstate.m_chainman.m_all_consensus_script_flags);
+    constexpr script_verify_flags pq_flag{SCRIPT_VERIFY_EXPERIMENTAL_PQ};
+    script_verify_flags scriptVerifyFlags = m_pool.m_opts.require_standard ? STANDARD_SCRIPT_VERIFY_FLAGS :
+        (m_active_chainstate.m_chainman.m_all_consensus_script_flags & ~pq_flag);
+    const auto pq_height = m_active_chainstate.m_chainman.GetConsensus().experimental_pq_height;
+    if (pq_height && m_active_chainstate.m_chain.Height() + 1 >= *pq_height) {
+        scriptVerifyFlags |= pq_flag;
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2081,7 +2111,7 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
             assert(!coin.IsSpent());
             spent_outputs.emplace_back(coin.out);
         }
-        txdata.Init(tx, std::move(spent_outputs));
+        txdata.Init(tx, std::move(spent_outputs), /*force=*/false, bool(flags & SCRIPT_VERIFY_EXPERIMENTAL_PQ));
     }
     assert(txdata.m_spent_outputs.size() == tx.vin.size());
 
@@ -2238,15 +2268,16 @@ DisconnectResult Chainstate::DisconnectBlock(const CBlock& block, const CBlockIn
 }
 
 namespace {
-/* If STANDARD_SCRIPT_VERIFY_FLAGS doesn't cover a consensus flag,
+/* If the mempool doesn't cover an active consensus flag,
  * MemPoolAccept::PolicyScriptChecks may accept txs that violate the
  * corresponding consensus rule, which would cause us to create invalid
  * block templates.
  */
-static_assert((CONSENSUS_SCRIPT_VERIFY_FLAGS & STANDARD_SCRIPT_VERIFY_FLAGS) == CONSENSUS_SCRIPT_VERIFY_FLAGS, "standard flags must be a superset of consensus flags");
+static_assert((CONSENSUS_SCRIPT_VERIFY_FLAGS & STANDARD_SCRIPT_VERIFY_FLAGS) == MANDATORY_SCRIPT_VERIFY_FLAGS,
+              "default standard flags must cover all default consensus flags");
 
 /* Check that there's no inconsistency with the policy/policy.h value */
-static_assert(CONSENSUS_SCRIPT_VERIFY_FLAGS == MANDATORY_SCRIPT_VERIFY_FLAGS);
+static_assert(CONSENSUS_SCRIPT_VERIFY_FLAGS == (MANDATORY_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_EXPERIMENTAL_PQ));
 
 /** Helper class for building up script_verify_flags values for consensus
  *  checks (particularly GetBlockScriptFlags() and
@@ -2309,6 +2340,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY>(params, Consensus::DEPLOYMENT_CLTV);
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSEQUENCEVERIFY>(params, Consensus::DEPLOYMENT_CSV);
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
+    if (params.experimental_pq_height) flags |= SCRIPT_VERIFY_EXPERIMENTAL_PQ;
 
     return flags;
 }
@@ -2351,6 +2383,10 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // Enforce BIP147 NULLDUMMY (activated simultaneously with segwit)
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_SEGWIT)) {
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+    }
+
+    if (consensusparams.experimental_pq_height && block_index.nHeight >= *consensusparams.experimental_pq_height) {
+        flags |= SCRIPT_VERIFY_EXPERIMENTAL_PQ;
     }
 
     // Note: flags returned from this function must also be included in
