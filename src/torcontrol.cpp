@@ -181,17 +181,20 @@ bool TorControlConnection::ReceiveAndProcess()
         return false;
     }
 
+    const auto prev_size{m_recv_buffer.size()};
     m_recv_buffer.insert(m_recv_buffer.end(), buf, buf + nread);
     try {
-        return ProcessBuffer();
+        return ProcessBuffer(prev_size);
     } catch (const std::runtime_error& e) {
         LogWarning("tor: Error processing receive buffer: %s", e.what());
         return false;
     }
 }
 
-bool TorControlConnection::ProcessBuffer()
+bool TorControlConnection::ProcessBuffer(size_t prev_size)
 {
+    if (prev_size && m_recv_buffer.size() <= MAX_LINE_LENGTH && m_recv_buffer.find('\n', prev_size) == std::string::npos) return true;
+
     util::LineReader reader(m_recv_buffer, MAX_LINE_LENGTH);
 
     while (auto line = reader.ReadLine()) {
