@@ -315,7 +315,8 @@ jobs:
     steps:
       - *ANNOTATION_PR_NUMBER
 
-      - name: Checkout
+      - &CHECKOUT_FROZEN
+        name: Checkout
         uses: actions/checkout@v6
         with:
           ref: ${{ needs.record-frozen-commit.outputs.commit }}
@@ -366,10 +367,7 @@ jobs:
     steps:
       - *ANNOTATION_PR_NUMBER
 
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.record-frozen-commit.outputs.commit }}
+      - *CHECKOUT_FROZEN
 
       - name: Download built executables
         uses: actions/download-artifact@v8
