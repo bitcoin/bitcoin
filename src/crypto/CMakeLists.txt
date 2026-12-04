@@ -10,6 +10,7 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   hkdf_sha256_32.cpp
   hmac_sha256.cpp
   hmac_sha512.cpp
+  mldsa65.c
   muhash.cpp
   poly1305.cpp
   ripemd160.cpp
@@ -22,6 +23,8 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   ../support/cleanse.cpp
   $<$<NOT:$<STREQUAL:${CMAKE_SYSTEM_NAME},Generic>>:../support/lockedpool.cpp>
 )
+
+set_source_files_properties(mldsa65.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/mldsa")
 
 target_link_libraries(bitcoin_crypto
   PRIVATE
