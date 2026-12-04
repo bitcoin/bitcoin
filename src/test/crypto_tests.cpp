@@ -5,6 +5,7 @@
 #include <crypto/aes.h>
 #include <crypto/chacha20.h>
 #include <crypto/chacha20poly1305.h>
+#include <crypto/ed448.h>
 #include <crypto/hkdf_sha256_32.h>
 #include <crypto/hmac_sha256.h>
 #include <crypto/hmac_sha512.h>
@@ -16,6 +17,7 @@
 #include <crypto/sha512.h>
 #include <crypto/muhash.h>
 #include <random.h>
+#include <span.h>
 #include <streams.h>
 #include <test/util/common.h>
 #include <test/util/random.h>
@@ -23,6 +25,7 @@
 #include <util/strencodings.h>
 
 #include <algorithm>
+#include <array>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -375,6 +378,36 @@ static std::string LongTestString()
 const std::string test1 = LongTestString();
 
 BOOST_FIXTURE_TEST_SUITE(crypto_tests, CryptoTest)
+
+#ifdef ENABLE_EXPERIMENTAL_ED448
+BOOST_AUTO_TEST_CASE(ed448_rfc8032)
+{
+    constexpr auto pubkey{"5fd7449b59b461fd2ce787ec616ad46a1da1342485a70e1f8a0ea75d80e96778"
+                          "edf124769b46c7061bd6783df1e50f6cd1fa1abeafe8256180"_hex};
+    constexpr auto signature{"533a37f6bbe457251f023c0d88f976ae2dfb504a843e34d2074fd823d41a591f"
+                             "2b233f034f628281f2fd7a22ddd47d7828c59bd0a21bfd3980ff0d2028d4b18a"
+                             "9df63e006c5d1c2d345b925d8dc00b4104852db99ac5c7cdda8530a113a0f4db"
+                             "b61149f05a7363268c71d95808ff2e652600"_hex};
+    constexpr auto order{"f34458ab92c27823558fc58d72c26c219036d6ae49db4ec4e923ca7c"
+                         "ffffffffffffffffffffffffffffffffffffffffffffffffffffff3f00"_hex};
+    static_assert(order.size() == ED448_PUBLIC_KEY_SIZE);
+    const auto key{UCharSpanCast(std::span{pubkey})};
+    const auto sig{UCharSpanCast(std::span{signature})};
+    constexpr std::array<unsigned char, 1> message{};
+    BOOST_CHECK(VerifyEd448(key, sig, {}));
+    BOOST_CHECK(!VerifyEd448(key, sig, message));
+    BOOST_CHECK(!VerifyEd448(key, sig.first(113), {}));
+
+    auto invalid{signature};
+    std::copy(order.begin(), order.end(), invalid.begin() + ED448_PUBLIC_KEY_SIZE);
+    BOOST_CHECK(!VerifyEd448(key, UCharSpanCast(std::span{invalid}), {}));
+
+    std::array<unsigned char, ED448_PUBLIC_KEY_SIZE> identity{1};
+    invalid.fill(std::byte{0});
+    invalid.front() = std::byte{1};
+    BOOST_CHECK(!VerifyEd448(identity, UCharSpanCast(std::span{invalid}), {}));
+}
+#endif
 
 BOOST_AUTO_TEST_CASE(ripemd160_testvectors) {
     TestRIPEMD160("", "9c1185a5c5e9fc54612808977ee8f548b2258d31");

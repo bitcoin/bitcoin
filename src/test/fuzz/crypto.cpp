@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/ed448.h>
 #include <crypto/hmac_sha256.h>
 #include <crypto/hmac_sha512.h>
 #include <crypto/ripemd160.h>
@@ -14,8 +15,24 @@
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 
+#include <cassert>
 #include <cstdint>
 #include <vector>
+
+#ifdef ENABLE_EXPERIMENTAL_ED448
+FUZZ_TARGET(ed448)
+{
+    if (buffer.size() < ED448_PUBLIC_KEY_SIZE + ED448_SIGNATURE_SIZE ||
+        buffer.size() > ED448_PUBLIC_KEY_SIZE + ED448_SIGNATURE_SIZE + 128) return;
+    const auto pubkey{buffer.first(ED448_PUBLIC_KEY_SIZE)};
+    const auto signature{buffer.subspan(ED448_PUBLIC_KEY_SIZE, ED448_SIGNATURE_SIZE)};
+    const auto message{buffer.subspan(ED448_PUBLIC_KEY_SIZE + ED448_SIGNATURE_SIZE)};
+    if (VerifyEd448(pubkey, signature, message)) {
+        assert(!VerifyEd448(pubkey, signature.first(ED448_SIGNATURE_SIZE - 1), message));
+        assert(!VerifyEd448(pubkey.first(ED448_PUBLIC_KEY_SIZE - 1), signature, message));
+    }
+}
+#endif
 
 FUZZ_TARGET(crypto)
 {

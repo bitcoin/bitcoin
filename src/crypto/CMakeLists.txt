@@ -28,6 +28,11 @@ target_link_libraries(bitcoin_crypto
     core_interface
 )
 
+if(ENABLE_EXPERIMENTAL_ED448)
+  target_sources(bitcoin_crypto PRIVATE ed448.cpp)
+  target_link_libraries(bitcoin_crypto PRIVATE Boost::headers)
+endif()
+
 if(HAVE_SSE41)
   target_compile_definitions(bitcoin_crypto PRIVATE ENABLE_SSE41)
   target_sources(bitcoin_crypto PRIVATE sha256_sse41.cpp)

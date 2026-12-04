@@ -139,6 +139,7 @@ cmake_dependent_option(WITH_DBUS "Enable DBus support." ON "NOT CMAKE_SYSTEM_NAM
 
 option(BUILD_BENCH "Build bench_bitcoin executable." OFF)
 option(BUILD_FUZZ_BINARY "Build fuzz binary." OFF)
+option(ENABLE_EXPERIMENTAL_ED448 "Build the regtest-only Ed448 witness prototype." OFF)
 option(BUILD_FOR_FUZZING "Build for fuzzing. Enabling this will disable all other targets and override BUILD_FUZZ_BINARY." OFF)
 
 option(REDUCE_EXPORTS "Attempt to reduce exported symbols in the resulting executables." OFF)
@@ -234,6 +235,13 @@ endif()
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")
 include(AddBoostIfNeeded)
 add_boost_if_needed()
+endif()
+
+if(ENABLE_EXPERIMENTAL_ED448)
+  if(NOT TARGET Boost::headers)
+    message(FATAL_ERROR "The Ed448 reference implementation requires Boost headers.")
+  endif()
+  target_compile_definitions(core_interface INTERFACE ENABLE_EXPERIMENTAL_ED448)
 endif()
 
 if(ENABLE_WALLET)
