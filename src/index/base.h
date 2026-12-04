@@ -171,9 +171,6 @@ public:
     /// Stops the instance from staying in sync with blockchain updates.
     void Stop();
 
-    /// Stop an index that cannot follow an active snapshot chainstate.
-    void StopForSnapshot();
-
     /// Get a summary of the index and its state.
     IndexSummary GetSummary() const;
 };

@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <exception>
 #include <map>
 #include <memory>
 #include <optional>
@@ -907,6 +908,12 @@ protected:
 public:
     using Options = kernel::ChainstateManagerOpts;
 
+    struct InvalidDataDir : std::exception {
+        explicit InvalidDataDir(bilingual_str error) : message{std::move(error)} {}
+        const char* what() const noexcept override { return message.original.c_str(); }
+        const bilingual_str message;
+    };
+
     explicit ChainstateManager(const util::SignalInterrupt& interrupt, Options options, node::BlockManager::Options blockman_options);
 
     const CChainParams& GetParams() const { return m_options.chainparams; }
@@ -937,6 +944,7 @@ public:
     RecursiveMutex& GetMutex() const LOCK_RETURNED(::cs_main) { return ::cs_main; }
 
     const util::SignalInterrupt& m_interrupt;
+    //! Validate options before constructing m_blockman, which may modify storage.
     const Options m_options;
     //! A single BlockManager instance is shared across each constructed
     //! chainstate to avoid duplicating block metadata.

@@ -5933,6 +5933,14 @@ void ChainstateManager::ResetChainstates()
  */
 static ChainstateManager::Options&& Flatten(ChainstateManager::Options&& opts)
 {
+    // Check before constructing BlockManager, because -reindex wipes the block index there
+    const auto snapshot_path{opts.datadir / "chainstate_snapshot"};
+    if (fs::is_directory(snapshot_path)) {
+        if (fs::exists(snapshot_path / "base_blockhash")) {
+            throw ChainstateManager::InvalidDataDir{strprintf(_("An AssumeUTXO snapshot was found in %s. Use a version that supports AssumeUTXO to finish any remaining background validation and restart it once before upgrading, or delete this directory and restart with -reindex to discard the snapshot and rebuild the block index."), fs::PathToString(snapshot_path))};
+        }
+        LogWarning("Ignoring malformed AssumeUTXO snapshot directory %s. It can be deleted.", fs::PathToString(snapshot_path));
+    }
     if (!opts.check_block_index.has_value()) opts.check_block_index = opts.chainparams.DefaultConsistencyChecks();
     if (!opts.minimum_chain_work.has_value()) opts.minimum_chain_work = UintToArith256(opts.chainparams.GetConsensus().nMinimumChainWork);
     if (!opts.assumed_valid_block.has_value()) opts.assumed_valid_block = opts.chainparams.GetConsensus().defaultAssumeValid;
