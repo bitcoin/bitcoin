@@ -64,11 +64,32 @@ class GetBlockFilterTest(BitcoinTestFramework):
         genesis_hash = self.nodes[0].getblockhash(0)
         assert_raises_rpc_error(-5, "Unknown filtertype", self.nodes[0].getblockfilter, genesis_hash, "unknown")
 
+        # Test rewinding across a parent whose height entry was overwritten before an unclean restart
+        self.restart_node(0)
+        self.nodes[0].invalidateblock(chain1_hashes[1])
+        self.nodes[0].wait_for_index_sync()
+        self.nodes[0].kill_process()
+        self.start_node(0)
+        assert_equal(self.nodes[0].getblockcount(), 4)
+        self.nodes[1].invalidateblock(self.nodes[1].getbestblockhash())
+        self.connect_nodes(0, 1)
+        tip = self.generatetodescriptor(self.nodes[1], 2, "raw(55)", sync_fun=self.no_op)[-1]
+        assert_equal(self.nodes[1].getbestblockhash(), tip)
+        self.sync_blocks()
+        assert_is_hex_string(self.nodes[0].getblockfilter(tip)['filter'])
+        assert_is_hex_string(self.nodes[0].getblockfilter(chain0_hashes[1])['filter'])
+
         # Test getblockfilter fails on node without compact block filter index
         self.restart_node(0, extra_args=["-blockfilterindex=0"])
         for filter_type in FILTER_TYPES:
             assert_raises_rpc_error(-1, "Index is not enabled for filtertype {}".format(filter_type),
                                     self.nodes[0].getblockfilter, genesis_hash, filter_type)
+
+        node = self.nodes[0]
+        self.stop_node(0)
+        (node.chain_path / "indexes" / "blockfilter" / "basic" / "fltr00000.dat").unlink()
+        with node.assert_debug_log([f"Cannot read basic block filter index tip {tip}"]):
+            node.assert_start_raises_init_error()
 
 if __name__ == '__main__':
     GetBlockFilterTest(__file__).main()
