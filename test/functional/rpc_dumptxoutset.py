@@ -48,6 +48,38 @@ class DumptxoutsetTest(BitcoinTestFramework):
         assert_equal(out_mem['base_height'], target_height)
         assert_equal(out_mem['base_hash'], target_hash)
 
+    def test_unclean_rollback(self):
+        node = self.nodes[0]
+        self.generate(node, 200)
+        target_height = node.getblockcount() - 100
+        victim_height = node.getblockcount() - 50
+        victim_header = bytes.fromhex(node.getblock(node.getblockhash(victim_height), 0))[:80]
+
+        self.stop_node(0)
+        blocks_dir = node.chain_path / "blocks"
+        key = (blocks_dir / "xor.dat").read_bytes()
+        for block_file in sorted(blocks_dir.glob("blk*.dat")):
+            data = bytearray(block_file.read_bytes())
+            plain = bytearray(byte ^ key[i % len(key)] for i, byte in enumerate(data))
+            offset = plain.find(victim_header)
+            if offset != -1:
+                plain[offset + 90] ^= 0xFF  # Change the coinbase txid without changing its block header
+                block_file.write_bytes(bytes(byte ^ key[i % len(key)] for i, byte in enumerate(plain)))
+                break
+        else:
+            raise AssertionError("stored block header not found")
+
+        self.start_node(0)
+        assert_raises_rpc_error(
+            -32603,
+            f"Failed to roll back block at height {victim_height}",
+            node.dumptxoutset,
+            "unclean_rollback.dat",
+            "rollback",
+            {"rollback": target_height},
+        )
+        assert not (node.chain_path / "unclean_rollback.dat").exists()
+
 
     def run_test(self):
         """Test a trivial usage of the dumptxoutset RPC command."""
@@ -92,6 +124,7 @@ class DumptxoutsetTest(BitcoinTestFramework):
 
         self.log.info("Testing dumptxoutset with chain fork at target height")
         self.test_dumptxoutset_with_fork()
+        self.test_unclean_rollback()
 
 
 if __name__ == '__main__':
