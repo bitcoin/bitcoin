@@ -561,6 +561,7 @@ RPCMethod listunspent()
     const bool include_unsafe{self.Arg<bool>("include_unsafe")};
 
     CoinFilterParams filter_coins;
+    filter_coins.include_pqsb = true;
     filter_coins.min_amount = 0;
 
     if (!request.params[4].isNull()) {
