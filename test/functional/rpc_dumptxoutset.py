@@ -5,6 +5,8 @@
 """Test the generation of UTXO snapshots using `dumptxoutset`.
 """
 
+import os
+
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -85,6 +87,33 @@ class DumptxoutsetTest(BitcoinTestFramework):
         invalid_path = node.datadir_path / "invalid" / "path"
         assert_raises_rpc_error(
             -8, "Couldn't open file {}.incomplete for writing".format(invalid_path), node.dumptxoutset, invalid_path, "latest")
+
+        if os.name != "nt":
+            sentinel_path = node.chain_path / "snapshot_sentinel"
+            sentinel = b"do not overwrite"
+            sentinel_path.write_bytes(sentinel)
+            output = node.chain_path / "txoutset_symlink.dat"
+            output.with_suffix(".dat.incomplete").symlink_to(sentinel_path)
+            assert_raises_rpc_error(
+                -8,
+                f"Couldn't open file {output}.incomplete for writing.",
+                node.dumptxoutset,
+                output,
+                "latest",
+            )
+            assert_equal(sentinel_path.read_bytes(), sentinel)
+
+            fifo_target = node.chain_path / "fifo_target"
+            os.mkfifo(fifo_target)
+            fifo_link = node.chain_path / "fifo_link"
+            fifo_link.symlink_to(fifo_target)
+            assert_raises_rpc_error(
+                -8,
+                f"{fifo_link} already exists",
+                node.dumptxoutset,
+                fifo_link,
+                "latest",
+            )
 
         self.log.info("Test that dumptxoutset with unknown dump type fails")
         assert_raises_rpc_error(
