@@ -530,40 +530,6 @@ static DBErrors LoadTxRecords(LegacyWallet* pwallet, DatabaseBatch& batch, bool&
     });
     result = std::max(result, tx_res.m_result);
 
-    // Load locked utxo record
-    LoadResult locked_utxo_res = LoadRecords(pwallet, batch, DBKeys::LOCKED_UTXO,
-        [] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
-        Txid hash;
-        uint32_t n;
-        key >> hash;
-        key >> n;
-        pwallet->LoadLockedCoin(COutPoint(hash, n), /*persistent=*/true);
-        return DBErrors::LOAD_OK;
-    });
-    result = std::max(result, locked_utxo_res.m_result);
-
-    // Load orderposnext record
-    // Note: There should only be one ORDERPOSNEXT record with nothing trailing the type
-    LoadResult order_pos_res = LoadRecords(pwallet, batch, DBKeys::ORDERPOSNEXT,
-        [] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
-        try {
-            value >> pwallet->nOrderPosNext;
-        } catch (const std::exception& e) {
-            err = e.what();
-            return DBErrors::NONCRITICAL_ERROR;
-        }
-        return DBErrors::LOAD_OK;
-    });
-    result = std::max(result, order_pos_res.m_result);
-
-    // After loading all tx records, abandon any coinbase that is no longer in the active chain.
-    // This could happen during an external wallet load, or if the user replaced the chain data.
-    for (auto& [id, wtx] : pwallet->mapWallet) {
-        if (wtx.IsCoinBase() && wtx.isInactive()) {
-            pwallet->AbandonTransaction(wtx);
-        }
-    }
-
     return result;
 }
 
