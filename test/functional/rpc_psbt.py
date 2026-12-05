@@ -1750,6 +1750,12 @@ class PSBTTest(BitcoinTestFramework):
             assert hash.hex() in res_input[preimage_key]
             assert_equal(res_input[preimage_key][hash.hex()], preimage.hex())
 
+        self.log.info("Test that combining PSBTs preserves per-input preimages")
+        blank_psbt = PSBT(g=psbt.g, i=[PSBTMap() for _ in psbt.i], o=psbt.o)
+        psbt_b64 = psbt.to_base64()
+        # The blank PSBT goes first so the preimages must be merged into it
+        assert_equal(self.nodes[0].combinepsbt([blank_psbt.to_base64(), psbt_b64]), psbt_b64)
+
         self.test_decodepsbt_musig2_input_output_types()
 
         self.test_combinepsbt_preserves_proprietary_fields()
