@@ -102,6 +102,18 @@ std::set<int> InterpretSubtractFeeFromOutputInstructions(const UniValue* sffo_in
     return sffo_set;
 }
 
+//! Index of the input that spends a PQSB lock of the wallet.
+static std::optional<unsigned int> FindPQSBInputOrThrow(const CWallet& wallet, const CMutableTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    std::vector<COutPoint> prevouts;
+    prevouts.reserve(tx.vin.size());
+    for (const CTxIn& txin : tx.vin) prevouts.push_back(txin.prevout);
+    const auto prevout{FindPQSBInput(wallet, prevouts)};
+    if (!prevout) throw JSONRPCError(RPC_INVALID_PARAMETER, util::ErrorString(prevout).original);
+    if (!*prevout) return {};
+    return static_cast<unsigned int>(std::ranges::find(prevouts, **prevout) - prevouts.begin());
+}
+
 static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const UniValue& options, CMutableTransaction& rawTx)
 {
     bool can_anti_fee_snipe = !options.exists("locktime");
@@ -119,6 +131,14 @@ static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const 
 
     // Make a blank psbt
     PartiallySignedTransaction psbtx(rawTx, /*version=*/2);
+
+    // The signature of a PQSB input sets the locktime, which the other signatures cover, so it comes first.
+    if (WITH_LOCK(pwallet->cs_wallet, return FindPQSBInputOrThrow(*pwallet, rawTx))) {
+        if (options.exists("locktime")) throw JSONRPCError(RPC_INVALID_PARAMETER, "The signature of a PQSB input chooses the locktime");
+        if (const auto pqsb{SignPQSB(*pwallet, psbtx, {.threads = GetNumCores()})}; !pqsb) {
+            throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(pqsb).original);
+        }
+    }
 
     // First fill transaction with our data without signing,
     // so external signers are not asked to sign more than once.
@@ -1509,7 +1529,7 @@ RPCMethod sendall()
             const CFeeRate fee_rate{GetFeeRateOrThrow(*pwallet, coin_control)};
 
             CMutableTransaction rawTx{ConstructTransaction(options["inputs"], recipient_key_value_pairs, options["locktime"], rbf, coin_control.m_version)};
-            LOCK(pwallet->cs_wallet);
+            WAIT_LOCK(pwallet->cs_wallet, wallet_lock);
 
             CAmount total_input_value(0);
             bool send_max{options.exists("send_max") ? options["send_max"].get_bool() : false};
@@ -1556,6 +1576,8 @@ RPCMethod sendall()
                     total_input_value += output.txout.nValue;
                 }
             }
+
+            const bool pqsb_input{FindPQSBInputOrThrow(*pwallet, rawTx).has_value()};
 
             std::vector<COutPoint> outpoints_spent;
             outpoints_spent.reserve(rawTx.vin.size());
@@ -1639,6 +1661,9 @@ RPCMethod sendall()
                 }
             }
 
+            if (!pqsb_input) return FinishTransaction(pwallet, options, rawTx);
+            // Signing a PQSB input takes long.
+            REVERSE_LOCK(wallet_lock, pwallet->cs_wallet);
             return FinishTransaction(pwallet, options, rawTx);
         }
     };
@@ -1941,7 +1966,7 @@ RPCMethod walletprocesspsbt()
                 },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
 {
-    const std::shared_ptr<const CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    const std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
 
     const CWallet& wallet{*pwallet};
@@ -1966,6 +1991,11 @@ RPCMethod walletprocesspsbt()
     bool complete = true;
 
     if (sign) EnsureWalletIsUnlocked(*pwallet);
+
+    // The signature of a PQSB input sets the locktime, which the other signatures cover, so it comes first.
+    if (const auto pqsb{sign ? SignPQSB(*pwallet, psbtx, {.threads = GetNumCores()}) : std::optional<uint64_t>{}}; !pqsb) {
+        throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(pqsb).original);
+    }
 
     const auto err{wallet.FillPSBT(psbtx, {.sign = sign, .sighash_type = nHashType, .finalize = finalize, .bip32_derivs = bip32derivs}, complete)};
     if (err) {

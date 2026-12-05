@@ -122,6 +122,7 @@ class WalletPQSBTest(BitcoinTestFramework):
         unconfirmed = {"txid": self.funder.sendtoaddress(address, 1), "vout": 0}
         unconfirmed["vout"] = [out["n"] for out in node.getrawtransaction(unconfirmed["txid"], True)["vout"] if out["scriptPubKey"].get("address") == address][0]
         assert_raises_rpc_error(-8, "is not a confirmed and spendable output of this wallet", wallet.spendpqsb, [unconfirmed], [dest])
+        assert_raises_rpc_error(-4, "The output of a PQSB lock has to be confirmed before its key signs", wallet.sendall, recipients=[dest], inputs=[unconfirmed])
         self.generate(node, 1)
         assert wallet.spendpqsb([unconfirmed], [dest])[0]["txid"] in node.getrawmempool()
 
@@ -137,6 +138,72 @@ class WalletPQSBTest(BitcoinTestFramework):
         assert_greater_than_or_equal(node.getblockcount(), decoded["locktime"])
         assert_equal(decoded["vin"][0]["sequence"], 0xfffffffe)
 
+        self.log.info("send and sendall spend a lock that is among their inputs")
+        coins = [{"txid": txid, "vout": vout} for txid, vout in self.fund_lock(wallet) + self.fund_lock(wallet) + self.fund_lock(wallet)]
+        assert_raises_rpc_error(-8, "A transaction cannot spend more than one output of a PQSB lock", wallet.sendall, recipients=[dest], inputs=coins[:2])
+        sent = wallet.sendall(recipients=[dest], inputs=coins[:1])
+        assert sent["complete"] and sent["txid"] in node.getrawmempool()
+        self.check_nonce(wallet.gettransaction(txid=sent["txid"], verbose=True)["decoded"])
+
+        # The wallet adds an input of another descriptor and signs it after the nonce is set.
+        self.funder.sendtoaddress(wallet.getnewaddress(), 1)
+        self.generate(node, 1)
+        assert_raises_rpc_error(-8, "The signature of a PQSB input chooses the locktime", wallet.send, outputs={dest: 1.5}, options={"inputs": coins[1:2], "add_inputs": True, "locktime": 1})
+        sent = wallet.send(outputs={dest: 1.5}, options={"inputs": coins[1:2], "add_inputs": True})
+        assert sent["complete"] and sent["txid"] in node.getrawmempool()
+        decoded = wallet.gettransaction(txid=sent["txid"], verbose=True)["decoded"]
+        assert_equal(len(decoded["vin"]), 2)
+        assert_equal(wallet.listlockunspent(), [])
+        self.check_nonce(decoded)
+        assert_equal(wallet.listunspent(addresses=[node.gettxout(coins[2]["txid"], coins[2]["vout"])["scriptPubKey"]["address"]])[0]["solvable"], True)
+        self.generate(node, 1)
+
+        self.log.info("A signature leaves the wallet in a PSBT and is given again for the same transaction only")
+        coin, = self.fund_lock(wallet)
+        signed = wallet.sendall(recipients=[dest], inputs=[{"txid": coin[0], "vout": coin[1]}], psbt=True)
+        assert signed["complete"] and signed["txid"] not in node.getrawmempool()
+        assert_equal([tx["txid"] for tx in wallet.getpqsbinfo()["signed"]], [signed["txid"]])
+        assert_equal(wallet.sendall(recipients=[dest], inputs=[{"txid": coin[0], "vout": coin[1]}], psbt=True)["hex"], signed["hex"])
+        assert_raises_rpc_error(-4, f"The key of this PQSB lock has signed transaction {signed['txid']}", spend_lock, wallet, coin, [dest], fee_rate=FEE_RATE)
+        wallet.unloadwallet()
+        node.loadwallet("pqsb")
+        assert_raises_rpc_error(-4, f"The key of this PQSB lock has signed transaction {signed['txid']}", spend_lock, wallet, coin, [dest], fee_rate=FEE_RATE)
+        assert_equal(node.sendrawtransaction(signed["hex"]), signed["txid"])
+        node.syncwithvalidationinterfacequeue()
+        assert_equal(wallet.getpqsbinfo()["signed"], [])
+        self.check_nonce(node.decoderawtransaction(signed["hex"]))
+
+        self.log.info("The lock signs first in a PSBT, and only if the wallet can sign the other inputs")
+        coin, = self.fund_lock(wallet)
+        other = self.funder.listunspent()[0]
+        psbt = node.createpsbt(inputs=[{"txid": other["txid"], "vout": other["vout"]}, {"txid": coin[0], "vout": coin[1]}], outputs=[{dest: other["amount"] + Decimal("0.999")}])
+        assert_raises_rpc_error(-4, "The wallet cannot sign the other inputs", wallet.walletprocesspsbt, psbt)
+        too_much = node.createpsbt(inputs=[{"txid": coin[0], "vout": coin[1]}], outputs=[{dest: 2}])
+        assert_raises_rpc_error(-4, "The outputs of the transaction are larger than its inputs", wallet.walletprocesspsbt, too_much)
+        early = self.funder.walletprocesspsbt(psbt=psbt, finalize=False)["psbt"]
+        assert_raises_rpc_error(-4, "The PQSB input has to be signed before the other inputs", wallet.walletprocesspsbt, early)
+        psbt = wallet.walletcreatefundedpsbt(inputs=[{"txid": coin[0], "vout": coin[1]}], outputs=[{dest: 1.2}], options={"add_inputs": True})["psbt"]
+        assert_equal(len(node.decodepsbt(psbt)["inputs"]), 2)
+        processed = wallet.walletprocesspsbt(psbt)
+        assert processed["complete"]
+        self.check_nonce(node.decoderawtransaction(processed["hex"]))
+        node.sendrawtransaction(processed["hex"])
+        self.generate(node, 1)
+
+        self.log.info("A wallet without private keys prepares a PSBT for the wallet that signs")
+        coin, = self.fund_lock(wallet)
+        node.createwallet("watch", disable_private_keys=True)
+        watch = node.get_wallet_rpc("watch")
+        lock_descriptor = wallet.getaddressinfo(node.gettxout(*coin)["scriptPubKey"]["address"])["parent_desc"]
+        assert_equal(watch.importdescriptors([{"desc": lock_descriptor, "timestamp": 0}])[0]["success"], True)
+        prepared = watch.send(outputs={dest: 1}, options={"inputs": [{"txid": coin[0], "vout": coin[1]}], "subtract_fee_from_outputs": [0]})
+        assert not prepared["complete"]
+        assert not watch.walletprocesspsbt(prepared["psbt"])["complete"]
+        processed = wallet.walletprocesspsbt(prepared["psbt"])
+        assert processed["complete"]
+        self.check_nonce(node.decoderawtransaction(processed["hex"]))
+        node.sendrawtransaction(processed["hex"])
+        self.generate(node, 1)
         self.log.info("A search for a signature reports its progress and can be stopped")
         address = wallet.createpqsbaddress(level=88)["address"]
         self.funder.sendtoaddress(address, 1)
