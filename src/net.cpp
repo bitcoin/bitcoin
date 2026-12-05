@@ -1899,14 +1899,14 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
     {
         LOCK(m_nodes_mutex);
         m_nodes.push_back(pnode);
+        TRACEPOINT(net, inbound_connection,
+            pnode->GetId(),
+            pnode->m_addr_name.c_str(),
+            pnode->ConnectionTypeAsString().c_str(),
+            pnode->ConnectedThroughNetwork(),
+            GetNodeCountLocked(ConnectionDirection::In));
     }
     LogDebug(BCLog::NET, "connection from %s accepted\n", addr.ToStringAddrPort());
-    TRACEPOINT(net, inbound_connection,
-        pnode->GetId(),
-        pnode->m_addr_name.c_str(),
-        pnode->ConnectionTypeAsString().c_str(),
-        pnode->ConnectedThroughNetwork(),
-        GetNodeCount(ConnectionDirection::In));
 
     // We received a new connection, harvest entropy from the time (and our peer count)
     RandAddEvent((uint32_t)id);
@@ -3175,14 +3175,14 @@ bool CConnman::OpenNetworkConnection(const CAddress& addrConnect,
 
         // update connection count by network
         if (pnode->IsManualOrFullOutboundConn()) ++m_network_conn_counts[pnode->addr.GetNetwork()];
-    }
 
-    TRACEPOINT(net, outbound_connection,
-        pnode->GetId(),
-        pnode->m_addr_name.c_str(),
-        pnode->ConnectionTypeAsString().c_str(),
-        pnode->ConnectedThroughNetwork(),
-        GetNodeCount(ConnectionDirection::Out));
+        TRACEPOINT(net, outbound_connection,
+            pnode->GetId(),
+            pnode->m_addr_name.c_str(),
+            pnode->ConnectionTypeAsString().c_str(),
+            pnode->ConnectedThroughNetwork(),
+            GetNodeCountLocked(ConnectionDirection::Out));
+    }
 
     return true;
 }
@@ -3949,10 +3949,16 @@ bool CConnman::AddedNodesContain(const CAddress& addr) const
 size_t CConnman::GetNodeCount(ConnectionDirection flags) const
 {
     LOCK(m_nodes_mutex);
+    return GetNodeCountLocked(flags);
+}
+
+size_t CConnman::GetNodeCountLocked(ConnectionDirection flags) const
+{
+    AssertLockHeld(m_nodes_mutex);
     if (flags == ConnectionDirection::Both) // Shortcut if we want total
         return m_nodes.size();
 
-    int nNum = 0;
+    size_t nNum = 0;
     for (const auto& pnode : m_nodes) {
         if (flags & (pnode->IsInboundConn() ? ConnectionDirection::In : ConnectionDirection::Out)) {
             nNum++;
