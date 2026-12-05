@@ -525,25 +525,6 @@ static bool EncryptMasterKey(const SecureString& wallet_passphrase, const CKeyin
     return true;
 }
 
-static util::Unexpected<WalletError> UnlockPassphraseError(const SecureString& passphrase)
-{
-    bilingual_str message;
-    if (passphrase.find('\0') != std::string::npos) {
-        // The passphrase has a null character (see #27067 for details)
-        message = _("Error: The wallet passphrase entered is incorrect. "
-                    "It contains a null character (ie - a zero byte). "
-                    "If the passphrase was set with a version of this software prior to 25.0, "
-                    "please try again with only the characters up to — but not including — "
-                    "the first null character. If this is successful, please set a new "
-                    "passphrase to avoid this issue in the future.");
-    } else if (passphrase.empty()) {
-        message = _("Error: The wallet passphrase was not provided");
-    } else {
-        message = _("Error: The wallet passphrase entered was incorrect.");
-    }
-    return util::Unexpected{WalletError{WalletErrorCode::PassphraseIncorrect, std::move(message)}};
-}
-
 util::Expected<void, WalletError> CWallet::Unlock(const SecureString& strWalletPassphrase)
 {
     CKeyingMaterial plain_master_key;
