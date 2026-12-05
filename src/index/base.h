@@ -112,7 +112,7 @@ private:
 
 protected:
     std::unique_ptr<interfaces::Chain> m_chain;
-    Chainstate* m_chainstate{nullptr};
+    std::atomic<Chainstate*> m_chainstate{nullptr};
     const std::string m_name;
     const std::string m_thread_name;
 

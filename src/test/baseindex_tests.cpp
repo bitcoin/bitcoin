@@ -33,9 +33,11 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
+#include <latch>
 #include <memory>
 #include <string>
 #include <thread>
@@ -233,6 +235,41 @@ BOOST_FIXTURE_TEST_CASE(index_reorg_crash, TestChain100Setup)
     func_wait_until(blocking_height + 2, 5s);
 
     StopIndex(index, m_node);
+}
+
+BOOST_FIXTURE_TEST_CASE(baseindex_restart_concurrent_reads, TestChain100Setup)
+{
+    TxIndex index{interfaces::MakeChain(m_node), /*n_cache_size=*/1_MiB, /*f_memory=*/true};
+    BOOST_REQUIRE(index.Init());
+    index.Sync();
+
+    index.Stop();
+    BOOST_CHECK(!index.BlockUntilSyncedToCurrentChain());
+    BOOST_REQUIRE(index.Init());
+
+    const Txid txid{m_coinbase_txns[1]->GetHash()};
+    std::latch reader_started{1};
+    std::atomic_bool run{true};
+    std::thread reader{[&] {
+        reader_started.count_down();
+        while (run.load(std::memory_order_relaxed)) {
+            index.BlockUntilSyncedToCurrentChain();
+            (void)index.FindTx(txid);
+        }
+    }};
+    reader_started.wait();
+
+    bool init_ok{true};
+    for (int i{0}; init_ok && i < 1000; ++i) {
+        index.Stop();
+        init_ok = index.Init();
+        std::this_thread::yield();
+    }
+
+    run.store(false, std::memory_order_relaxed);
+    reader.join();
+    index.Stop();
+    BOOST_REQUIRE(init_ok);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

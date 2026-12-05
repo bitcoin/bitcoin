@@ -110,8 +110,8 @@ bool BaseIndex::Init()
 
     // m_chainstate member gives indexing code access to node internals. It is
     // removed in followup https://github.com/bitcoin/bitcoin/pull/24230
-    m_chainstate = WITH_LOCK(::cs_main,
-                             return &m_chain->context()->chainman->ValidatedChainstate());
+    m_chainstate.store(WITH_LOCK(::cs_main,
+                                 return &m_chain->context()->chainman->ValidatedChainstate()));
     // Register to validation interface before setting the 'm_synced' flag, so that
     // callbacks are not missed once m_synced is true.
     m_chain->context()->validation_signals->RegisterValidationInterface(this);
@@ -119,14 +119,15 @@ bool BaseIndex::Init()
     const auto locator{GetDB().ReadBestBlock()};
 
     LOCK(cs_main);
-    CChain& index_chain = m_chainstate->m_chain;
+    Chainstate* const chainstate{m_chainstate.load()};
+    CChain& index_chain = chainstate->m_chain;
 
     if (locator.IsNull()) {
         SetBestBlockIndex(nullptr);
     } else {
         // Setting the best block to the locator's top block. If it is not part of the
         // best chain, we will rewind to the fork point during index sync
-        const CBlockIndex* locator_index{m_chainstate->m_blockman.LookupBlockIndex(locator.vHave.at(0))};
+        const CBlockIndex* locator_index{chainstate->m_blockman.LookupBlockIndex(locator.vHave.at(0))};
         if (!locator_index) {
             return InitError(Untranslated(strprintf("best block of %s not found. Please rebuild the index.", GetName())));
         }
@@ -177,7 +178,7 @@ bool BaseIndex::ProcessBlock(const CBlockIndex* pindex, const CBlock* block_data
 
     CBlock block;
     if (!block_data) { // disk lookup if block data wasn't provided
-        if (!m_chainstate->m_blockman.ReadBlock(block, *pindex)) {
+        if (!m_chainstate.load()->m_blockman.ReadBlock(block, *pindex)) {
             FatalErrorf("Failed to read block %s from disk",
                         pindex->GetBlockHash().ToString());
             return false;
@@ -187,7 +188,7 @@ bool BaseIndex::ProcessBlock(const CBlockIndex* pindex, const CBlock* block_data
 
     CBlockUndo block_undo;
     if (CustomOptions().connect_undo_data) {
-        if (pindex->nHeight > 0 && !m_chainstate->m_blockman.ReadBlockUndo(block_undo, *pindex)) {
+        if (pindex->nHeight > 0 && !m_chainstate.load()->m_blockman.ReadBlockUndo(block_undo, *pindex)) {
             FatalErrorf("Failed to read undo block data %s from disk",
                         pindex->GetBlockHash().ToString());
             return false;
@@ -222,7 +223,7 @@ void BaseIndex::Sync()
                 return;
             }
 
-            const CBlockIndex* pindex_next = WITH_LOCK(cs_main, return NextSyncBlock(pindex, m_chainstate->m_chain));
+            const CBlockIndex* pindex_next = WITH_LOCK(cs_main, return NextSyncBlock(pindex, m_chainstate.load()->m_chain));
             // If pindex_next is null, it means pindex is the chain tip, so
             // commit data indexed so far.
             if (!pindex_next) {
@@ -236,7 +237,7 @@ void BaseIndex::Sync()
                 // attached while m_synced is still false, and it would not be
                 // indexed.
                 LOCK(::cs_main);
-                pindex_next = NextSyncBlock(pindex, m_chainstate->m_chain);
+                pindex_next = NextSyncBlock(pindex, m_chainstate.load()->m_chain);
                 if (!pindex_next) {
                     m_synced = true;
                     break;
@@ -284,7 +285,7 @@ void BaseIndex::Commit()
         // persisted ahead of a chainstate it can no longer roll back to, which
         // would corrupt indexes with state (e.g. coinstatsindex).
         const CBlockIndex* index_tip = m_best_block_index.load();
-        const CBlockIndex* last_flushed = WITH_LOCK(::cs_main, return m_chainstate->GetLastFlushedBlock());
+        const CBlockIndex* last_flushed = WITH_LOCK(::cs_main, return m_chainstate.load()->GetLastFlushedBlock());
         if (!last_flushed || last_flushed->GetAncestor(index_tip->nHeight) != index_tip) {
             LogDebug(BCLog::COINDB, "Skipping commit, index is ahead of flushed chainstate (index height %d, last flush at height %d)",
                     index_tip->nHeight, last_flushed ? last_flushed->nHeight : -1);
@@ -312,7 +313,7 @@ bool BaseIndex::Rewind(const CBlockIndex* current_tip, const CBlockIndex* new_ti
     for (const CBlockIndex* iter_tip = current_tip; iter_tip != new_tip; iter_tip = iter_tip->pprev) {
         interfaces::BlockInfo block_info = kernel::MakeBlockInfo(iter_tip);
         if (CustomOptions().disconnect_data) {
-            if (!m_chainstate->m_blockman.ReadBlock(block, *iter_tip)) {
+            if (!m_chainstate.load()->m_blockman.ReadBlock(block, *iter_tip)) {
                 LogError("Failed to read block %s from disk",
                          iter_tip->GetBlockHash().ToString());
                 return false;
@@ -320,7 +321,7 @@ bool BaseIndex::Rewind(const CBlockIndex* current_tip, const CBlockIndex* new_ti
             block_info.data = &block;
         }
         if (CustomOptions().disconnect_undo_data && iter_tip->nHeight > 0) {
-            if (!m_chainstate->m_blockman.ReadBlockUndo(block_undo, *iter_tip)) {
+            if (!m_chainstate.load()->m_blockman.ReadBlockUndo(block_undo, *iter_tip)) {
                 return false;
             }
             block_info.undo_data = &block_undo;
@@ -407,7 +408,7 @@ void BaseIndex::ChainStateFlushed(const ChainstateRole& role, const CBlockLocato
     const CBlockIndex* locator_tip_index;
     {
         LOCK(cs_main);
-        locator_tip_index = m_chainstate->m_blockman.LookupBlockIndex(locator_tip_hash);
+        locator_tip_index = m_chainstate.load()->m_blockman.LookupBlockIndex(locator_tip_hash);
     }
 
     if (!locator_tip_index) {
@@ -448,7 +449,11 @@ bool BaseIndex::BlockUntilSyncedToCurrentChain() const
         // Skip the queue-draining stuff if we know we're caught up with
         // m_chain.Tip().
         LOCK(cs_main);
-        const CBlockIndex* chain_tip = m_chainstate->m_chain.Tip();
+        const Chainstate* chainstate = m_chainstate.load();
+        if (!m_synced || !chainstate) {
+            return false;
+        }
+        const CBlockIndex* chain_tip = chainstate->m_chain.Tip();
         const CBlockIndex* best_block_index = m_best_block_index.load();
         if (best_block_index->GetAncestor(chain_tip->nHeight) == chain_tip) {
             return true;
@@ -457,7 +462,7 @@ bool BaseIndex::BlockUntilSyncedToCurrentChain() const
 
     LogInfo("%s is catching up on block notifications", GetName());
     m_chain->context()->validation_signals->SyncWithValidationInterfaceQueue();
-    return true;
+    return m_synced;
 }
 
 void BaseIndex::Interrupt()
@@ -475,6 +480,9 @@ bool BaseIndex::StartBackgroundSync()
 
 void BaseIndex::Stop()
 {
+    m_synced = false;
+    m_init = false;
+
     if (m_chain->context()->validation_signals) {
         m_chain->context()->validation_signals->UnregisterValidationInterface(this);
     }
@@ -482,6 +490,9 @@ void BaseIndex::Stop()
     if (m_thread_sync.joinable()) {
         m_thread_sync.join();
     }
+
+    // Re-clear in case the sync thread finished and set m_synced = true before joining.
+    m_synced = false;
 }
 
 IndexSummary BaseIndex::GetSummary() const
@@ -501,12 +512,13 @@ IndexSummary BaseIndex::GetSummary() const
 
 void BaseIndex::SetBestBlockIndex(const CBlockIndex* block)
 {
-    assert(!m_chainstate->m_blockman.IsPruneMode() || AllowPrune());
+    Chainstate* const chainstate{m_chainstate.load()};
+    assert(!chainstate->m_blockman.IsPruneMode() || AllowPrune());
 
     if (AllowPrune()) {
         node::PruneLockInfo prune_lock;
         prune_lock.height_first = block ? block->nHeight : 0;
-        WITH_LOCK(::cs_main, m_chainstate->m_blockman.UpdatePruneLock(GetName(), prune_lock));
+        WITH_LOCK(::cs_main, chainstate->m_blockman.UpdatePruneLock(GetName(), prune_lock));
     }
 
     // Intentionally set m_best_block_index as the last step in this function,
