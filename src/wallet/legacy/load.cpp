@@ -16,9 +16,9 @@
 namespace wallet {
 namespace legacy_migration {
 
-static DBErrors LoadWalletFlags(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadWalletFlags(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
-    AssertLockHeld(pwallet->cs_wallet);
+    AssertLockHeld(pwallet->cs_legacy_wallet);
     uint64_t flags;
     if (batch.Read(DBKeys::FLAGS, flags)) {
         if (!pwallet->LoadWalletFlags(flags)) {
@@ -79,7 +79,7 @@ static LoadResult LoadRecords(LegacyWallet* pwallet, DatabaseBatch& batch, const
 
 static bool LoadHDChain(LegacyWallet* pwallet, DataStream& ssValue, std::string& strErr)
 {
-    LOCK(pwallet->cs_wallet);
+    LOCK(pwallet->cs_legacy_wallet);
     try {
         CHDChain chain;
         ssValue >> chain;
@@ -95,7 +95,7 @@ static bool LoadHDChain(LegacyWallet* pwallet, DataStream& ssValue, std::string&
 
 static bool LoadKey(LegacyWallet* pwallet, DataStream& ssKey, DataStream& ssValue, std::string& strErr)
 {
-    LOCK(pwallet->cs_wallet);
+    LOCK(pwallet->cs_legacy_wallet);
     try {
         CPubKey vchPubKey;
         ssKey >> vchPubKey;
@@ -158,7 +158,7 @@ static bool LoadKey(LegacyWallet* pwallet, DataStream& ssKey, DataStream& ssValu
 
 static bool LoadCryptedKey(LegacyWallet* pwallet, DataStream& ssKey, DataStream& ssValue, std::string& strErr)
 {
-    LOCK(pwallet->cs_wallet);
+    LOCK(pwallet->cs_legacy_wallet);
     try {
         CPubKey vchPubKey;
         ssKey >> vchPubKey;
@@ -202,9 +202,9 @@ static LoadResult LoadRecords(LegacyWallet* pwallet, DatabaseBatch& batch, const
     return LoadRecords(pwallet, batch, key, prefix, load_func);
 }
 
-static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
-    AssertLockHeld(pwallet->cs_wallet);
+    AssertLockHeld(pwallet->cs_legacy_wallet);
     DBErrors result = DBErrors::LOAD_OK;
 
     // Load HD Chain
@@ -399,14 +399,14 @@ static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& ba
     return result;
 }
 
-static DBErrors LoadAddressBookRecords(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadAddressBookRecords(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
-    AssertLockHeld(pwallet->cs_wallet);
+    AssertLockHeld(pwallet->cs_legacy_wallet);
     DBErrors result = DBErrors::LOAD_OK;
 
     // Load name record
     LoadResult name_res = LoadRecords(pwallet, batch, DBKeys::NAME,
-        [] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+        [] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet) {
         std::string strAddress;
         key >> strAddress;
         std::string label;
@@ -418,7 +418,7 @@ static DBErrors LoadAddressBookRecords(LegacyWallet* pwallet, DatabaseBatch& bat
 
     // Load purpose record
     LoadResult purpose_res = LoadRecords(pwallet, batch, DBKeys::PURPOSE,
-        [] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+        [] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet) {
         std::string strAddress;
         key >> strAddress;
         std::string purpose_str;
@@ -434,7 +434,7 @@ static DBErrors LoadAddressBookRecords(LegacyWallet* pwallet, DatabaseBatch& bat
 
     // Load destination data record
     LoadResult dest_res = LoadRecords(pwallet, batch, DBKeys::DESTDATA,
-        [] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+        [] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet) {
         std::string strAddress, strKey, strValue;
         key >> strAddress;
         key >> strKey;
@@ -462,7 +462,7 @@ static DBErrors LoadAddressBookRecords(LegacyWallet* pwallet, DatabaseBatch& bat
 
 static bool LoadEncryptionKey(LegacyWallet* pwallet, DataStream& ssKey, DataStream& ssValue, std::string& strErr)
 {
-    LOCK(pwallet->cs_wallet);
+    LOCK(pwallet->cs_legacy_wallet);
     try {
         // Master encryption key is loaded into only the wallet and not any of the ScriptPubKeyMans.
         unsigned int nID;
@@ -484,9 +484,9 @@ static bool LoadEncryptionKey(LegacyWallet* pwallet, DataStream& ssKey, DataStre
     return true;
 }
 
-static DBErrors LoadDecryptionKeys(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadDecryptionKeys(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
-    AssertLockHeld(pwallet->cs_wallet);
+    AssertLockHeld(pwallet->cs_legacy_wallet);
 
     // Load decryption key (mkey) records
     LoadResult mkey_res = LoadRecords(pwallet, batch, DBKeys::MASTER_KEY,
@@ -499,15 +499,15 @@ static DBErrors LoadDecryptionKeys(LegacyWallet* pwallet, DatabaseBatch& batch) 
     return mkey_res.m_result;
 }
 
-static DBErrors LoadTxRecords(LegacyWallet* pwallet, DatabaseBatch& batch, bool& any_unordered) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadTxRecords(LegacyWallet* pwallet, DatabaseBatch& batch, bool& any_unordered) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
-    AssertLockHeld(pwallet->cs_wallet);
+    AssertLockHeld(pwallet->cs_legacy_wallet);
     DBErrors result = DBErrors::LOAD_OK;
 
     // Load tx record
     any_unordered = false;
     LoadResult tx_res = LoadRecords(pwallet, batch, DBKeys::TX,
-        [&any_unordered] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+        [&any_unordered] (LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet) {
         DBErrors result = DBErrors::LOAD_OK;
         Txid hash;
         key >> hash;
@@ -536,9 +536,9 @@ static DBErrors LoadTxRecords(LegacyWallet* pwallet, DatabaseBatch& batch, bool&
     return result;
 }
 
-static DBErrors LoadWalletFromBDBRO(LegacyWallet* pwallet) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadWalletFromBDBRO(LegacyWallet* pwallet) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
-    AssertLockHeld(pwallet->cs_wallet);
+    AssertLockHeld(pwallet->cs_legacy_wallet);
     DBErrors result = DBErrors::LOAD_OK;
     bool any_unordered = false;
 
@@ -589,7 +589,7 @@ static DBErrors LoadWalletFromBDBRO(LegacyWallet* pwallet) EXCLUSIVE_LOCKS_REQUI
 
 static DBErrors PopulateWalletFromBDBRO(LegacyWallet *pwallet, bilingual_str& error)
 {
-    LOCK(pwallet->cs_wallet);
+    LOCK(pwallet->cs_legacy_wallet);
 
     DBErrors nLoadWalletRet = LoadWalletFromBDBRO(pwallet);
 
