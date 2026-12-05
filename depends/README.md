@@ -73,6 +73,18 @@ To build dependencies for the current arch+OS:
 
     make
 
+### openSUSE
+
+    zypper install cmake curl make patch
+
+Skip the following packages if you don't intend to use the GUI and will build with [`NO_QT=1`](#dependency-options):
+
+    zypper install bison gcc-c++ ninja pkgconf python3 xz
+
+To build dependencies for the current arch+OS:
+
+    make
+
 ## Configuring Bitcoin Core
 
 **When configuring Bitcoin Core, CMake by default will ignore the depends output.** In
