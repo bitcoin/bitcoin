@@ -107,7 +107,7 @@ if(MP_ENABLE_IWYU)
   endif()
 endif()
 
-if(MP_ENABLE_CLANG_TIDY OR MP_ENABLE_IWYU)
+if((MP_ENABLE_CLANG_TIDY OR MP_ENABLE_IWYU) AND DEFINED ENV{NIX_CFLAGS_COMPILE})
   # Workaround for nix from https://gitlab.kitware.com/cmake/cmake/-/issues/20912#note_793338
   # Nix injects header paths via $NIX_CFLAGS_COMPILE; CMake tags these as
   # CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES and omits them from the compile
@@ -198,6 +198,7 @@ target_link_libraries(multiprocess PUBLIC CapnProto::capnp)
 target_link_libraries(multiprocess PUBLIC CapnProto::capnp-rpc)
 target_link_libraries(multiprocess PUBLIC CapnProto::kj)
 target_link_libraries(multiprocess PUBLIC CapnProto::kj-async)
+target_link_libraries(multiprocess PUBLIC Threads::Threads)
 set_target_properties(multiprocess PROPERTIES
     PUBLIC_HEADER "${MP_PUBLIC_HEADERS}")
 install(TARGETS multiprocess EXPORT LibTargets
