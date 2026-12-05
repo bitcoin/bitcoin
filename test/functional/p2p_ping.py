@@ -103,6 +103,15 @@ class PingPongTest(BitcoinTestFramework):
         no_pong_node.send_and_ping(msg_pong(no_pong_node.last_message.pop('ping').nonce))
         self.check_peer_info(pingtime=ping_delay, minping=ping_delay, pingwait=None)
 
+        self.log.info('Check a negative roundtrip time via clock adjustment')
+        self.mock_forward(PING_INTERVAL + 1)
+        no_pong_node.wait_until(lambda: 'ping' in no_pong_node.last_message)
+        self.mock_forward(-10)
+        with self.nodes[0].assert_debug_log(['Timing mishap']):
+            no_pong_node.send_and_ping(msg_pong(no_pong_node.last_message.pop('ping').nonce))
+        # The old ping delay is retained
+        self.check_peer_info(pingtime=ping_delay, minping=ping_delay, pingwait=None)
+
         self.log.info('Check that peer is disconnected after ping timeout')
         assert 'ping' not in no_pong_node.last_message
         self.nodes[0].ping()
