@@ -221,17 +221,9 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
     SeedRandomStateForTest(SeedRand::ZEROS);
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
     FakeNodeClock clock{ConsumeTime(fuzzed_data_provider)};
-    const auto& node{g_setup->m_node};
-    Chainstate& chainstate{node.chainman->ActiveChainstate()};
 
     std::unique_ptr<legacy_migration::LegacyWallet> wallet_ptr{std::make_unique<legacy_migration::LegacyWallet>("", CreateMockableWalletDatabase())};
     legacy_migration::LegacyWallet& wallet{*wallet_ptr};
-    wallet.m_keypool_size = 1;
-    {
-        LOCK(wallet.cs_wallet);
-        wallet.UnsetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-        wallet.SetLastBlockProcessed(chainstate.m_chain.Height(), chainstate.m_chain.Tip()->GetBlockHash());
-    }
 
     auto& legacy_data{*wallet.GetOrCreateLegacyDataSPKM()};
 
