@@ -87,6 +87,8 @@ struct CoinFilterParams {
     // When true, filter unconfirmed coins by whether their
     // version's TRUCness matches what is set by CCoinControl.
     bool check_version_trucness{true};
+    // By default, skip outputs of PQSB locks. Their keys sign once, so they are only spent on request.
+    bool include_pqsb{false};
 };
 
 /**

@@ -19,6 +19,7 @@
 #include <wallet/context.h>
 #include <wallet/export.h>
 #include <wallet/migration.h>
+#include <wallet/pqsb.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/scan.h>
@@ -697,6 +698,8 @@ RPCMethod gethdkeys()
             const bool priv{options.exists("private") ? options["private"].get_bool() : false};
             if (priv) {
                 EnsureWalletIsUnlocked(*wallet);
+            } else if (HidesPQSBXpub(*wallet)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "This wallet has PQSB locks, whose secrets a quantum computer gets from the xpub of the HD key. It is only shown with the private keys.");
             }
 
             std::map<CExtPubKey, std::set<std::tuple<std::string, bool, bool>>> wallet_xpubs;
@@ -988,6 +991,9 @@ RPCMethod derivehdkey()
             // The RPC requires a hardened derivation step, so always unlock
             // the wallet.
             EnsureWalletIsUnlocked(*wallet);
+            if (!priv && HidesPQSBXpub(*wallet, path)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "The secrets of PQSB locks derive from the keys at this path, and a quantum computer gets them from the xpub. It is only shown with the private keys.");
+            }
 
             CExtPubKey xpub;
             if (!hdkey.isNull()) {
@@ -1058,6 +1064,7 @@ RPCMethod derivehdkey()
 }
 
 // addresses
+RPCMethod createpqsbaddress();
 RPCMethod getaddressinfo();
 RPCMethod getnewaddress();
 RPCMethod getrawchangeaddress();
@@ -1100,6 +1107,9 @@ RPCMethod bumpfee();
 RPCMethod psbtbumpfee();
 RPCMethod send();
 RPCMethod sendall();
+RPCMethod spendpqsb();
+RPCMethod getpqsbinfo();
+RPCMethod abortpqsb();
 RPCMethod walletprocesspsbt();
 RPCMethod walletcreatefundedpsbt();
 RPCMethod signrawtransactionwithwallet();
@@ -1128,6 +1138,7 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &backupwallet},
         {"wallet", &bumpfee},
         {"wallet", &psbtbumpfee},
+        {"wallet", &createpqsbaddress},
         {"wallet", &createwallet},
         {"wallet", &createwalletdescriptor},
         {"wallet", &derivehdkey},
@@ -1173,6 +1184,9 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &signrawtransactionwithwallet},
         {"wallet", &simulaterawtransaction},
         {"wallet", &sendall},
+        {"wallet", &spendpqsb},
+        {"wallet", &getpqsbinfo},
+        {"wallet", &abortpqsb},
         {"wallet", &unloadwallet},
         {"wallet", &walletcreatefundedpsbt},
 #ifdef ENABLE_EXTERNAL_SIGNER

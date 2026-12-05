@@ -14,6 +14,8 @@
 #include <wallet/walletutil.h>
 
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -73,6 +75,8 @@ extern const std::string KEYMETA;
 extern const std::string LAST_DECRYPTED_FEATURES;
 extern const std::string LAST_OPENED_FEATURES;
 extern const std::string LOCKED_UTXO;
+extern const std::string PQSB_NEXT;
+extern const std::string PQSB_SIG;
 extern const std::string MASTER_KEY;
 extern const std::string MINVERSION;
 extern const std::string NAME;
@@ -264,6 +268,13 @@ public:
 
     bool WriteLockedUTXO(const COutPoint& output);
     bool EraseLockedUTXO(const COutPoint& output);
+
+    //! Index of the next PQSB lock of a level that was not handed out.
+    bool WritePQSBNext(int level, uint32_t index);
+    bool ReadPQSBNext(int level, uint32_t& index);
+    //! The transactions that the key of a PQSB lock, or of any, has signed, by their hash without the signatures and the nonce.
+    bool WritePQSBSignature(const uint256& lock, const uint256& unsigned_hash, const CTransaction& tx);
+    std::optional<std::map<uint256, CTransactionRef>> ReadPQSBSignatures(const std::optional<uint256>& lock);
 
     bool WriteAddressPreviouslySpent(const CTxDestination& dest, bool previously_spent);
     bool WriteAddressReceiveRequest(const CTxDestination& dest, const std::string& id, const std::string& receive_request);

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <common/messages.h>
+#include <common/system.h>
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <key_io.h>
@@ -10,7 +11,10 @@
 #include <policy/policy.h>
 #include <policy/truc_policy.h>
 #include <rpc/rawtransaction_util.h>
+#include <random.h>
 #include <rpc/util.h>
+#include <script/pqsb.h>
+#include <script/pqsb_sign.h>
 #include <script/script.h>
 #include <util/hasher.h>
 #include <util/rbf.h>
@@ -19,6 +23,7 @@
 #include <wallet/coincontrol.h>
 #include <wallet/feebumper.h>
 #include <wallet/fees.h>
+#include <wallet/pqsb.h>
 #include <wallet/rpc/util.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
@@ -97,6 +102,18 @@ std::set<int> InterpretSubtractFeeFromOutputInstructions(const UniValue* sffo_in
     return sffo_set;
 }
 
+//! Index of the input that spends a PQSB lock of the wallet.
+static std::optional<unsigned int> FindPQSBInputOrThrow(const CWallet& wallet, const CMutableTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    std::vector<COutPoint> prevouts;
+    prevouts.reserve(tx.vin.size());
+    for (const CTxIn& txin : tx.vin) prevouts.push_back(txin.prevout);
+    const auto prevout{FindPQSBInput(wallet, prevouts)};
+    if (!prevout) throw JSONRPCError(RPC_INVALID_PARAMETER, util::ErrorString(prevout).original);
+    if (!*prevout) return {};
+    return static_cast<unsigned int>(std::ranges::find(prevouts, **prevout) - prevouts.begin());
+}
+
 static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const UniValue& options, CMutableTransaction& rawTx)
 {
     bool can_anti_fee_snipe = !options.exists("locktime");
@@ -114,6 +131,14 @@ static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const 
 
     // Make a blank psbt
     PartiallySignedTransaction psbtx(rawTx, /*version=*/2);
+
+    // The signature of a PQSB input sets the locktime, which the other signatures cover, so it comes first.
+    if (WITH_LOCK(pwallet->cs_wallet, return FindPQSBInputOrThrow(*pwallet, rawTx))) {
+        if (options.exists("locktime")) throw JSONRPCError(RPC_INVALID_PARAMETER, "The signature of a PQSB input chooses the locktime");
+        if (const auto pqsb{SignPQSB(*pwallet, psbtx, {.threads = GetNumCores()})}; !pqsb) {
+            throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(pqsb).original);
+        }
+    }
 
     // First fill transaction with our data without signing,
     // so external signers are not asked to sign more than once.
@@ -1316,6 +1341,31 @@ RPCMethod send()
     };
 }
 
+//! The fee rate of a transaction that is built without coin selection.
+static CFeeRate GetFeeRateOrThrow(const CWallet& wallet, const CCoinControl& coin_control)
+{
+    auto [fee_rate, fee_reason, returned_target] = GetMinimumFeeRate(wallet, coin_control);
+    // Do not, ever, assume that it's fine to change the fee rate if the user has explicitly
+    // provided one
+    if (coin_control.m_feerate && fee_rate > *coin_control.m_feerate) {
+        const auto feerate_format = FeeRateFormat::SAT_VB;
+        auto msg{strprintf("Fee rate (%s) is lower than the minimum fee rate setting (%s).",
+            coin_control.m_feerate->ToString(feerate_format),
+            fee_rate.ToString(feerate_format))};
+        if (fee_reason == FeeReason::REQUIRED) {
+            msg += strprintf("\nConsider modifying -mintxfee (%s) or -minrelaytxfee (%s).",
+                wallet.m_min_fee.ToString(feerate_format),
+                wallet.chain().relayMinFee().ToString(feerate_format));
+        }
+        throw JSONRPCError(RPC_INVALID_PARAMETER, msg);
+    }
+    if (fee_reason == FeeReason::FALLBACK && !wallet.m_allow_fallback_fee) {
+        // eventually allow a fallback fee
+        throw JSONRPCError(RPC_WALLET_ERROR, "Fee estimation failed. Fallbackfee is disabled. Wait a few blocks or enable -fallbackfee.");
+    }
+    return fee_rate;
+}
+
 RPCMethod sendall()
 {
     return RPCMethod{"sendall",
@@ -1476,28 +1526,10 @@ RPCMethod sendall()
 
             const bool rbf{options.exists("replaceable") ? options["replaceable"].get_bool() : pwallet->m_signal_rbf};
 
-            auto [fee_rate, fee_reason, returned_target] = GetMinimumFeeRate(*pwallet, coin_control);
-            // Do not, ever, assume that it's fine to change the fee rate if the user has explicitly
-            // provided one
-            if (coin_control.m_feerate && fee_rate > *coin_control.m_feerate) {
-                const auto feerate_format = FeeRateFormat::SAT_VB;
-                auto msg{strprintf("Fee rate (%s) is lower than the minimum fee rate setting (%s).",
-                    coin_control.m_feerate->ToString(feerate_format),
-                    fee_rate.ToString(feerate_format))};
-                if (fee_reason == FeeReason::REQUIRED) {
-                    msg += strprintf("\nConsider modifying -mintxfee (%s) or -minrelaytxfee (%s).",
-                        pwallet->m_min_fee.ToString(feerate_format),
-                        pwallet->chain().relayMinFee().ToString(feerate_format));
-                }
-                throw JSONRPCError(RPC_INVALID_PARAMETER, msg);
-            }
-            if (fee_reason == FeeReason::FALLBACK && !pwallet->m_allow_fallback_fee) {
-                // eventually allow a fallback fee
-                throw JSONRPCError(RPC_WALLET_ERROR, "Fee estimation failed. Fallbackfee is disabled. Wait a few blocks or enable -fallbackfee.");
-            }
+            const CFeeRate fee_rate{GetFeeRateOrThrow(*pwallet, coin_control)};
 
             CMutableTransaction rawTx{ConstructTransaction(options["inputs"], recipient_key_value_pairs, options["locktime"], rbf, coin_control.m_version)};
-            LOCK(pwallet->cs_wallet);
+            WAIT_LOCK(pwallet->cs_wallet, wallet_lock);
 
             CAmount total_input_value(0);
             bool send_max{options.exists("send_max") ? options["send_max"].get_bool() : false};
@@ -1544,6 +1576,8 @@ RPCMethod sendall()
                     total_input_value += output.txout.nValue;
                 }
             }
+
+            const bool pqsb_input{FindPQSBInputOrThrow(*pwallet, rawTx).has_value()};
 
             std::vector<COutPoint> outpoints_spent;
             outpoints_spent.reserve(rawTx.vin.size());
@@ -1627,7 +1661,273 @@ RPCMethod sendall()
                 }
             }
 
+            if (!pqsb_input) return FinishTransaction(pwallet, options, rawTx);
+            // Signing a PQSB input takes long.
+            REVERSE_LOCK(wallet_lock, pwallet->cs_wallet);
             return FinishTransaction(pwallet, options, rawTx);
+        }
+    };
+}
+
+RPCMethod spendpqsb()
+{
+    return RPCMethod{"spendpqsb",
+        "Spend outputs of PQSB locks, see createpqsbaddress, each with a transaction of its own.\n"
+        "The signature of a lock is found by a search that grows with its level, which getpqsbinfo reports and\n"
+        "abortpqsb stops. The call returns when the transactions are signed and sent. If it fails in a search,\n"
+        "the transactions before that one have been sent. The key of a lock should sign one transaction only,\n"
+        "so a fee can only be bumped by spending an output of the transaction.\n",
+        {
+            {"inputs", RPCArg::Type::ARR, RPCArg::Optional::NO, "The outputs to spend. A transaction can spend one of them, because its nonce has to solve the lock.",
+                {
+                    {"", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "",
+                        {
+                            {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The transaction id"},
+                            {"vout", RPCArg::Type::NUM, RPCArg::Optional::NO, "The output number"},
+                        },
+                    },
+                },
+            },
+            {"recipients", RPCArg::Type::ARR, RPCArg::Optional::NO, "The destinations of every transaction. Each address may only appear once.\n"
+                "Exactly one address has to appear without an amount. It receives what is left after the fee.\n",
+                {
+                    {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "A bitcoin address which receives the unspecified amount."},
+                    {"", RPCArg::Type::OBJ_USER_KEYS, RPCArg::Optional::OMITTED, "",
+                        {
+                            {"address", RPCArg::Type::AMOUNT, RPCArg::Optional::NO, "A key-value pair. The key (string) is the bitcoin address, the value (float or string) is the amount in " + CURRENCY_UNIT + ""},
+                        },
+                    },
+                },
+            },
+            {"fee_rate", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"not set, fall back to wallet fee estimation"}, "Specify a fee rate in " + CURRENCY_ATOM + "/vB."},
+            {"options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "",
+                {
+                    {"threads", RPCArg::Type::NUM, RPCArg::DefaultHint{"number of cores"}, "The number of threads to search with, at most the number of cores"},
+                    {"allow_key_reuse", RPCArg::Type::BOOL, RPCArg::Default{false}, "Sign although the key of the lock has signed another transaction.\n"
+                        "With two signatures of a key a forgery of either is much easier."},
+                    {"nonce_output", RPCArg::Type::BOOL, RPCArg::Default{false}, "Add an OP_RETURN output for the nonce that the search varies.\n"
+                        "By default the nonce is the locktime and the sequence number of the input."},
+                },
+                RPCArgOptions{.oneline_description = "options"}},
+        },
+        RPCResult{
+            RPCResult::Type::ARR, "", "The transactions in the order of the inputs",
+            {
+                {RPCResult::Type::OBJ, "", "",
+                {
+                    {RPCResult::Type::STR_HEX, "txid", "The transaction id of the spend"},
+                    {RPCResult::Type::NUM, "nonces", "The number of nonces that the search tried"},
+                }},
+            }
+        },
+        RPCExamples{""
+        "\nSend all of an output to one address with a fee rate of 2 " + CURRENCY_ATOM + "/vB\n"
+        + HelpExampleCli("spendpqsb", "'[{\"txid\":\"mytxid\",\"vout\":0}]' '[\"" + EXAMPLE_ADDRESS[0] + "\"]' 2\n") +
+        "Send 0.25 " + CURRENCY_UNIT + " to one address and the rest to another\n"
+        + HelpExampleCli("spendpqsb", "'[{\"txid\":\"mytxid\",\"vout\":0}]' '[{\"" + EXAMPLE_ADDRESS[1] + "\": 0.25}, \"" + EXAMPLE_ADDRESS[0] + "\"]'\n")
+        },
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+        {
+            std::shared_ptr<CWallet> const pwallet{GetWalletForJSONRPCRequest(request)};
+            if (!pwallet) return UniValue::VNULL;
+            // Make sure the results are valid at least up to the most recent block
+            // the user could have gotten from another RPC command prior to now
+            pwallet->BlockUntilSyncedToCurrentChain();
+
+            const UniValue options{request.params[3].isNull() ? UniValue::VOBJ : request.params[3]};
+            RPCTypeCheckObj(options,
+                {
+                    {"threads", UniValueType(UniValue::VNUM)},
+                    {"allow_key_reuse", UniValueType(UniValue::VBOOL)},
+                    {"nonce_output", UniValueType(UniValue::VBOOL)},
+                },
+                /*fAllowNull=*/true, /*fStrict=*/true);
+            const PQSBSignOptions sign_options{
+                .threads = options.exists("threads") ? options["threads"].getInt<int>() : GetNumCores(),
+                .allow_key_reuse = options.exists("allow_key_reuse") && options["allow_key_reuse"].get_bool(),
+                .output_nonce = options.exists("nonce_output") && options["nonce_output"].get_bool(),
+            };
+            if (sign_options.threads < 1 || sign_options.threads > GetNumCores()) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid number of threads");
+
+            std::vector<COutPoint> outpoints;
+            outpoints.reserve(request.params[0].size());
+            for (const UniValue& input : request.params[0].getValues()) {
+                outpoints.emplace_back(Txid::FromUint256(ParseHashO(input, "txid")), input.find_value("vout").getInt<uint32_t>());
+            }
+            if (outpoints.empty() || std::set<COutPoint>{outpoints.begin(), outpoints.end()}.size() != outpoints.size()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Must provide inputs, each of them once");
+            }
+
+            std::optional<CTxDestination> remainder_dest;
+            UniValue outputs{UniValue::VARR};
+            for (const UniValue& recipient : request.params[1].getValues()) {
+                if (!recipient.isStr()) {
+                    outputs.push_back(recipient);
+                    continue;
+                }
+                if (remainder_dest) break;
+                remainder_dest = DecodeDestination(recipient.get_str());
+                UniValue output{UniValue::VOBJ};
+                output.pushKV(recipient.get_str(), 0);
+                outputs.push_back(std::move(output));
+            }
+            if (!remainder_dest || outputs.size() != request.params[1].size()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Must provide exactly one address without a specified amount");
+            }
+
+            CCoinControl coin_control;
+            SetFeeEstimateMode(*pwallet, coin_control, /*conf_target=*/NullUniValue, /*estimate_mode=*/NullUniValue, request.params[2], /*override_min_fee=*/false);
+            const CFeeRate fee_rate{GetFeeRateOrThrow(*pwallet, coin_control)};
+
+            // Nothing is signed before all transactions are found to be possible.
+            std::vector<CMutableTransaction> txs;
+            txs.reserve(outpoints.size());
+            for (const COutPoint& outpoint : outpoints) {
+                // A replacement would need another signature, so do not signal for it.
+                CMutableTransaction tx{ConstructTransaction(UniValue::VARR, outputs, /*locktime=*/NullUniValue, /*rbf=*/false, coin_control.m_version)};
+                tx.vin.emplace_back(outpoint, CScript{}, CTxIn::MAX_SEQUENCE_NONFINAL);
+                if (sign_options.output_nonce) tx.vout.emplace_back(0, pqsb::NonceScript());
+                {
+                    LOCK(pwallet->cs_wallet);
+                    EnsureWalletIsUnlocked(*pwallet);
+
+                    const CWalletTx* wtx{pwallet->GetWalletTx(outpoint.hash)};
+                    if (!wtx || outpoint.n >= wtx->GetTx()->vout.size() || pwallet->IsSpent(outpoint) || pwallet->GetTxDepthInMainChain(*wtx) < 1 || pwallet->IsTxImmatureCoinBase(*wtx)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Input not available. UTXO (%s:%d) is not a confirmed and spendable output of this wallet.", outpoint.hash.ToString(), outpoint.n));
+                    }
+                    const CTxOut spent{wtx->GetTx()->vout[outpoint.n]};
+                    const auto provider{pwallet->GetSolvingProvider(spent.scriptPubKey)};
+                    const auto lock{provider ? GetPQSBLock(*provider, spent.scriptPubKey) : std::nullopt};
+                    if (!lock) throw JSONRPCError(RPC_INVALID_PARAMETER, "The output does not belong to a PQSB lock of this wallet");
+
+                    // To the unsigned transaction the marker and flag are added, and the witness with its item count and its script.
+                    const int64_t weight{GetTransactionWeight(CTransaction{tx}) + 2 + 1 + lock->params.MaxWitnessSize() + static_cast<int64_t>(GetSerializeSize(pqsb::BuildScript(*lock)))};
+                    const int64_t vsize{GetVirtualTransactionSize(weight, 0, 0)};
+                    const CAmount fee{fee_rate.GetFee(vsize)};
+                    if (fee > pwallet->m_max_tx_fee) {
+                        throw JSONRPCError(RPC_WALLET_ERROR, TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED).original);
+                    }
+                    if (fee > pwallet->m_max_tx_fee_rate.GetFee(vsize)) {
+                        throw JSONRPCError(RPC_WALLET_ERROR, TransactionErrorString(TransactionError::MAX_FEE_RATE_EXCEEDED).original);
+                    }
+
+                    CAmount remainder{spent.nValue - fee};
+                    for (const CTxOut& out : tx.vout) remainder -= out.nValue;
+                    if (remainder < 0) {
+                        throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Insufficient funds for fees after creating specified outputs.");
+                    }
+                    for (CTxOut& out : tx.vout) {
+                        CTxDestination dest;
+                        if (ExtractDestination(out.scriptPubKey, dest) && dest == *remainder_dest) out.nValue = remainder;
+                        if (IsDust(out, pwallet->chain().relayDustFee())) {
+                            throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, strprintf("Output amount to %s is below dust threshold.", EncodeDestination(dest)));
+                        }
+                    }
+
+                    FastRandomContext rng_fast;
+                    if (sign_options.output_nonce) DiscourageFeeSniping(tx, rng_fast, pwallet->chain(), pwallet->GetLastBlockHash(), pwallet->GetLastBlockHeight());
+                }
+                txs.push_back(std::move(tx));
+            }
+
+            UniValue result{UniValue::VARR};
+            for (CMutableTransaction& tx : txs) {
+                const auto spend{SpendPQSB(*pwallet, std::move(tx), sign_options)};
+                if (!spend) throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(spend).original);
+
+                UniValue entry{UniValue::VOBJ};
+                entry.pushKV("txid", spend->tx->GetHash().GetHex());
+                entry.pushKV("nonces", spend->tries);
+                result.push_back(std::move(entry));
+            }
+            return result;
+        }
+    };
+}
+
+RPCMethod getpqsbinfo()
+{
+    return RPCMethod{
+        "getpqsbinfo",
+        "Return the searches for the signature of a PQSB lock that run in the wallet.\n"
+        "They are started by spendpqsb, send, sendall and walletprocesspsbt, which return when their search ends.\n",
+        {},
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::ARR, "signing", "",
+                {
+                    {RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR_HEX, "txid", "The transaction id of the output that is spent"},
+                        {RPCResult::Type::NUM, "vout", "The output number"},
+                        {RPCResult::Type::NUM, "nonces", "The number of nonces tried so far"},
+                        {RPCResult::Type::NUM, "duration", "The time since the start of the search in seconds"},
+                    }},
+                }},
+                {RPCResult::Type::ARR, "signed", "The transactions that keys of locks have signed and that the wallet does not have, for\n"
+                                                 "example because the result of a call was lost. The lock signs none but these.",
+                {
+                    {RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR_HEX, "txid", "The transaction id"},
+                        {RPCResult::Type::STR_HEX, "hex", "The transaction, in which other inputs may not be signed"},
+                    }},
+                }},
+            }
+        },
+        RPCExamples{HelpExampleCli("getpqsbinfo", "") + HelpExampleRpc("getpqsbinfo", "")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+        {
+            const std::shared_ptr<const CWallet> pwallet{GetWalletForJSONRPCRequest(request)};
+            if (!pwallet) return UniValue::VNULL;
+
+            UniValue signing{UniValue::VARR};
+            for (const PQSBSearch& search : GetPQSBSearches(*pwallet)) {
+                UniValue entry{UniValue::VOBJ};
+                entry.pushKV("txid", search.prevout.hash.GetHex());
+                entry.pushKV("vout", search.prevout.n);
+                entry.pushKV("nonces", search.nonces);
+                entry.pushKV("duration", search.duration.count());
+                signing.push_back(std::move(entry));
+            }
+            UniValue signed_txs{UniValue::VARR};
+            for (const CTransactionRef& tx : GetPQSBSignatures(*pwallet)) {
+                UniValue entry{UniValue::VOBJ};
+                entry.pushKV("txid", tx->GetHash().GetHex());
+                entry.pushKV("hex", EncodeHexTx(*tx));
+                signed_txs.push_back(std::move(entry));
+            }
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("signing", std::move(signing));
+            result.pushKV("signed", std::move(signed_txs));
+            return result;
+        }
+    };
+}
+
+RPCMethod abortpqsb()
+{
+    return RPCMethod{
+        "abortpqsb",
+        "Stop the searches for the signature of a PQSB lock that run in the wallet, see getpqsbinfo.\n"
+        "The calls that started them fail. No signature was made, so the locks can sign another time.\n",
+        {},
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::NUM, "aborted", "The number of searches that were stopped"},
+            }
+        },
+        RPCExamples{HelpExampleCli("abortpqsb", "") + HelpExampleRpc("abortpqsb", "")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+        {
+            const std::shared_ptr<const CWallet> pwallet{GetWalletForJSONRPCRequest(request)};
+            if (!pwallet) return UniValue::VNULL;
+
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("aborted", AbortPQSBSearches(*pwallet));
+            return result;
         }
     };
 }
@@ -1666,7 +1966,7 @@ RPCMethod walletprocesspsbt()
                 },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
 {
-    const std::shared_ptr<const CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    const std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
 
     const CWallet& wallet{*pwallet};
@@ -1691,6 +1991,11 @@ RPCMethod walletprocesspsbt()
     bool complete = true;
 
     if (sign) EnsureWalletIsUnlocked(*pwallet);
+
+    // The signature of a PQSB input sets the locktime, which the other signatures cover, so it comes first.
+    if (const auto pqsb{sign ? SignPQSB(*pwallet, psbtx, {.threads = GetNumCores()}) : std::optional<uint64_t>{}}; !pqsb) {
+        throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(pqsb).original);
+    }
 
     const auto err{wallet.FillPSBT(psbtx, {.sign = sign, .sighash_type = nHashType, .finalize = finalize, .bip32_derivs = bip32derivs}, complete)};
     if (err) {

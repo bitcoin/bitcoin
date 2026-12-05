@@ -45,6 +45,8 @@ const std::string KEY{"key"};
 const std::string LAST_DECRYPTED_FEATURES{"lastdecryptedfeatures"};
 const std::string LAST_OPENED_FEATURES{"lastopenedfeatures"};
 const std::string LOCKED_UTXO{"lockedutxo"};
+const std::string PQSB_NEXT{"pqsbnext"};
+const std::string PQSB_SIG{"pqsbsig"};
 const std::string MASTER_KEY{"mkey"};
 const std::string MINVERSION{"minversion"};
 const std::string NAME{"name"};
@@ -306,6 +308,46 @@ bool WalletBatch::WriteLockedUTXO(const COutPoint& output)
 bool WalletBatch::EraseLockedUTXO(const COutPoint& output)
 {
     return EraseIC(std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(output.hash, output.n)));
+}
+
+bool WalletBatch::WritePQSBNext(int level, uint32_t index)
+{
+    return WriteIC(std::make_pair(DBKeys::PQSB_NEXT, level), index);
+}
+
+bool WalletBatch::ReadPQSBNext(int level, uint32_t& index)
+{
+    return m_batch->Read(std::make_pair(DBKeys::PQSB_NEXT, level), index);
+}
+
+bool WalletBatch::WritePQSBSignature(const uint256& lock, const uint256& unsigned_hash, const CTransaction& tx)
+{
+    return WriteIC(std::make_pair(DBKeys::PQSB_SIG, std::make_pair(lock, unsigned_hash)), TX_WITH_WITNESS(tx));
+}
+
+std::optional<std::map<uint256, CTransactionRef>> WalletBatch::ReadPQSBSignatures(const std::optional<uint256>& lock)
+{
+    DataStream prefix, key, value;
+    prefix << DBKeys::PQSB_SIG;
+    if (lock) prefix << *lock;
+    const auto cursor{m_batch->GetNewPrefixCursor(prefix)};
+    if (!cursor) return {};
+    std::map<uint256, CTransactionRef> signatures;
+    try {
+        while (true) {
+            const auto status{cursor->Next(key, value)};
+            if (status == DatabaseCursor::Status::DONE) return signatures;
+            if (status == DatabaseCursor::Status::FAIL) return {};
+            std::string type;
+            uint256 record_lock, unsigned_hash;
+            CTransactionRef tx;
+            key >> type >> record_lock >> unsigned_hash;
+            value >> TX_WITH_WITNESS(tx);
+            signatures.emplace(unsigned_hash, std::move(tx));
+        }
+    } catch (const std::exception&) {
+        return {};
+    }
 }
 
 bool LoadKey(CWallet* pwallet, DataStream& ssKey, DataStream& ssValue, std::string& strErr)
