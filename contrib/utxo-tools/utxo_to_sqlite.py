@@ -132,10 +132,16 @@ def main():
     txid_reverse = (args.txid != 'raw')
 
     # create database table
-    txid_fmt = "TEXT" if txid_hex else "BLOB"
-    spk_fmt = "TEXT" if spk_hex else "BLOB"
+    # Use a fixed whitelist of fully literal DDL statements (no string
+    # interpolation/concatenation of column types) to avoid any SQL injection risk.
+    CREATE_TABLE_STATEMENTS = {
+        (True, True): "CREATE TABLE utxos(txid TEXT, vout INT, value INT, coinbase INT, height INT, scriptpubkey TEXT)",
+        (True, False): "CREATE TABLE utxos(txid TEXT, vout INT, value INT, coinbase INT, height INT, scriptpubkey BLOB)",
+        (False, True): "CREATE TABLE utxos(txid BLOB, vout INT, value INT, coinbase INT, height INT, scriptpubkey TEXT)",
+        (False, False): "CREATE TABLE utxos(txid BLOB, vout INT, value INT, coinbase INT, height INT, scriptpubkey BLOB)",
+    }
     con = sqlite3.connect(args.outfile)
-    con.execute(f"CREATE TABLE utxos(txid {txid_fmt}, vout INT, value INT, coinbase INT, height INT, scriptpubkey {spk_fmt})")
+    con.execute(CREATE_TABLE_STATEMENTS[(txid_hex, spk_hex)])
 
     # read metadata (magic bytes, version, network magic, block hash, UTXO count)
     f = open(args.infile, 'rb')
