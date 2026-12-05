@@ -1,6 +1,6 @@
-# Copyright (c) 2025-present The Bitcoin Core developers
+# Copyright (c) 2025 The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
-# file COPYING or https://opensource.org/license/mit/.
+# file COPYING or https://opensource.org/license/mit.
 
 include(ts_files.cmake)
 

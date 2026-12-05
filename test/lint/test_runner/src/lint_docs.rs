@@ -10,9 +10,11 @@ use crate::util::{check_output, get_pathspecs_default_excludes, get_subtrees, gi
 
 fn has_copyright_header(file: &str) -> bool {
     let text = fs::read_to_string(file).expect("File should be readable");
-    let mut lines = text
-        .lines()
-        .map(|line| line.trim_start_matches("// ").trim_start_matches("# "));
+    let mut lines = text.lines().map(|line| {
+        line.trim_start_matches("// ")
+            .trim_start_matches("# ")
+            .trim_start_matches(";; ")
+    });
 
     lines
         .find(|line| line.starts_with("Copyright") && line.ends_with("The Bitcoin Core developers"))
@@ -32,11 +34,16 @@ pub fn lint_copyright_doc() -> LintResult {
                 "ls-files",
                 "--full-name",
                 "--",
-                "*.py",
+                "*.cmake",
                 "*.cpp",
                 "*.h",
-                "*.sh",
+                "*.mm",
+                "*.py",
+                "*.rc",
                 "*.rs",
+                "*.scm",
+                "*.sh",
+                "*CMakeLists.txt",
             ])
             .args(get_pathspecs_default_excludes())
             .args([
@@ -50,6 +57,8 @@ pub fn lint_copyright_doc() -> LintResult {
                 ":(exclude)test/functional/test_framework/authproxy.py",
                 // Empty Python package marker files.
                 ":(exclude,glob)**/__init__.py",
+                // Generated file.
+                ":(exclude)src/qt/locale/ts_files.cmake",
             ]),
     )
     .expect("Git should be callable");
