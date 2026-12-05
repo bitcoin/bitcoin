@@ -2800,7 +2800,7 @@ bool Chainstate::FlushStateToDisk(
                 const int lock_height{prune_lock.second.height_first - PRUNE_LOCK_BUFFER - 1};
                 last_prune = std::max(1, std::min(last_prune, lock_height));
                 if (last_prune == lock_height) {
-                    limiting_lock = prune_lock.first;
+                    limiting_lock = prune_lock.first.name;
                 }
             }
 
@@ -3048,7 +3048,7 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
             if (prune_lock.second.height_first <= max_height_first) continue;
 
             prune_lock.second.height_first = max_height_first;
-            LogDebug(BCLog::PRUNE, "%s prune lock moved back to %d\n", prune_lock.first, max_height_first);
+            LogDebug(BCLog::PRUNE, "%s prune lock moved back to %d\n", prune_lock.first.name, max_height_first);
         }
     }
 
