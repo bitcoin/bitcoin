@@ -1592,6 +1592,8 @@ private:
 
     void DeleteNode(CNode* pnode);
 
+    size_t GetNodeCountLocked(ConnectionDirection) const EXCLUSIVE_LOCKS_REQUIRED(m_nodes_mutex);
+
     NodeId GetNewNodeId();
 
     /** (Try to) send data from node's vSendMsg. Returns (bytes_sent, data_left). */
