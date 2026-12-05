@@ -18,6 +18,7 @@
 #include <util/threadnames.h>
 #include <util/vector.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -132,11 +133,11 @@ std::vector<uint256> CCoinsViewDB::GetHeadBlocks() const {
     return vhashHeadBlocks;
 }
 
-void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block_hash)
+void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256& block_hash)
 {
     CDBBatch batch(*m_db);
     size_t count = 0;
-    const size_t dirty_count{cursor.GetDirtyCount()};
+    const size_t dirty_count{cursor.GetDirtyCount() + spents.size()};
     assert(!block_hash.IsNull());
 
     uint256 old_tip = GetBestBlock();
@@ -154,7 +155,7 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block
 
     if (dirty_count > WARN_FLUSH_COINS_COUNT) LogWarning("Flushing large (%d entries) UTXO set to disk, it may take several minutes", dirty_count);
     LOG_TIME_MILLIS_WITH_CATEGORY(strprintf("write coins cache to disk (%d out of %d cached coins)",
-        dirty_count, cursor.GetTotalCount()), BCLog::BENCH);
+        dirty_count, cursor.GetTotalCount() + spents.size()), BCLog::BENCH);
 
     // In the first batch, mark the database as being in the middle of a
     // transition from old_tip to block_hash.
@@ -163,17 +164,7 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block
     batch.Erase(DB_BEST_BLOCK);
     batch.Write(DB_HEAD_BLOCKS, Vector(block_hash, old_tip));
 
-    for (auto it{cursor.Begin()}; it != cursor.End();) {
-        if (it->second.IsDirty()) {
-            CoinEntry entry(&it->first);
-            if (it->second.coin.IsSpent()) {
-                batch.Erase(entry);
-            } else {
-                batch.Write(entry, it->second.coin);
-            }
-        }
-        count++;
-        it = cursor.NextAndMaybeErase(*it);
+    auto try_write_batch{[this, &batch]() -> void {
         if (batch.ApproximateSize() > m_options.batch_write_bytes) {
             LogDebug(BCLog::COINDB, "Writing partial batch of %.2f MiB\n", batch.ApproximateSize() / double(1_MiB));
 
@@ -187,6 +178,34 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block
                 }
             }
         }
+    }};
+
+    // The caller guarantees no outpoint here also has a cursor entry (see
+    // CCoinsView::BatchWrite), so this loop's order relative to the cursor
+    // loop below is immaterial.
+    for (const COutPoint& outpoint : spents) {
+        CoinEntry entry(&outpoint);
+        batch.Erase(entry);
+        count++;
+        try_write_batch();
+    }
+
+    for (auto it{cursor.Begin()}; it != cursor.End();) {
+        // The caller should ensure spent coins don't exist in both places.
+        if constexpr (G_ABORT_ON_FAILED_ASSUME) {
+            Assume(!std::binary_search(spents.begin(), spents.end(), it->first));
+        }
+        if (it->second.IsDirty()) {
+            CoinEntry entry(&it->first);
+            if (it->second.coin.IsSpent()) {
+                batch.Erase(entry);
+            } else {
+                batch.Write(entry, it->second.coin);
+            }
+        }
+        count++;
+        it = cursor.NextAndMaybeErase(*it);
+        try_write_batch();
     }
 
     // In the last batch, mark the database as consistent with block_hash again.
