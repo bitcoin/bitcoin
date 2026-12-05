@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+# Copyright (c) The Bitcoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""Test creating and spending PQSB locks with the wallet."""
+
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+import re
+
+from test_framework.descriptors import descsum_create
+from test_framework.messages import COIN
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import (
+    assert_equal,
+    assert_greater_than_or_equal,
+    assert_raises_rpc_error,
+)
+from test_framework.wallet_util import WalletUnlock
+
+# The weakest lock, which takes about ten nonces to sign.
+LEVEL = 56
+# Number of locks that a wallet has beyond those that it handed out.
+LOOKAHEAD = 20
+FEE_RATE = 10
+
+
+def spend_lock(wallet, coin, recipients, **kwargs):
+    """Spend one output of a lock."""
+    return wallet.spendpqsb([{"txid": coin[0], "vout": coin[1]}], recipients, **kwargs)["transactions"][0]
+
+
+class WalletPQSBTest(BitcoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 1
+        # The spends have to be standard.
+        self.extra_args = [["-acceptnonstdtxn=0", "-deprecatedrpc=encryptwallet"]]
+
+    def skip_test_if_missing_module(self):
+        self.skip_if_no_wallet()
+
+    def fund_lock(self, wallet, amounts=(1,)):
+        address = wallet.createpqsbaddress(level=LEVEL)["address"]
+        for amount in amounts:
+            self.funder.sendtoaddress(address, amount)
+        self.generate(self.nodes[0], 1)
+        return [(utxo["txid"], utxo["vout"]) for utxo in wallet.listunspent(addresses=[address])]
+
+    def lock_count(self, wallet, params="59,"):
+        """Number of locks that a wallet has, by default those of the level of the test."""
+        return len([desc for desc in wallet.listdescriptors()["descriptors"] if desc["desc"].startswith(f"wsh(pqsb({params}")])
+
+    def wallet_file(self, wallet):
+        backup = self.nodes[0].datadir_path / "file.bak"
+        wallet.backupwallet(backup)
+        return backup.read_bytes()
+
+    def check_nonce(self, decoded):
+        """The search for the signature of a lock chose the locktime and the sequence number of its input."""
+        assert 500_000_000 <= decoded["locktime"] < 500_000_000 + 2**29
+        # The other inputs have one of the two sequence numbers that the wallet uses.
+        assert_equal(len([txin for txin in decoded["vin"] if 2**31 <= txin["sequence"] < 0xfffffffd]), 1)
+        assert "nulldata" not in [txout["scriptPubKey"]["type"] for txout in decoded["vout"]]
+
+    def run_test(self):
+        node = self.nodes[0]
+        self.funder = node.get_wallet_rpc(self.default_wallet_name)
+        node.createwallet("pqsb")
+        wallet = node.get_wallet_rpc("pqsb")
+        dest = self.funder.getnewaddress()
+
+        self.log.info("Create a lock and pay to its address")
+        assert_raises_rpc_error(-8, "Invalid level 81", wallet.createpqsbaddress, level=81)
+        address = wallet.createpqsbaddress(label="lock", level=LEVEL)["address"]
+        info = wallet.getaddressinfo(address)
+        assert info["ismine"] and info["solvable"]
+        assert info["parent_desc"].startswith("wsh(pqsb(59,")
+        assert_equal(info["labels"], ["lock"])
+        # A backup from now on has the locks of the next addresses, also those of the other five levels.
+        assert_equal(self.lock_count(wallet), 1 + LOOKAHEAD)
+        assert_equal(self.lock_count(wallet, params=""), 6 * (1 + LOOKAHEAD))
+        assert_equal(list(wallet.getaddressesbylabel("lock")), [address])
+        assert_equal(wallet.listlabels(), ["lock"])
+        self.funder.sendtoaddress(address, 1)
+        self.generate(node, 1)
+        utxo = wallet.listunspent()[0]
+        assert_equal(utxo["address"], address)
+        assert_equal(wallet.getbalance(), 1)
+
+        self.log.info("Calls at the same time get a lock each")
+
+        def create(_):
+            connection = node.create_new_rpc_connection()
+            return (connection("-rpcwallet=pqsb") if node.use_cli else connection / "wallet/pqsb").createpqsbaddress(level=LEVEL)["address"]
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            assert_equal(len(set(executor.map(create, range(8)))), 8)
+        assert_equal(self.lock_count(wallet), 9 + LOOKAHEAD)
+
+        self.log.info("The lock is only spent on request")
+        assert_raises_rpc_error(-6, "Insufficient funds", wallet.sendtoaddress, dest, 0.5)
+        assert_raises_rpc_error(-6, "Total value of UTXO pool too low", wallet.sendall, [dest])
+
+        self.log.info("Spend the lock to an address and to a new lock for the rest")
+        # The wallet file has the number of the next lock.
+        wallet.unloadwallet()
+        node.loadwallet("pqsb")
+        change = wallet.createpqsbaddress(level=LEVEL)["address"]
+        assert change != address
+        assert_equal(self.lock_count(wallet), 10 + LOOKAHEAD)
+        spend_args = [utxo["txid"], utxo["vout"]]
+        for recipients in [[{dest: 0.25}], [dest, change]]:
+            assert_raises_rpc_error(-8, "Must provide exactly one address without a specified amount", spend_lock, wallet, spend_args, recipients)
+        for threads in [0, 100_000]:
+            assert_raises_rpc_error(-8, "Invalid number of threads", spend_lock, wallet, spend_args, [dest], threads=threads)
+        assert_raises_rpc_error(-6, "Insufficient funds for fees", spend_lock, wallet, spend_args, [{dest: 1}, change])
+        assert_raises_rpc_error(-6, "below dust threshold", spend_lock, wallet, spend_args, [{dest: 0.000001}, change])
+        funder_utxo = self.funder.listunspent()[0]
+        assert_raises_rpc_error(-8, "does not belong to a PQSB lock", spend_lock, self.funder, (funder_utxo["txid"], funder_utxo["vout"]), [dest])
+
+        spend = spend_lock(wallet, spend_args, [{dest: 0.25}, change], fee_rate=FEE_RATE, threads=2)
+        assert_greater_than_or_equal(spend["nonces"], 1)
+        tx = wallet.gettransaction(txid=spend["txid"], verbose=True)
+        entry = node.getmempoolentry(spend["txid"])
+        # The fee is for the largest signature, which is a few bytes larger than most.
+        assert_greater_than_or_equal(entry["fees"]["base"] * COIN, entry["vsize"] * FEE_RATE)
+        assert_greater_than_or_equal((entry["vsize"] + 6) * FEE_RATE, entry["fees"]["base"] * COIN)
+        outputs = tx["decoded"]["vout"]
+        assert_equal(len(outputs), 2)
+        assert_equal(outputs[0]["value"], Decimal("0.25"))
+        assert_equal(outputs[1]["value"], Decimal("0.75") - entry["fees"]["base"])
+        assert_equal(outputs[1]["scriptPubKey"]["address"], change)
+        self.check_nonce(tx["decoded"])
+        assert_raises_rpc_error(-8, "Input not available", spend_lock, wallet, spend_args, [dest])
+        self.generate(node, 1)
+        assert_equal(wallet.gettransaction(spend["txid"])["confirmations"], 1)
+
+        self.log.info("Several locks are spent with a transaction each")
+        coins = self.fund_lock(wallet) + self.fund_lock(wallet)
+        inputs = [{"txid": txid, "vout": vout} for txid, vout in coins]
+        assert_raises_rpc_error(-8, "Must provide inputs, each of them once", wallet.spendpqsb, [], [dest])
+        assert_raises_rpc_error(-8, "Must provide inputs, each of them once", wallet.spendpqsb, inputs + inputs[:1], [dest])
+        assert_raises_rpc_error(-8, "Input not available", wallet.spendpqsb, inputs + [{"txid": coins[0][0], "vout": 100}], [dest])
+        assert_equal(len(wallet.listunspent(addresses=[node.gettxout(*coin)["scriptPubKey"]["address"] for coin in coins])), 2)
+        spends = wallet.spendpqsb(inputs, [dest])["transactions"]
+        assert_equal([node.getrawtransaction(spend["txid"], True)["vin"][0]["txid"] for spend in spends], [coin[0] for coin in coins])
+        self.generate(node, 1)
+
+        self.log.info("A lock signs for a confirmed output only")
+        address = wallet.createpqsbaddress(level=LEVEL)["address"]
+        unconfirmed = {"txid": self.funder.sendtoaddress(address, 1), "vout": 0}
+        unconfirmed["vout"] = [out["n"] for out in node.getrawtransaction(unconfirmed["txid"], True)["vout"] if out["scriptPubKey"].get("address") == address][0]
+        node.syncwithvalidationinterfacequeue()
+        assert_raises_rpc_error(-8, "is not a confirmed and spendable output of this wallet", wallet.spendpqsb, [unconfirmed], [dest])
+        self.generate(node, 1)
+        assert wallet.spendpqsb([unconfirmed], [dest])["transactions"][0]["txid"] in node.getrawmempool()
+        # Neither when a reorg has taken the payment out of the chain.
+        coin, = self.fund_lock(wallet)
+        tip = node.getbestblockhash()
+        node.invalidateblock(tip)
+        assert_raises_rpc_error(-8, "is not a confirmed and spendable output of this wallet", spend_lock, wallet, coin, [dest])
+        node.reconsiderblock(tip)
+        assert spend_lock(wallet, coin, [dest])["txid"] in node.getrawmempool()
+
+        self.log.info("The key of a lock signs one transaction")
+        first, second = self.fund_lock(wallet, amounts=(1, 2))
+        assert_raises_rpc_error(-8, "Two inputs are outputs of the same PQSB lock", wallet.spendpqsb, [{"txid": coin[0], "vout": coin[1]} for coin in (first, second)], [dest])
+        signed = spend_lock(wallet, first, [dest])["txid"]
+        assert_raises_rpc_error(-4, f"The key of this PQSB lock has signed transaction {signed}", spend_lock, wallet, second, [dest])
+        spend = spend_lock(wallet, second, [dest], allow_key_reuse=True, nonce_output=True)
+        assert spend["txid"] in node.getrawmempool()
+        decoded = wallet.gettransaction(txid=spend["txid"], verbose=True)["decoded"]
+        assert_equal(decoded["vout"][-1]["scriptPubKey"]["type"], "nulldata")
+        assert_equal(len(decoded["vout"][-1]["scriptPubKey"]["hex"]), 2 * 34)
+        assert_greater_than_or_equal(node.getblockcount(), decoded["locktime"])
+        assert_equal(decoded["vin"][0]["sequence"], 0xfffffffe)
+
+        self.log.info("A search for a signature reports its progress and can be stopped")
+        for level, sig_len in [(80, 56), (96, 54), (88, 55)]:
+            address = wallet.createpqsbaddress(level=level)["address"]
+            descriptor = wallet.getaddressinfo(address)["parent_desc"]
+            assert descriptor.startswith(f"wsh(pqsb({sig_len},")
+            assert_equal(len(descriptor.split(",")[1]), 40 * 113)
+        self.funder.sendtoaddress(address, 1)
+        self.generate(node, 1)
+        coin, = [(utxo["txid"], utxo["vout"]) for utxo in wallet.listunspent(addresses=[address])]
+        assert_equal(wallet.getpqsbinfo(), {"signing": [], "signed": []})
+        other_connection = node.create_new_rpc_connection(client_timeout=600)
+        other_connection = other_connection("-rpcwallet=pqsb") if node.use_cli else other_connection / "wallet/pqsb"
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            search = executor.submit(assert_raises_rpc_error, -4, "Signing was interrupted", spend_lock, other_connection, coin, [dest], threads=1)
+            self.wait_until(lambda: wallet.getpqsbinfo()["signing"] and wallet.getpqsbinfo()["signing"][0]["nonces"] > 0)
+            info, = wallet.getpqsbinfo()["signing"]
+            assert_equal((info["txid"], info["vout"]), coin)
+            assert_raises_rpc_error(-4, "The key of this PQSB lock is signing another transaction", spend_lock, wallet, coin, [dest])
+            assert_equal(wallet.abortpqsb(), {"aborted": 1})
+            search.result()
+        assert_equal(wallet.getpqsbinfo()["signing"], [])
+        assert_equal(wallet.listlockunspent(), [])
+        assert_equal(wallet.abortpqsb(), {"aborted": 0})
+        # Unloading the wallet stops a search as well.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            search = executor.submit(assert_raises_rpc_error, -4, "Signing was interrupted", spend_lock, other_connection, coin, [dest], threads=1)
+            self.wait_until(lambda: wallet.getpqsbinfo()["signing"])
+            wallet.unloadwallet()
+            search.result()
+        node.loadwallet("pqsb")
+        assert_equal(wallet.listlockunspent(), [])
+
+        self.log.info("A backup has the locks that are created after it")
+        backup = self.nodes[0].datadir_path / "pqsb.bak"
+        wallet.backupwallet(backup)
+        wallet.createpqsbaddress(level=LEVEL)
+        coins = [coin for _ in range(2) for coin in self.fund_lock(wallet)]
+        node.restorewallet("restored", backup)
+        restored = node.get_wallet_rpc("restored")
+        restored_coins = [(utxo["txid"], utxo["vout"]) for utxo in restored.listunspent()]
+        assert all(coin in restored_coins for coin in coins)
+        # The restored wallet knows from the payments that three locks were handed out, of which the first was not paid.
+        assert_equal(restored.createpqsbaddress(level=LEVEL), wallet.createpqsbaddress(level=LEVEL))
+        assert spend_lock(restored, coins[0], [dest])["txid"] in node.getrawmempool()
+        self.generate(node, 1)
+
+        self.log.info("A restored backup finds the locks that it does not have through the ones that it finds paid")
+        # The backup has the locks up to the one that is paid first here. Four of them were handed out above.
+        for _ in range(LOOKAHEAD - 5):
+            wallet.createpqsbaddress(level=LEVEL)
+        self.fund_lock(wallet)
+        # The next payment is to a lock that the backup does not have.
+        for _ in range(LOOKAHEAD // 2):
+            wallet.createpqsbaddress(level=LEVEL)
+        late_coin, = self.fund_lock(wallet)
+        node.restorewallet("restored_late", backup)
+        restored_late = node.get_wallet_rpc("restored_late")
+        assert late_coin not in [(utxo["txid"], utxo["vout"]) for utxo in restored_late.listunspent()]
+        assert_equal(restored_late.createpqsbaddress(level=LEVEL), wallet.createpqsbaddress(level=LEVEL))
+        assert late_coin in [(utxo["txid"], utxo["vout"]) for utxo in restored_late.listunspent()]
+
+        self.log.info("A restored backup finds the first locks of a level that it did not hand out any of")
+        level_locks = [wallet.createpqsbaddress(level=64)["address"] for _ in range(2)]
+        for address in level_locks:
+            self.funder.sendtoaddress(address, 1)
+        self.generate(node, 1)
+        utxo, = wallet.listunspent(addresses=level_locks[:1])
+        spend_lock(wallet, (utxo["txid"], utxo["vout"]), [dest])
+        self.generate(node, 1)
+        node.restorewallet("restored_level", backup)
+        restored_level = node.get_wallet_rpc("restored_level")
+        assert_equal(restored_level.createpqsbaddress(level=64), wallet.createpqsbaddress(level=64))
+        # It knows that the key of the first lock has signed.
+        self.funder.sendtoaddress(level_locks[0], 1)
+        self.generate(node, 1)
+        utxo, = restored_level.listunspent(addresses=level_locks[:1])
+        assert_raises_rpc_error(-4, "The key of this PQSB lock has signed transaction", spend_lock, restored_level, (utxo["txid"], utxo["vout"]), [dest])
+
+        self.log.info("A backup from after a change of the HD key finds the locks of the new key")
+        node.createwallet("rekeyed")
+        rekeyed = node.get_wallet_rpc("rekeyed")
+        rekeyed.createpqsbaddress(level=LEVEL)
+        # A wallet gets a new HD key when it is encrypted. The backup has no locks of that key.
+        rekeyed.encryptwallet("passphrase")
+        rekeyed_backup = self.nodes[0].datadir_path / "rekeyed.bak"
+        rekeyed.backupwallet(rekeyed_backup)
+        with WalletUnlock(rekeyed, "passphrase"):
+            key_locks = [rekeyed.createpqsbaddress(level=LEVEL)["address"] for _ in range(2)]
+            for address in key_locks:
+                self.funder.sendtoaddress(address, 1)
+            self.generate(node, 1)
+            utxo, = rekeyed.listunspent(addresses=key_locks[:1])
+            spend_lock(rekeyed, (utxo["txid"], utxo["vout"]), [dest])
+            self.generate(node, 1)
+            node.restorewallet("rekeyed_restored", rekeyed_backup)
+            rekeyed_restored = node.get_wallet_rpc("rekeyed_restored")
+            with WalletUnlock(rekeyed_restored, "passphrase"):
+                # The call rescans from the time of the key before it hands out the first lock of that key.
+                assert_equal(rekeyed_restored.createpqsbaddress(level=LEVEL), rekeyed.createpqsbaddress(level=LEVEL))
+                self.funder.sendtoaddress(key_locks[0], 1)
+                self.generate(node, 1)
+                utxo, = rekeyed_restored.listunspent(addresses=key_locks[:1])
+                assert_raises_rpc_error(-4, "The key of this PQSB lock has signed transaction", spend_lock, rekeyed_restored, (utxo["txid"], utxo["vout"]), [dest])
+
+        self.log.info("A wallet with two active HD keys has none that its locks derive from")
+        node.createwallet("two_keys")
+        two_keys = node.get_wallet_rpc("two_keys")
+        two_keys.createwalletdescriptor(type="bech32", hdkey=two_keys.addhdkey()["xpub"])
+        assert_raises_rpc_error(-4, "needs to have exactly one active HD key with its private key", two_keys.createpqsbaddress)
+
+        self.log.info("A lock needs the secrets of its wallet, which its descriptor does not have")
+        commitments = wallet.getaddressinfo(node.gettxout(*coins[1])["scriptPubKey"]["address"])["parent_desc"].split(",")[1]
+        descriptor, = [desc["desc"] for desc in wallet.listdescriptors(private=True)["descriptors"] if commitments in desc["desc"]]
+        node.createwallet("other")
+        other = node.get_wallet_rpc("other")
+        assert_equal(other.importdescriptors([{"desc": descriptor, "timestamp": 0}])[0]["success"], True)
+        assert_raises_rpc_error(-4, "The PQSB lock does not derive from secrets of this wallet", spend_lock, other, coins[1], [dest])
+        # Neither does a lock with the same keys and other parameters.
+        weaker = descsum_create(descriptor.split("#")[0].replace("wsh(pqsb(59,", "wsh(pqsb(58,"))
+        assert_equal(wallet.importdescriptors([{"desc": weaker, "timestamp": "now"}])[0]["success"], True)
+        self.funder.sendtoaddress(wallet.deriveaddresses(weaker)[0], 1)
+        self.generate(node, 1)
+        weak_coin, = [(utxo["txid"], utxo["vout"]) for utxo in wallet.listunspent(addresses=wallet.deriveaddresses(weaker))]
+        assert_raises_rpc_error(-4, "The PQSB lock does not derive from secrets of this wallet", spend_lock, wallet, weak_coin, [dest])
+        # A descriptor can claim any origin. The wallet only counts the locks that it derives.
+        last = descsum_create(re.sub(r"/\d+h\]", "/2147483647h]", descriptor.split("#")[0]))
+        assert_equal(wallet.importdescriptors([{"desc": last, "timestamp": "now"}])[0]["success"], True)
+        assert wallet.createpqsbaddress(level=LEVEL)["address"]
+        wallet.unloadwallet()
+        node.loadwallet("pqsb")
+        assert spend_lock(wallet, coins[1], [dest])["txid"] in node.getrawmempool()
+        node.createwallet("blank", blank=True)
+        assert_raises_rpc_error(-4, "PQSB locks derive from the HD key of the wallet", node.get_wallet_rpc("blank").createpqsbaddress)
+
+        self.log.info("An encrypted wallet has to be unlocked")
+        node.createwallet(wallet_name="encrypted", passphrase="passphrase")
+        encrypted = node.get_wallet_rpc("encrypted")
+        assert_raises_rpc_error(-13, "Please enter the wallet passphrase", encrypted.createpqsbaddress)
+        with WalletUnlock(encrypted, "passphrase"):
+            coin, = self.fund_lock(encrypted)
+        assert_raises_rpc_error(-13, "Please enter the wallet passphrase", spend_lock, encrypted, coin, [dest])
+        with WalletUnlock(encrypted, "passphrase"):
+            assert spend_lock(encrypted, coin, [dest])["txid"] in node.getrawmempool()
+            # Locking the wallet stops a search, which has secrets of the wallet.
+            address = encrypted.createpqsbaddress(level=96)["address"]
+            self.funder.sendtoaddress(address, 1)
+            self.generate(node, 1)
+            coin, = [(utxo["txid"], utxo["vout"]) for utxo in encrypted.listunspent(addresses=[address])]
+            other_connection = node.create_new_rpc_connection(client_timeout=600)
+            other_connection = other_connection("-rpcwallet=encrypted") if node.use_cli else other_connection / "wallet/encrypted"
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                search = executor.submit(assert_raises_rpc_error, -4, "Signing was interrupted, the wallet was locked", spend_lock, other_connection, coin, [dest], threads=1)
+                self.wait_until(lambda: encrypted.getpqsbinfo()["signing"])
+                encrypted.walletlock()
+                search.result()
+        assert_equal(encrypted.getpqsbinfo()["signing"], [])
+        # The file of the wallet only has the secret of its locks in encrypted form.
+        data = self.wallet_file(encrypted)
+        assert b"\x09pqsbcroot" in data and b"\x08pqsbroot" not in data
+        # A wallet that is encrypted later encrypts the secret, and its locks sign as before.
+        node.createwallet("encrypted_later")
+        encrypted_later = node.get_wallet_rpc("encrypted_later")
+        coin, = self.fund_lock(encrypted_later)
+        data = self.wallet_file(encrypted_later)
+        assert b"\x09pqsbcroot" not in data
+        # The file has the key of the record in its table and in its index. In the table the types of the key and
+        # of the value come before it and the value after it, which is the length of the secret and its 32 bytes.
+        record = b"\x03\x1e\x4e\x08pqsbroot\x20"
+        secret = data[data.index(record) + len(record):][:32]
+        assert_equal(len(secret), 32)
+        encrypted_later.encryptwallet("passphrase")
+        data = self.wallet_file(encrypted_later)
+        assert b"\x09pqsbcroot" in data and b"\x08pqsbroot" not in data and secret not in data
+        assert_raises_rpc_error(-13, "Please enter the wallet passphrase", spend_lock, encrypted_later, coin, [dest])
+        with WalletUnlock(encrypted_later, "passphrase"):
+            assert spend_lock(encrypted_later, coin, [dest])["txid"] in node.getrawmempool()
+            assert encrypted_later.createpqsbaddress(level=LEVEL)["address"]
+
+        self.log.info("A spend that was abandoned is still the one signature of its lock")
+        coin, = self.fund_lock(wallet)
+        self.restart_node(0, extra_args=self.extra_args[0] + ["-walletbroadcast=0"])
+        node.loadwallet("pqsb")
+        wallet = node.get_wallet_rpc("pqsb")
+        abandoned = spend_lock(wallet, coin, [dest], fee_rate=FEE_RATE)["txid"]
+        wallet.abandontransaction(abandoned)
+        assert coin in [(utxo["txid"], utxo["vout"]) for utxo in wallet.listunspent()]
+        assert_raises_rpc_error(-4, f"The key of this PQSB lock has signed transaction {abandoned}", spend_lock, wallet, coin, [dest], fee_rate=2 * FEE_RATE)
+        # The same transaction is for the user to send again.
+        assert_raises_rpc_error(-4, f"The wallet has transaction {abandoned}", spend_lock, wallet, coin, [dest], fee_rate=FEE_RATE)
+        node.sendrawtransaction(wallet.gettransaction(abandoned)["hex"])
+        node.syncwithvalidationinterfacequeue()
+        assert coin not in [(utxo["txid"], utxo["vout"]) for utxo in wallet.listunspent()]
+
+if __name__ == '__main__':
+    WalletPQSBTest(__file__).main()
