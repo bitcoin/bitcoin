@@ -1316,6 +1316,31 @@ RPCMethod send()
     };
 }
 
+//! The fee rate of a transaction that is built without coin selection.
+static CFeeRate GetFeeRateOrThrow(const CWallet& wallet, const CCoinControl& coin_control)
+{
+    auto [fee_rate, fee_reason, returned_target] = GetMinimumFeeRate(wallet, coin_control);
+    // Do not, ever, assume that it's fine to change the fee rate if the user has explicitly
+    // provided one
+    if (coin_control.m_feerate && fee_rate > *coin_control.m_feerate) {
+        const auto feerate_format = FeeRateFormat::SAT_VB;
+        auto msg{strprintf("Fee rate (%s) is lower than the minimum fee rate setting (%s).",
+            coin_control.m_feerate->ToString(feerate_format),
+            fee_rate.ToString(feerate_format))};
+        if (fee_reason == FeeReason::REQUIRED) {
+            msg += strprintf("\nConsider modifying -mintxfee (%s) or -minrelaytxfee (%s).",
+                wallet.m_min_fee.ToString(feerate_format),
+                wallet.chain().relayMinFee().ToString(feerate_format));
+        }
+        throw JSONRPCError(RPC_INVALID_PARAMETER, msg);
+    }
+    if (fee_reason == FeeReason::FALLBACK && !wallet.m_allow_fallback_fee) {
+        // eventually allow a fallback fee
+        throw JSONRPCError(RPC_WALLET_ERROR, "Fee estimation failed. Fallbackfee is disabled. Wait a few blocks or enable -fallbackfee.");
+    }
+    return fee_rate;
+}
+
 RPCMethod sendall()
 {
     return RPCMethod{"sendall",
@@ -1476,25 +1501,7 @@ RPCMethod sendall()
 
             const bool rbf{options.exists("replaceable") ? options["replaceable"].get_bool() : pwallet->m_signal_rbf};
 
-            auto [fee_rate, fee_reason, returned_target] = GetMinimumFeeRate(*pwallet, coin_control);
-            // Do not, ever, assume that it's fine to change the fee rate if the user has explicitly
-            // provided one
-            if (coin_control.m_feerate && fee_rate > *coin_control.m_feerate) {
-                const auto feerate_format = FeeRateFormat::SAT_VB;
-                auto msg{strprintf("Fee rate (%s) is lower than the minimum fee rate setting (%s).",
-                    coin_control.m_feerate->ToString(feerate_format),
-                    fee_rate.ToString(feerate_format))};
-                if (fee_reason == FeeReason::REQUIRED) {
-                    msg += strprintf("\nConsider modifying -mintxfee (%s) or -minrelaytxfee (%s).",
-                        pwallet->m_min_fee.ToString(feerate_format),
-                        pwallet->chain().relayMinFee().ToString(feerate_format));
-                }
-                throw JSONRPCError(RPC_INVALID_PARAMETER, msg);
-            }
-            if (fee_reason == FeeReason::FALLBACK && !pwallet->m_allow_fallback_fee) {
-                // eventually allow a fallback fee
-                throw JSONRPCError(RPC_WALLET_ERROR, "Fee estimation failed. Fallbackfee is disabled. Wait a few blocks or enable -fallbackfee.");
-            }
+            const CFeeRate fee_rate{GetFeeRateOrThrow(*pwallet, coin_control)};
 
             CMutableTransaction rawTx{ConstructTransaction(options["inputs"], recipient_key_value_pairs, options["locktime"], rbf, coin_control.m_version)};
             LOCK(pwallet->cs_wallet);
