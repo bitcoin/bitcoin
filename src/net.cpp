@@ -1648,6 +1648,7 @@ std::pair<size_t, bool> CConnman::SocketSendData(CNode& node) const
         if (expected_more.has_value()) Assume(!data.empty() == *expected_more);
         expected_more = more;
         data_left = !data.empty(); // will be overwritten on next loop if all of data gets sent
+        int nErr = 0;
         int nBytes = 0;
         if (!data.empty()) {
             LOCK(node.m_sock_mutex);
@@ -1664,6 +1665,7 @@ std::pair<size_t, bool> CConnman::SocketSendData(CNode& node) const
             }
 #endif
             nBytes = node.m_sock->Send(data.data(), data.size(), flags);
+            if (nBytes < 0) nErr = WSAGetLastError();
         }
         if (nBytes > 0) {
             node.m_last_send = NodeClock::now();
@@ -1682,7 +1684,6 @@ std::pair<size_t, bool> CConnman::SocketSendData(CNode& node) const
         } else {
             if (nBytes < 0) {
                 // error
-                int nErr = WSAGetLastError();
                 if (nErr != WSAEWOULDBLOCK && nErr != WSAEMSGSIZE && nErr != WSAEINTR && nErr != WSAEINPROGRESS) {
                     LogDebug(BCLog::NET, "socket send error, %s: %s", node.DisconnectMsg(), NetworkErrorString(nErr));
                     node.CloseSocketDisconnect();
@@ -2237,6 +2238,7 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
         {
             // typical socket buffer is 8K-64K
             uint8_t pchBuf[0x10000];
+            int nErr = 0;
             int nBytes = 0;
             {
                 LOCK(pnode->m_sock_mutex);
@@ -2244,13 +2246,14 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
                     continue;
                 }
                 nBytes = pnode->m_sock->Recv(pchBuf, sizeof(pchBuf), MSG_DONTWAIT);
+                if (nBytes < 0) nErr = WSAGetLastError();
             }
             if (nBytes > 0)
             {
                 bool notify = false;
                 if (!pnode->ReceiveMsgBytes({pchBuf, (size_t)nBytes}, notify)) {
                     LogDebug(BCLog::NET,
-                        "receiving message bytes failed, %s",
+                             "receiving message bytes failed, %s",
                         pnode->DisconnectMsg()
                     );
                     pnode->CloseSocketDisconnect();
@@ -2272,7 +2275,6 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
             else if (nBytes < 0)
             {
                 // error
-                int nErr = WSAGetLastError();
                 if (nErr != WSAEWOULDBLOCK && nErr != WSAEMSGSIZE && nErr != WSAEINTR && nErr != WSAEINPROGRESS)
                 {
                     if (!pnode->fDisconnect) {
