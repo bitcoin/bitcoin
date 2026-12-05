@@ -27,7 +27,14 @@
 
 #include <tinyformat.h>
 
+#include <array>
 #include <vector>
+
+#ifdef WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <boost/test/unit_test.hpp>
 
@@ -36,6 +43,28 @@ using node::KernelNotifications;
 using node::SnapshotMetadata;
 
 BOOST_FIXTURE_TEST_SUITE(validation_chainstatemanager_tests, TestingSetup)
+
+BOOST_FIXTURE_TEST_CASE(utxo_snapshot_commit_failure, TestChain100Setup)
+{
+    const fs::path snapshot_path{m_path_root / "commit_failure_snapshot.dat"};
+    const fs::path temp_path{snapshot_path + ".incomplete"};
+    FILE* file{fsbridge::fopen(temp_path, "wb")};
+    BOOST_REQUIRE(file);
+
+    std::array<char, 1_MiB> buffer;
+    BOOST_REQUIRE_EQUAL(setvbuf(file, buffer.data(), _IOFBF, buffer.size()), 0);
+
+#ifdef WIN32
+    BOOST_REQUIRE_EQUAL(_close(_fileno(file)), 0);
+#else
+    BOOST_REQUIRE_EQUAL(close(fileno(file)), 0);
+#endif
+
+    BOOST_CHECK_EXCEPTION(
+        CreateUTXOSnapshot(m_node, m_node.chainman->ActiveChainstate(), AutoFile{file}, snapshot_path, temp_path),
+        std::ios_base::failure,
+        HasReason{"Error committing"});
+}
 
 //! Basic tests for ChainstateManager.
 //!
