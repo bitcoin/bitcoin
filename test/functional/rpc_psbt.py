@@ -1529,7 +1529,7 @@ class PSBTTest(BitcoinTestFramework):
         self.log.info("PSBT whose outputs exceed its inputs should have error message and Creator as next")
         overspend_utxo = self.create_outpoints(self.nodes[0], outputs=[{self.nodes[0].getnewaddress(): 1}])[0]
         self.generate(self.nodes[0], 1)
-        overspend = self.nodes[0].createpsbt([overspend_utxo], [{self.nodes[0].getnewaddress(): 2}], psbt_version=0)
+        overspend = self.nodes[0].createpsbt([overspend_utxo], [{self.nodes[0].getnewaddress(): 2}])
         analysis = self.nodes[0].analyzepsbt(self.nodes[0].utxoupdatepsbt(overspend))
         assert_equal(analysis['next'], 'creator')
         assert_equal(analysis['error'], 'PSBT is not valid. Output amount larger than input amount')
