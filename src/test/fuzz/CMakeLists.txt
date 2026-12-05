@@ -94,6 +94,7 @@ add_executable(fuzz
   policy_estimator_io.cpp
   poolresource.cpp
   pow.cpp
+  pqsb.cpp
   prevector.cpp
   primitives_transaction.cpp
   private_broadcast.cpp
