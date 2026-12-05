@@ -208,8 +208,19 @@ std::vector<UniValue> JSONRPCProcessBatchReply(const UniValue& in)
     return batch;
 }
 
+static const JSONRPCClient g_no_client;
+
+JSONRPCRequest::JSONRPCRequest() : JSONRPCRequest{g_no_client} {}
+
 void JSONRPCRequest::parse(const UniValue& valRequest)
 {
+    // Reset the fields set by any earlier call, so that if this request fails
+    // to parse, its error reply does not carry over the id or version of a
+    // previous one, and it is not treated as a notification.
+    id = UniValue::VNULL;
+    m_json_version = JSONRPCVersion::V1_LEGACY;
+    m_notification = false;
+
     // Parse request
     if (!valRequest.isObject())
         throw JSONRPCError(RPC_INVALID_REQUEST, "Invalid Request object");
@@ -223,7 +234,6 @@ void JSONRPCRequest::parse(const UniValue& valRequest)
     }
 
     // Check for JSON-RPC 2.0 (default 1.1)
-    m_json_version = JSONRPCVersion::V1_LEGACY;
     const UniValue& jsonrpc_version = request.find_value("jsonrpc");
     if (!jsonrpc_version.isNull()) {
         if (!jsonrpc_version.isStr()) {
@@ -251,9 +261,9 @@ void JSONRPCRequest::parse(const UniValue& valRequest)
     const std::string log_id{id && !id->isNull() ? SanitizeString(id->getValStr()) : ""};
     if (fLogIPs)
         LogDebug(BCLog::RPC, "ThreadRPCServer method=%s user=%s peeraddr=%s id=%s", SanitizeString(strMethod),
-            this->authUser, this->peerAddr, log_id);
+            client.authUser, client.peerAddr, log_id);
     else
-        LogDebug(BCLog::RPC, "ThreadRPCServer method=%s user=%s id=%s", SanitizeString(strMethod), this->authUser,
+        LogDebug(BCLog::RPC, "ThreadRPCServer method=%s user=%s id=%s", SanitizeString(strMethod), client.authUser,
             log_id);
 
     // Parse params
