@@ -525,19 +525,6 @@ static bool EncryptMasterKey(const SecureString& wallet_passphrase, const CKeyin
     return true;
 }
 
-static bool DecryptMasterKey(const SecureString& wallet_passphrase, const CMasterKey& master_key, CKeyingMaterial& plain_master_key)
-{
-    CCrypter crypter;
-    if (!crypter.SetKeyFromPassphrase(wallet_passphrase, master_key.vchSalt, master_key.nDeriveIterations, master_key.nDerivationMethod)) {
-        return false;
-    }
-    if (!crypter.Decrypt(master_key.vchCryptedKey, plain_master_key)) {
-        return false;
-    }
-
-    return true;
-}
-
 static util::Unexpected<WalletError> UnlockPassphraseError(const SecureString& passphrase)
 {
     bilingual_str message;
