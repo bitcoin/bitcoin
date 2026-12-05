@@ -8,8 +8,17 @@ set -o errexit -o pipefail
 # shellcheck source=setup.sh
 source "$(dirname "${BASH_SOURCE[0]}")/setup.sh"
 
-# setup mingw-w64 toolchain
-mingw_w64_toolchain
+depends_opts=(NO_QT=1)
+cmake_opts=()
+if [ "$HOST" = aarch64-w64-mingw32 ]; then
+    export build_CC=gcc build_CXX=g++
+    unset C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+    depends_opts+=(CC="${HOST}-clang" CXX="${HOST}-clang++" NO_WALLET=1 NO_ZMQ=1 NO_IPC=1)
+    cmake_opts+=(-DBUILD_TESTS=OFF -DBUILD_BITCOIN_BIN=OFF -DENABLE_WALLET=OFF
+                 -DWITH_ZMQ=OFF -DWITH_EMBEDDED_ASMAP=OFF)
+else
+    mingw_w64_toolchain
+fi
 
 BASE_CACHE="${BASE_CACHE:-$PWD/depends/built}/GUIX/BUILD"
 
@@ -20,7 +29,7 @@ make -C depends --jobs="$JOBS" HOST="$HOST" \
                                    ${BASE_CACHE+BASE_CACHE="$BASE_CACHE"} \
                                    ${build_CC+build_CC="$build_CC"} \
                                    ${build_CXX+build_CXX="$build_CXX"} \
-                                   NO_QT=1
+                                   "${depends_opts[@]}"
 
 # CFLAGS
 HOST_CFLAGS="-O2 -g"
@@ -51,7 +60,8 @@ mkdir -p "$DISTSRC"
           -DBUILD_GUI_TESTS=OFF \
           -DCMAKE_INSTALL_PREFIX="${INSTALLPATH}" \
           -DREDUCE_EXPORTS=ON \
-          -DWITH_CCACHE=OFF
+          -DWITH_CCACHE=OFF \
+          "${cmake_opts[@]}"
 
     # Build Bitcoin Core
     cmake --build build -j "$JOBS"
@@ -59,6 +69,11 @@ mkdir -p "$DISTSRC"
     # Install built Bitcoin Core
     cmake --install build
 )
+
+if [ "$HOST" = aarch64-w64-mingw32 ]; then
+    mkdir -p "$ACTUAL_OUTDIR"
+    cp "$INSTALLPATH"/bin/{bitcoind,bitcoin-cli}.exe "$ACTUAL_OUTDIR/"
+fi
 
 rm -rf "$DISTSRC"/build
 
