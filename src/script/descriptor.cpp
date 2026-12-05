@@ -19,6 +19,7 @@
 #include <script/keyorigin.h>
 #include <script/miniscript.h>
 #include <script/parsing.h>
+#include <script/pqsb.h>
 #include <script/script.h>
 #include <script/signingprovider.h>
 #include <script/solver.h>
@@ -1420,6 +1421,39 @@ public:
     }
 };
 
+/** A parsed pqsb(...) descriptor. */
+class PQSBDescriptor final : public DescriptorImpl
+{
+    const pqsb::Params m_params;
+    const std::vector<uint160> m_commitments;
+protected:
+    std::string ToStringExtra() const override
+    {
+        std::string ret{strprintf("%u,", m_params.first_sig_len)};
+        for (const uint160& commitment : m_commitments) ret += HexStr(commitment);
+        return ret;
+    }
+    std::vector<CScript> MakeScripts(const std::vector<CPubKey>& keys, std::span<const CScript>, FlatSigningProvider&) const override
+    {
+        return Vector(pqsb::BuildScript({m_params, m_commitments, keys[0]}));
+    }
+public:
+    PQSBDescriptor(const pqsb::Params& params, std::vector<uint160> commitments, std::vector<std::unique_ptr<PubkeyProvider>> providers) : DescriptorImpl(std::move(providers), "pqsb"), m_params(params), m_commitments(std::move(commitments)) {}
+    bool IsSingleType() const final { return true; }
+
+    std::optional<int64_t> ScriptSize() const override { return m_params.ScriptSize(); }
+    std::optional<int64_t> MaxSatSize(bool) const override { return m_params.MaxWitnessSize(); }
+    std::optional<int64_t> MaxSatisfactionElems() const override { return pqsb::WITNESS_ITEMS; }
+
+    std::unique_ptr<DescriptorImpl> Clone() const override
+    {
+        std::vector<std::unique_ptr<PubkeyProvider>> providers;
+        providers.reserve(m_pubkey_args.size());
+        std::transform(m_pubkey_args.begin(), m_pubkey_args.end(), std::back_inserter(providers), [](const std::unique_ptr<PubkeyProvider>& p) { return p->Clone(); });
+        return std::make_unique<PQSBDescriptor>(m_params, m_commitments, std::move(providers));
+    }
+};
+
 /** A parsed (sorted)multi_a(...) descriptor. Always uses x-only pubkeys. */
 class MultiADescriptor final : public DescriptorImpl
 {
@@ -2535,6 +2569,54 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
         error = "Can only have multi_a/sortedmulti_a inside tr()";
         return {};
     }
+    if (ctx == ParseScriptContext::P2WSH && Func("pqsb", expr)) {
+        const auto sig_len_arg{Expr(expr)};
+        const auto first_sig_len{ToIntegral<uint32_t>(std::string_view{sig_len_arg.begin(), sig_len_arg.end()})};
+        if (!first_sig_len || !Const(",", expr)) {
+            error = "pqsb(): expected the size of the first signature";
+            return {};
+        }
+        const auto hex{Expr(expr)};
+        const std::string_view hex_str{hex.begin(), hex.end()};
+        if (!IsHex(hex_str) || hex_str.size() % (2 * uint160::size()) != 0) {
+            error = "pqsb(): commitments are not hex of 20 bytes each";
+            return {};
+        }
+        const auto bytes{ParseHex(hex_str)};
+        std::vector<uint160> commitments;
+        for (size_t pos{0}; pos < bytes.size(); pos += uint160::size()) {
+            commitments.emplace_back(std::span{bytes}.subspan(pos, uint160::size()));
+        }
+        const pqsb::Params params{static_cast<uint32_t>(commitments.size()), *first_sig_len};
+        if (!params.IsValid()) {
+            error = "pqsb(): invalid parameters";
+            return {};
+        }
+        if (!Const(",", expr)) {
+            error = "pqsb(): expected a key";
+            return {};
+        }
+        auto arg{Expr(expr)};
+        if (expr.size()) {
+            error = "pqsb(): expected one key";
+            return {};
+        }
+        auto pubkeys{ParsePubkey(key_exp_index, arg, ctx, out, error)};
+        if (pubkeys.empty()) {
+            error = strprintf("pqsb(): %s", error);
+            return {};
+        }
+        if (pubkeys.size() > 1 || pubkeys[0]->IsRange()) {
+            error = "pqsb(): ranged and multipath keys are not allowed";
+            return {};
+        }
+        ++key_exp_index;
+        ret.emplace_back(std::make_unique<PQSBDescriptor>(params, std::move(commitments), std::move(pubkeys)));
+        return ret;
+    } else if (Func("pqsb", expr)) {
+        error = "Can only have pqsb() inside wsh()";
+        return {};
+    }
     if ((ctx == ParseScriptContext::TOP || ctx == ParseScriptContext::P2SH) && Func("wpkh", expr)) {
         auto pubkeys = ParsePubkey(key_exp_index, expr, ParseScriptContext::P2WPKH, out, error);
         if (pubkeys.empty()) {
@@ -2948,6 +3030,14 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
             auto key = InferXOnlyPubkey(pubkey, ParseScriptContext::P2TR, provider);
             if (key) {
                 return std::make_unique<RawTRDescriptor>(std::move(key));
+            }
+        }
+    }
+
+    if (ctx == ParseScriptContext::P2WSH) {
+        if (const auto lock{pqsb::ParseScript(script)}) {
+            if (auto pubkey_provider{InferPubkey(lock->pubkey, ctx, provider)}) {
+                return std::make_unique<PQSBDescriptor>(lock->params, lock->commitments, Vector(std::move(pubkey_provider)));
             }
         }
     }
