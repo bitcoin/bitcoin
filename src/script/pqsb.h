@@ -15,6 +15,8 @@
 #include <optional>
 #include <vector>
 
+class SigningProvider;
+
 /**
  * PQSB-segwit, a P2WSH lock that is spent with a hash-based one-time signature.
  * See "Practical Quantum Safe Bitcoin" (Espresso Systems, 2026), section 7 and appendix D.
@@ -91,6 +93,9 @@ struct Lock {
 CScript BuildScript(const Lock& lock);
 
 std::optional<Lock> ParseScript(const CScript& script);
+
+//! The lock of a P2WSH output, if the provider has the script of the output and that is the script of a lock.
+std::optional<Lock> GetLock(const SigningProvider& provider, const CScript& script_pubkey);
 
 } // namespace pqsb
 
