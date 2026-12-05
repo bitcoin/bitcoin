@@ -5,12 +5,15 @@
 #include <test/data/pqsb_mainnet.json.h>
 
 #include <addresstype.h>
+#include <arith_uint256.h>
 #include <core_io.h>
+#include <hash.h>
 #include <key.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/pqsb.h>
+#include <script/pqsb_sign.h>
 #include <script/script.h>
 #include <test/util/json.h>
 #include <test/util/random.h>
@@ -21,6 +24,10 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <array>
+#include <numeric>
+#include <ranges>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -132,6 +139,222 @@ BOOST_AUTO_TEST_CASE(mainnet_spend)
     BOOST_CHECK(Verify(mtx, spent));
     --mtx.vout[0].nValue;
     BOOST_CHECK(!Verify(mtx, spent));
+}
+
+BOOST_AUTO_TEST_CASE(secret_key)
+{
+    const CKey seed{GenerateRandomKey()};
+    const pqsb::Params params{pqsb::MAX_COMMITMENTS, 56};
+    const pqsb::SecretKey key{params, seed};
+    BOOST_CHECK(pqsb::SecretKey(params, seed).Commitments() == key.Commitments());
+    BOOST_CHECK(pqsb::SecretKey(params, GenerateRandomKey()).Commitments() != key.Commitments());
+    BOOST_CHECK_EQUAL(std::set(key.Commitments().begin(), key.Commitments().end()).size(), params.commitments);
+    for (uint32_t i{0}; i < params.commitments; ++i) {
+        const auto opening{key.Opening(i)};
+        BOOST_CHECK(Hash160(opening) == key.Commitments()[i]);
+        BOOST_CHECK(CheckSignatureEncoding({opening.begin(), opening.end()}, STANDARD_SCRIPT_VERIFY_FLAGS, nullptr));
+    }
+
+    // A short signature of the largest size must not fit two scalars.
+    const arith_uint256 order{UintToArith256(uint256{"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"})};
+    const arith_uint256 reach{(arith_uint256{1} << 247) - arith_uint256{1}};
+    std::vector<arith_uint256> points;
+    for (const arith_uint256& scalar : key.Scalars()) {
+        points.push_back(scalar);
+        points.emplace_back(order - scalar);
+    }
+    std::ranges::sort(points);
+    for (size_t i{0}; i < points.size(); ++i) {
+        const arith_uint256 gap{i == 0 ? points[0] + (order - points.back()) : points[i] - points[i - 1]};
+        BOOST_CHECK(gap > reach + reach);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(selection_vectors)
+{
+    // Openings by position, with the commitments of the pins, the witness numbers and the number of arrangements
+    // that the reference implementation finds for them (pqsb-lean/PQSB/MultiPins113.lean).
+    struct Vector {
+        std::vector<uint32_t> opened, pins, numbers;
+        uint64_t arrangements;
+    };
+    const pqsb::Params params{pqsb::MAX_COMMITMENTS, 56};
+    for (const Vector& vector : {
+             Vector{{58, 18, 112, 82, 90, 91, 73, 39}, {107, 22, 2}, {60, 19, 110, 81, 87, 86, 69, 36}, 1},
+             Vector{{3, 83, 111, 103, 92, 35, 2, 61}, {}, {}, 0},
+             Vector{{70, 44, 30, 55, 112, 3, 109, 8}, {}, {}, 0},
+             Vector{{38, 16, 76, 63, 36, 55, 43, 50}, {58, 21, 24}, {40, 17, 74, 61, 35, 51, 38, 44}, 2},
+             Vector{{45, 22, 79, 97, 28, 77, 34, 82}, {52, 2, 66}, {47, 23, 77, 94, 28, 72, 31, 73}, 1},
+             Vector{{95, 38, 67, 109, 78, 106, 16, 19}, {70, 30, 27}, {96, 39, 67, 106, 75, 100, 16, 18}, 1},
+             Vector{{55, 53, 8, 30, 11, 70, 54, 7}, {47, 51, 16}, {56, 53, 10, 31, 12, 63, 47, 7}, 3},
+         }) {
+        const auto selection{pqsb::Select(params, vector.opened)};
+        BOOST_CHECK_EQUAL(selection.has_value(), vector.arrangements > 0);
+        if (!selection) continue;
+        BOOST_CHECK(selection->pins == vector.pins);
+        BOOST_CHECK(selection->numbers == vector.numbers);
+        BOOST_CHECK_EQUAL(pqsb::CountArrangements(params, vector.opened, vector.pins), vector.arrangements);
+    }
+    // An opening is for one position only.
+    BOOST_CHECK(!pqsb::Select(params, std::vector<uint32_t>{58, 18, 112, 82, 90, 91, 73, 58}));
+}
+
+BOOST_AUTO_TEST_CASE(arrangements)
+{
+    // On a small pool, compare the signer with the interpreter: whether some commitments for the pins make
+    // it accept an order of openings, and in how many ways it accepts the openings and the tags of a signature.
+    const pqsb::Params params{14, 59};
+    pqsb::Lock lock{.params = params, .commitments = {}, .pubkey = GenerateRandomKey().GetPubKey()};
+    std::vector<std::vector<unsigned char>> openings, tags;
+    for (uint32_t i{0}; i < params.commitments; ++i) {
+        openings.push_back(m_rng.randbytes<unsigned char>(60));
+        tags.push_back(ToByteVector((HashWriter{} << std::span{openings.back()}).GetSHA256()));
+        lock.commitments.push_back(Hash160(openings.back()));
+    }
+    // The script up to the signature checks, which take 15 bytes per position.
+    const CScript script{pqsb::BuildScript(lock)};
+    const CScript selection_script{script.begin(), script.end() - 15 * pqsb::POSITIONS - 35};
+
+    // The script takes the commitments of a pin and its positions at fixed places of the pool, so openings and
+    // tags leave one choice of witness numbers. Section 7.2 of the paper gives the order in which the script
+    // takes commitments, and how many numbers are on the stack above the pool then.
+    const auto accepts{[&](const std::vector<uint32_t>& opened, const std::vector<uint32_t>& pins) {
+        std::vector<uint32_t> pool(params.commitments);
+        std::iota(pool.begin(), pool.end(), 0);
+        const auto take{[&](uint32_t commitment) {
+            const auto it{std::ranges::find(pool, commitment)};
+            const int64_t depth{it - pool.begin()};
+            pool.erase(it);
+            return depth;
+        }};
+        std::vector<std::vector<unsigned char>> stack{{0}, tags[pins[0]], tags[pins[1]], tags[pins[2]]}, groups;
+        for (uint32_t i{0}; i < pqsb::POSITIONS; ++i) {
+            if (i == 0) take(pins[0]);
+            if (i == 2) take(pins[1]);
+            if (i == 3) take(pins[2]);
+            const unsigned char id{static_cast<unsigned char>(i)};
+            groups.push_back(CScriptNum::serialize(take(opened[i]) + std::array{2, 1, 2, 3, 2, 1, 0, 0}[i]));
+            groups.push_back({'B', id});
+            groups.push_back(openings[opened[i]]);
+            groups.push_back({'A', id});
+            groups.push_back({'T', id});
+        }
+        stack.insert(stack.end(), groups.rbegin(), groups.rend());
+        if (!EvalScript(stack, selection_script, STANDARD_SCRIPT_VERIFY_FLAGS, BaseSignatureChecker{}, SigVersion::WITNESS_V0)) return false;
+        // It leaves T, A, the opening and B of every position.
+        std::vector<std::vector<unsigned char>> expected{{0}};
+        for (const size_t i : std::views::iota(size_t{0}, groups.size()) | std::views::reverse) {
+            if (i % 5 != 0) expected.push_back(groups[i]);
+        }
+        BOOST_CHECK(stack == expected);
+        return true;
+    }};
+
+    int counted{0}, without_pins{0};
+    while (counted < 2 || without_pins < 20) {
+        std::vector<uint32_t> entries(params.commitments);
+        std::iota(entries.begin(), entries.end(), 0);
+        std::ranges::shuffle(entries, m_rng);
+        std::vector<uint32_t> opened{entries.begin(), entries.begin() + pqsb::POSITIONS};
+        const std::vector<uint32_t> others{entries.begin() + pqsb::POSITIONS, entries.end()};
+
+        const auto selection{pqsb::Select(params, opened)};
+        if (!selection) {
+            if (without_pins++ >= 20) continue;
+            for (const uint32_t first : others) {
+                for (const uint32_t second : others) {
+                    for (const uint32_t third : others) {
+                        if (first != second && first != third && second != third) BOOST_CHECK(!accepts(opened, {first, second, third}));
+                    }
+                }
+            }
+            continue;
+        }
+        BOOST_CHECK(accepts(opened, selection->pins));
+        if (counted++ >= 2) continue;
+        uint64_t accepted{0};
+        std::vector<uint32_t> pins{selection->pins};
+        std::ranges::sort(pins);
+        do {
+            std::vector<uint32_t> order{opened};
+            std::ranges::sort(order);
+            do {
+                accepted += accepts(order, pins);
+            } while (std::ranges::next_permutation(order).found);
+        } while (std::ranges::next_permutation(pins).found);
+        BOOST_CHECK_EQUAL(pqsb::CountArrangements(params, opened, selection->pins), accepted);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sign)
+{
+    const CKey cosigner{GenerateRandomKey()}, seed{GenerateRandomKey()};
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(m_rng.rand256()), 1});
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(m_rng.rand256()), 0}, CScript{}, CTxIn::MAX_SEQUENCE_NONFINAL);
+    mtx.vout.emplace_back(COIN - 1000, GetScriptForDestination(WitnessV0KeyHash{cosigner.GetPubKey()}));
+    const CMutableTransaction unsigned_tx{mtx};
+    const auto spent_by{[&](const pqsb::SecretKey& key) {
+        return CTxOut{COIN, GetScriptForDestination(WitnessV0ScriptHash{pqsb::BuildScript({key.GetParams(), key.Commitments(), cosigner.GetPubKey()})})};
+    }};
+
+    for (const pqsb::Params& params : {pqsb::Params{pqsb::MAX_COMMITMENTS, 59}, pqsb::Params{pqsb::MAX_COMMITMENTS, 58}, pqsb::Params{38, 59}}) {
+        const pqsb::SecretKey key{params, seed};
+        const CTxOut spent{spent_by(key)};
+        const bool output_nonce{m_rng.randbool()};
+        mtx = unsigned_tx;
+        if (output_nonce) mtx.vout.emplace_back(0, pqsb::NonceScript());
+        BOOST_REQUIRE(pqsb::Sign(key, cosigner, mtx, 0, spent, {.threads = 2, .output_nonce = output_nonce}));
+        if (output_nonce) {
+            BOOST_CHECK(mtx.vout.back().scriptPubKey != pqsb::NonceScript());
+            BOOST_CHECK(mtx.nLockTime == 0 && mtx.vin[0].nSequence == CTxIn::SEQUENCE_FINAL);
+        } else {
+            BOOST_CHECK(mtx.nLockTime >= LOCKTIME_THRESHOLD && mtx.nLockTime < LOCKTIME_THRESHOLD + (1U << pqsb::NONCE_LOCKTIME_BITS));
+            BOOST_CHECK(mtx.vin[0].nSequence >= CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG && mtx.vin[0].nSequence < CTxIn::SEQUENCE_FINAL);
+            BOOST_CHECK(mtx.vout == unsigned_tx.vout);
+        }
+        BOOST_CHECK(mtx.vin[1].nSequence == CTxIn::MAX_SEQUENCE_NONFINAL);
+        BOOST_CHECK(Verify(mtx, spent));
+
+        const CScriptWitness& witness{mtx.vin[0].scriptWitness};
+        const auto items{witness.ToVectors()};
+        BOOST_CHECK_EQUAL(witness.size(), pqsb::WITNESS_ITEMS + 1);
+        BOOST_CHECK_LE(static_cast<int64_t>(GetSerializeSize(witness) - GetSerializeSize(CScript{witness.back().begin(), witness.back().end()}) - 1), params.MaxWitnessSize());
+        BOOST_CHECK(std::ranges::all_of(items | std::views::take(pqsb::WITNESS_ITEMS), [](const auto& item) { return item.size() <= MAX_STANDARD_P2WSH_STACK_ITEM_SIZE; }));
+
+        // Above the ordinary signature the witness has the tags of the pins, then the groups of the positions,
+        // the last position first, each with its opening in the middle and its number on top. The openings
+        // and the tags have no other arrangement.
+        const auto commitment{[&](const uint160& hash) { return static_cast<uint32_t>(std::ranges::find(key.Commitments(), hash) - key.Commitments().begin()); }};
+        std::vector<uint32_t> opened, pins;
+        for (uint32_t i{0}; i < pqsb::PINS; ++i) pins.push_back(commitment(RIPEMD160(items[1 + i])));
+        for (uint32_t i{0}; i < pqsb::POSITIONS; ++i) opened.insert(opened.begin(), commitment(Hash160(items[1 + pqsb::PINS + 5 * i + 2])));
+        BOOST_CHECK(Assert(pqsb::Select(params, opened))->pins == pins);
+        BOOST_CHECK_EQUAL(pqsb::CountArrangements(params, opened, pins), 1U);
+
+        // Neither exchanged tags nor another number at a position pass.
+        CMutableTransaction changed{mtx};
+        auto stack{items};
+        std::swap(stack[1], stack[2]);
+        changed.vin[0].scriptWitness = CScriptWitness{stack};
+        BOOST_CHECK(!Verify(changed, spent));
+        for (uint32_t i{0}; i < pqsb::POSITIONS; ++i) {
+            stack = items;
+            std::vector<unsigned char>& number{stack[1 + pqsb::PINS + 5 * i + 4]};
+            number = CScriptNum::serialize(CScriptNum{number, /*fRequireMinimal=*/true}.GetInt64() + 1);
+            changed.vin[0].scriptWitness = CScriptWitness{stack};
+            BOOST_CHECK(!Verify(changed, spent));
+        }
+
+        // The signature is for one transaction only.
+        --mtx.vout[0].nValue;
+        BOOST_CHECK(!Verify(mtx, spent));
+    }
+
+    const pqsb::SecretKey hard{{pqsb::MAX_COMMITMENTS, pqsb::MIN_SIG_LEN}, seed};
+    mtx = unsigned_tx;
+    BOOST_CHECK(!pqsb::Sign(hard, cosigner, mtx, 0, spent_by(hard), {.threads = 2, .interrupted = [](uint64_t) { return true; }}));
+    BOOST_CHECK(mtx.vin[0].scriptWitness.empty() && mtx.nLockTime == 0 && mtx.vin[0].nSequence == CTxIn::SEQUENCE_FINAL);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
