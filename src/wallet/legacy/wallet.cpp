@@ -9,9 +9,6 @@ namespace legacy_migration {
 
 WalletDatabase& LegacyWallet::GetDatabase() const
 {
-    if (m_database) {
-        return CWallet::GetDatabase();
-    }
     return GetBDBRODatabase();
 }
 
@@ -21,43 +18,9 @@ BerkeleyRODatabase& LegacyWallet::GetBDBRODatabase() const
     return *m_bdbro_database;
 }
 
-LegacyDataSPKM* LegacyWallet::GetLegacyDataSPKM() const
-{
-    if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
-        return nullptr;
-    }
-    auto it = m_internal_spk_managers.find(OutputType::LEGACY);
-    if (it == m_internal_spk_managers.end()) return nullptr;
-    return dynamic_cast<LegacyDataSPKM*>(it->second);
-}
-
-LegacyDataSPKM* LegacyWallet::GetOrCreateLegacyDataSPKM()
-{
-    SetupLegacyDataSPKM();
-    return GetLegacyDataSPKM();
-}
-
-void LegacyWallet::SetupLegacyDataSPKM()
-{
-    if (!m_internal_spk_managers.empty() || !m_external_spk_managers.empty() || !m_spk_managers.empty() || IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
-        return;
-    }
-
-    Assert(GetDatabase().Format() == "bdb_ro" || GetDatabase().Format() == "sqlite-mock");
-    std::unique_ptr<ScriptPubKeyMan> spk_manager = std::make_unique<LegacyDataSPKM>(*this);
-
-    for (const auto& type : LEGACY_OUTPUT_TYPES) {
-        m_internal_spk_managers[type] = spk_manager.get();
-        m_external_spk_managers[type] = spk_manager.get();
-    }
-    uint256 id = spk_manager->GetID();
-    AddScriptPubKeyMan(id, std::move(spk_manager));
-}
-
 DBErrors LegacyWallet::ReorderTransactions()
 {
-    LOCK(cs_wallet);
-    WalletBatch batch(GetDatabase());
+    LOCK(cs_legacy_wallet);
 
     // Old wallets didn't have any defined order for transactions
     // Probably a bad idea to change the output of this
@@ -72,7 +35,7 @@ DBErrors LegacyWallet::ReorderTransactions()
         txByTime.insert(std::make_pair(wtx->nTimeReceived, wtx));
     }
 
-    nOrderPosNext = 0;
+    int64_t nOrderPosNext = 0;
     std::vector<int64_t> nOrderPosOffsets;
     for (TxItems::iterator it = txByTime.begin(); it != txByTime.end(); ++it)
     {
@@ -99,9 +62,98 @@ DBErrors LegacyWallet::ReorderTransactions()
                 continue;
         }
     }
-    batch.WriteOrderPosNext(nOrderPosNext);
-
     return DBErrors::LOAD_OK;
+}
+
+LegacyDataSPKM* LegacyWallet::GetLegacyDataSPKM() const
+{
+    return m_legacy_spkm.get();
+}
+
+LegacyDataSPKM* LegacyWallet::GetOrCreateLegacyDataSPKM()
+{
+    if (!m_legacy_spkm) {
+        m_legacy_spkm = std::make_unique<LegacyDataSPKM>(*this);
+    }
+    return GetLegacyDataSPKM();
+}
+
+bool LegacyWallet::IsWalletFlagSet(uint64_t flag) const
+{
+    return (m_wallet_flags & flag);
+}
+
+bool LegacyWallet::LoadWalletFlags(uint64_t flags)
+{
+    LOCK(cs_legacy_wallet);
+    if (((flags & KNOWN_WALLET_FLAGS) >> 32) ^ (flags >> 32)) {
+        // contains unknown non-tolerable wallet flags
+        return false;
+    }
+    m_wallet_flags = flags;
+
+    return true;
+}
+
+void LegacyWallet::LoadAddressPreviouslySpent(const CTxDestination& dest)
+{
+    m_address_book[dest].previously_spent = true;
+}
+
+void LegacyWallet::LoadAddressReceiveRequest(const CTxDestination& dest, const std::string& id, const std::string& request)
+{
+    m_address_book[dest].receive_requests[id] = request;
+}
+
+bool LegacyWallet::LoadToWallet(CWalletTx&& wtx_in)
+{
+    const auto& ins = mapWallet.emplace(wtx_in.GetHash(), std::move(wtx_in));
+    CWalletTx& wtx = ins.first->second;
+    if (!ins.second) {
+        return false;
+    }
+    wtx.m_it_wtxOrdered = wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
+    return true;
+}
+
+util::Expected<void, WalletError> LegacyWallet::Unlock(const SecureString& strWalletPassphrase)
+{
+    CKeyingMaterial plain_master_key;
+
+    {
+        LOCK(cs_legacy_wallet);
+        for (const auto& [_, master_key] : mapMasterKeys)
+        {
+            if (!DecryptMasterKey(strWalletPassphrase, master_key, plain_master_key)) {
+                continue; // try another master key
+            }
+            if (m_legacy_spkm && m_legacy_spkm->CheckDecryptionKey(plain_master_key)) {
+                m_encryption_key = plain_master_key;
+                return {};
+            }
+        }
+    }
+    return UnlockPassphraseError(strWalletPassphrase);
+}
+
+bool LegacyWallet::HasEncryptionKeys() const
+{
+    return !mapMasterKeys.empty();
+}
+
+bool LegacyWallet::WithEncryptionKey(std::function<bool (const CKeyingMaterial&)> cb) const
+{
+    LOCK(cs_legacy_wallet);
+    return cb(m_encryption_key);
+}
+
+bool LegacyWallet::IsLocked() const
+{
+    if (!HasEncryptionKeys()) {
+        return false;
+    }
+    LOCK(cs_legacy_wallet);
+    return m_encryption_key.empty();
 }
 
 } // namespace legacy_migration

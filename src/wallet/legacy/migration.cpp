@@ -21,18 +21,18 @@ namespace legacy_migration {
 // Returns wallet prefix for migration.
 // Used to name the backup file and newly created wallets.
 // E.g. a watch-only wallet is named "<prefix>_watchonly".
-static std::string MigrationPrefixName(CWallet& wallet)
+static std::string MigrationPrefixName(LegacyWallet& wallet)
 {
-    const std::string& name{wallet.GetName()};
+    const std::string& name{wallet.m_name};
     return name.empty() ? "default_wallet" : name;
 }
 
 // Returns prefix for files created in the wallets directory during migration:
 // the backup file and the temporary database. Unlike MigrationPrefixName(),
 // this is a single path component, because the wallet name can be a path.
-static std::string MigrationFilePrefix(CWallet& wallet)
+static std::string MigrationFilePrefix(LegacyWallet& wallet)
 {
-    const std::string& name{wallet.GetName()};
+    const std::string& name{wallet.m_name};
     if (name.empty()) return MigrationPrefixName(wallet);
     // fs::weakly_canonical resolves relative specifiers and removes trailing slashes.
     const fs::path legacy_wallet_path{fs::weakly_canonical(GetWalletDir() / fs::PathFromString(name))};
@@ -68,12 +68,11 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
 
 std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str& error) const
 {
-    AssertLockHeld(cs_wallet);
+    AssertLockHeld(cs_legacy_wallet);
 
     LegacyDataSPKM* legacy_spkm = GetLegacyDataSPKM();
     if (!legacy_spkm) {
-        // This wallet should be empty and there's nothing to do here.
-        Assume(GetAllScriptPubKeyMans().empty());
+        // This wallet is empty and there's nothing to do here.
         return MigrationData{};
     }
 
@@ -85,9 +84,9 @@ std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str
     return res;
 }
 
-util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, MigrationData& data) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_wallet)
+util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, MigrationData& data) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_legacy_wallet)
 {
-    AssertLockHeld(legacy_wallet.cs_wallet);
+    AssertLockHeld(legacy_wallet.cs_legacy_wallet);
 
     LegacyDataSPKM* legacy_spkm = legacy_wallet.GetLegacyDataSPKM();
 
@@ -201,9 +200,9 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
     return {}; // all good
 }
 
-util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& context, MigrationResult& res, const bool load_on_startup, const SecureString& passphrase) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_wallet)
+util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& context, MigrationResult& res, const bool load_on_startup, const SecureString& passphrase) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_legacy_wallet)
 {
-    AssertLockHeld(legacy_wallet.cs_wallet);
+    AssertLockHeld(legacy_wallet.cs_legacy_wallet);
 
     // Get all of the descriptors from the legacy wallet
     bilingual_str error;
@@ -242,7 +241,7 @@ util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& conte
 
     // Create the main migrated wallet only if there are private keys to migrate, or if the migrated wallet is supposed to be empty
     if (!data->descs.empty() || (data->descs.empty() && data->watch_descs.empty() && data->solvable_descs.empty())) {
-        auto migrated_wallet = fn_create_wallet(legacy_wallet.GetName(), 0, {});
+        auto migrated_wallet = fn_create_wallet(legacy_wallet.m_name, 0, {});
         if (!migrated_wallet.has_value()) return util::Error{util::ErrorString(migrated_wallet)};
         data->migrated_wallet = std::move(*migrated_wallet);
         res.wallet = data->migrated_wallet;
@@ -359,7 +358,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
 
     fs::path backup_filename = fs::PathFromString(strprintf("%s_%d.legacy.bak", backup_prefix, GetTime()));
     fs::path backup_path = fsbridge::AbsPathJoin(GetWalletDir(), backup_filename);
-    if (!local_wallet->BackupWallet(fs::PathToString(backup_path))) {
+    if (!local_wallet->GetDatabase().Backup(fs::PathToString(backup_path))) {
         return util::Error{_("Error: Unable to make a backup of your wallet")};
     }
     res.backup_path = backup_path;
@@ -376,7 +375,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     legacy_paths.emplace_back(legacy_paths.front().parent_path());
 
     try {
-        LOCK(local_wallet->cs_wallet);
+        LOCK(local_wallet->cs_legacy_wallet);
         auto migrate_res = DoMigration(*local_wallet, context, res, load_wallet, passphrase);
         if (!migrate_res) {
             error = util::ErrorString(migrate_res);
