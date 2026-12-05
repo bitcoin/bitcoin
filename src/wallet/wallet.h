@@ -823,6 +823,8 @@ public:
 
     /** Wallet is about to be unloaded */
     btcsignals::signal<void ()> NotifyUnload;
+    //! Whether NotifyUnload was sent, for work that starts after it.
+    std::atomic<bool> m_unloading{false};
 
     /**
      * Address book entry changed.

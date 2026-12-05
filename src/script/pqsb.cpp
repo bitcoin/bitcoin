@@ -4,9 +4,12 @@
 
 #include <script/pqsb.h>
 
+#include <hash.h>
 #include <policy/policy.h>
 #include <pubkey.h>
 #include <script/script.h>
+#include <script/signingprovider.h>
+#include <script/solver.h>
 #include <uint256.h>
 #include <util/check.h>
 
@@ -137,5 +140,13 @@ std::optional<Lock> ParseScript(const CScript& script)
     if (!lock.params.IsValid() || !lock.pubkey.IsCompressed() || !lock.pubkey.IsFullyValid()) return {};
     if (BuildScript(lock) != script) return {};
     return lock;
+}
+
+std::optional<Lock> GetLock(const SigningProvider& provider, const CScript& script_pubkey)
+{
+    std::vector<std::vector<unsigned char>> solutions;
+    CScript script;
+    if (Solver(script_pubkey, solutions) != TxoutType::WITNESS_V0_SCRIPTHASH || !provider.GetCScript(CScriptID{RIPEMD160(solutions[0])}, script)) return {};
+    return ParseScript(script);
 }
 } // namespace pqsb

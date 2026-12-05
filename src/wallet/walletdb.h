@@ -10,10 +10,13 @@
 #include <primitives/transaction.h>
 #include <primitives/transaction_identifier.h>
 #include <script/sign.h>
+#include <wallet/crypter.h>
 #include <wallet/db.h>
 #include <wallet/walletutil.h>
 
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -73,6 +76,10 @@ extern const std::string KEYMETA;
 extern const std::string LAST_DECRYPTED_FEATURES;
 extern const std::string LAST_OPENED_FEATURES;
 extern const std::string LOCKED_UTXO;
+extern const std::string PQSB_CROOT;
+extern const std::string PQSB_NEXT;
+extern const std::string PQSB_ROOT;
+extern const std::string PQSB_SIG;
 extern const std::string MASTER_KEY;
 extern const std::string MINVERSION;
 extern const std::string NAME;
@@ -264,6 +271,20 @@ public:
 
     bool WriteLockedUTXO(const COutPoint& output);
     bool EraseLockedUTXO(const COutPoint& output);
+
+    //! The secret that the hash-based secrets of the PQSB locks derive from, in a wallet that is not encrypted.
+    bool WritePQSBRoot(const CKeyingMaterial& root);
+    bool ReadPQSBRoot(CKeyingMaterial& root);
+    //! The same in an encrypted wallet. Writing it erases the one that is not encrypted.
+    bool WriteCryptedPQSBRoot(const uint256& iv, const std::vector<unsigned char>& crypted_root);
+    bool ReadCryptedPQSBRoot(uint256& iv, std::vector<unsigned char>& crypted_root);
+    //! Index of the next PQSB lock of an HD key and a level that was not handed out. A wallet that has it has
+    //! looked for payments to the locks from that one on.
+    bool WritePQSBNext(const CKeyID& key, int level, uint32_t index);
+    bool ReadPQSBNext(const CKeyID& key, int level, uint32_t& index);
+    //! The transactions that the key of a PQSB lock, or of any, has signed, by their hash without the signatures and the nonce.
+    bool WritePQSBSignature(const uint256& lock, const uint256& unsigned_hash, const CTransaction& tx);
+    std::optional<std::map<uint256, CTransactionRef>> ReadPQSBSignatures(const std::optional<uint256>& lock);
 
     bool WriteAddressPreviouslySpent(const CTxDestination& dest, bool previously_spent);
     bool WriteAddressReceiveRequest(const CTxDestination& dest, const std::string& id, const std::string& receive_request);

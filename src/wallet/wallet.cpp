@@ -140,6 +140,7 @@ bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet
         context.wallets.erase(i);
     }
     // Notify unload so that upper layers release the shared pointer.
+    wallet->m_unloading = true;
     wallet->NotifyUnload();
 
     // Write the wallet setting
@@ -826,6 +827,16 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 }
                 for (const auto& spk_man_pair : m_spk_managers) {
                     if (!spk_man_pair.second->Encrypt(plain_master_key, &batch)) {
+                        return false;
+                    }
+                }
+                // The secret of the PQSB locks, if the wallet has one. It is kept, as the locks that exist derive
+                // from it, so it is not safe from who has a copy of the wallet file from before.
+                CKeyingMaterial pqsb_root;
+                if (batch.ReadPQSBRoot(pqsb_root)) {
+                    const uint256 iv{GetRandHash()};
+                    std::vector<unsigned char> crypted_root;
+                    if (!EncryptSecret(plain_master_key, pqsb_root, iv, crypted_root) || !batch.WriteCryptedPQSBRoot(iv, crypted_root)) {
                         return false;
                     }
                 }
