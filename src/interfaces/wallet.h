@@ -167,21 +167,15 @@ public:
     virtual bool transactionCanBeBumped(const Txid& txid) = 0;
 
     //! Create bump transaction.
-    virtual bool createBumpTransaction(const Txid& txid,
-        const wallet::CCoinControl& coin_control,
-        std::vector<bilingual_str>& errors,
-        CAmount& old_fee,
-        CAmount& new_fee,
-        CMutableTransaction& mtx) = 0;
+    virtual util::Result<wallet::BumpTransactionResult> createBumpTransaction(const Txid& txid,
+        const wallet::CCoinControl& coin_control) = 0;
 
     //! Sign bump transaction.
     virtual bool signBumpTransaction(CMutableTransaction& mtx) = 0;
 
     //! Commit bump transaction.
-    virtual bool commitBumpTransaction(const Txid& txid,
-        CMutableTransaction&& mtx,
-        std::vector<bilingual_str>& errors,
-        Txid& bumped_txid) = 0;
+    virtual util::Result<wallet::BumpCommitResult> commitBumpTransaction(const Txid& txid,
+        CMutableTransaction&& mtx) = 0;
 
     //! Get a transaction.
     virtual CTransactionRef getTx(const Txid& txid) = 0;
