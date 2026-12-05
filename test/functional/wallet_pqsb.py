@@ -144,6 +144,7 @@ class WalletPQSBTest(BitcoinTestFramework):
         sent = wallet.sendall(recipients=[dest], inputs=coins[:1])
         assert sent["complete"] and sent["txid"] in node.getrawmempool()
         self.check_nonce(wallet.gettransaction(txid=sent["txid"], verbose=True)["decoded"])
+        assert_raises_rpc_error(-4, "Transaction spends a PQSB lock", wallet.bumpfee, sent["txid"])
 
         # The wallet adds an input of another descriptor and signs it after the nonce is set.
         self.funder.sendtoaddress(wallet.getnewaddress(), 1)
