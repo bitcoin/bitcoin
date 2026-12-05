@@ -1,10 +1,11 @@
 Tooling for verification of PGP signed commits
 ----------------------------------------------
 
-This is an incomplete work in progress, but currently includes a pre-push hook
-script (`pre-push-hook.sh`) for maintainers to ensure that their own commits
-are PGP signed (nearly always merge commits), as well as a Python 3 script to verify
-commits against a trusted keys list.
+This is an incomplete work in progress, but currently includes a Python 3 script
+to verify commits against a trusted keys list. The pre-push hook script
+(`pre-push-hook.sh`) for maintainers to ensure that their own commits are PGP signed
+(nearly always merge commits) is in the
+[maintainer-tools](https://github.com/bitcoin-core/bitcoin-maintainer-tools) repository.
 
 
 Using verify-commits.py safely
