@@ -15,10 +15,10 @@ and asmap community AS map data. Run the following commands from the
 `/contrib/seeds` directory:
 
 ```
-curl https://mainnet.achownodes.xyz/seeds.txt.gz | gzip -dc >> seeds_main.txt
-curl https://signet.achownodes.xyz/seeds.txt.gz | gzip -dc > seeds_signet.txt
-curl https://testnet.achownodes.xyz/seeds.txt.gz | gzip -dc > seeds_test.txt
-curl https://testnet4.achownodes.xyz/seeds.txt.gz | gzip -dc > seeds_testnet4.txt
+curl https://mainnet.achownodes.org/seeds.txt.gz | gzip -dc >> seeds_main.txt
+curl https://signet.achownodes.org/seeds.txt.gz | gzip -dc > seeds_signet.txt
+curl https://testnet.achownodes.org/seeds.txt.gz | gzip -dc > seeds_test.txt
+curl https://testnet4.achownodes.org/seeds.txt.gz | gzip -dc > seeds_testnet4.txt
 curl https://raw.githubusercontent.com/bitcoin-core/asmap-data/main/latest_asmap.dat > asmap-filled.dat
 python3 makeseeds.py -a asmap-filled.dat -s seeds_main.txt > nodes_main.txt
 python3 makeseeds.py -a asmap-filled.dat -s seeds_signet.txt -m 266000 > nodes_signet.txt
