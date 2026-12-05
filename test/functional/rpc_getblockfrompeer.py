@@ -155,6 +155,23 @@ class GetBlockFromPeerTest(BitcoinTestFramework):
         assert_equal(pruned_node.pruneblockchain(1000), pruneheight)
         assert_raises_rpc_error(-1, "Block not available (pruned data)", pruned_node.getblock, pruned_block)
 
+        self.log.info("Retry fetching a pruned block after the requested peer disconnects")
+        first_peer = pruned_node.add_p2p_connection(P2PInterface())
+        retry_block = self.nodes[0].getblockhash(3)
+        assert_raises_rpc_error(-1, "Block not available (pruned data)", pruned_node.getblock, retry_block)
+        assert_equal(pruned_node.getblockfrompeer(
+            blockhash=retry_block,
+            peer_id=pruned_node.getpeerinfo()[-1]["id"],
+            retry=True,
+        ), {})
+        first_peer.wait_for_getdata([int(retry_block, 16)])
+        assert_raises_rpc_error(-1, "Block not available (pruned data)", pruned_node.getblock, retry_block)
+        first_peer.peer_disconnect()
+        first_peer.wait_for_disconnect()
+        # Node 0 is the only remaining peer with the block.
+        self.wait_until(lambda: self.check_for_block(node=2, hash=retry_block))
+        assert_equal(pruned_node.getblock(retry_block)["hash"], retry_block)
+
 
 if __name__ == '__main__':
     GetBlockFromPeerTest(__file__).main()
