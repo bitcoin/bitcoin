@@ -66,6 +66,7 @@
 #include <util/check.h>
 #include <util/expected.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <util/log.h>
 #include <util/result.h>
 #include <util/string.h>
@@ -3201,6 +3202,7 @@ static RPCMethod dumptxoutset()
 
     if (!fs::is_fifo(path_info)) {
         fs::rename(temppath, path);
+        DirectoryCommit(path.parent_path());
     }
 
     return result;
@@ -3467,6 +3469,13 @@ UniValue WriteUTXOSnapshot(
     }
 
     CHECK_NONFATAL(written_coins_count == maybe_stats->coins_count);
+
+    if (path != temppath && !afile.Commit()) {
+        const int errno_save{errno};
+        (void)afile.fclose();
+        throw std::ios_base::failure(
+            strprintf("Error committing %s: %s", fs::PathToString(temppath), SysErrorString(errno_save)));
+    }
 
     if (afile.fclose() != 0) {
         throw std::ios_base::failure(
