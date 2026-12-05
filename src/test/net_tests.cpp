@@ -1799,9 +1799,9 @@ BOOST_AUTO_TEST_CASE(only_non_inbound_version_message_promotes_addr_to_tried)
     m_node.peerman->FinalizeNode(node_inbound);
 }
 
-BOOST_AUTO_TEST_CASE(addlocal_onlynet_externalip)
+BOOST_AUTO_TEST_CASE(addlocal_outboundnet_externalip)
 {
-    // Test that `-externalip` addresses bypass `-onlynet`, but score alone does
+    // Test that `-externalip` addresses bypass `-outboundnet`, but score alone does
     // not.
 
     CAddress addr_onion;
@@ -1812,7 +1812,7 @@ BOOST_AUTO_TEST_CASE(addlocal_onlynet_externalip)
     const auto reachable_nets_at_start{g_reachable_nets.All()};
     const bool discover_orig{fDiscover};
 
-    // Simulate using -onlynet=ipv4 -externalip=<onion>
+    // Simulate using -outboundnet=ipv4 -externalip=<onion>
     g_reachable_nets.RemoveAll();
     g_reachable_nets.Add(NET_IPV4);
     fDiscover = false;
