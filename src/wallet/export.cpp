@@ -9,9 +9,11 @@
 #include <util/expected.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/context.h>
+#include <wallet/pqsb.h>
 #include <wallet/sqlite.h>
 #include <wallet/wallet.h>
 
+#include <algorithm>
 #include <fstream>
 
 namespace wallet {
@@ -40,6 +42,13 @@ util::Expected<std::vector<WalletDescInfo>, std::string> ExportDescriptors(const
             wallet_descriptor.GetNext(),
             wallet_descriptor.cache
         );
+    }
+    if (!export_private) {
+        for (const std::string& xpub : HiddenPQSBXpubs(wallet)) {
+            if (std::ranges::any_of(wallet_descriptors, [&](const WalletDescInfo& info) { return info.descriptor.find(xpub) != std::string::npos; })) {
+                return util::Unexpected{"A descriptor has the xpub of an HD key of this wallet, from which a quantum computer gets the secrets of its PQSB locks. It is only listed with the private keys."};
+            }
+        }
     }
     return wallet_descriptors;
 }

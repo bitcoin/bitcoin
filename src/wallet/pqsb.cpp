@@ -30,6 +30,7 @@
 #include <wallet/walletdb.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -54,14 +55,15 @@ std::optional<Txid> FindSpender(const CWallet& wallet, const CScript& script_pub
 }
 } // namespace
 
+namespace {
+constexpr std::array LEVELS{56, 64, 72, 80, 88, 91};
+} // namespace
+
 std::optional<pqsb::Params> PQSBLevel(int bits)
 {
-    switch (bits) {
-    case 91: return pqsb::Params{8, 4, 110, 54};
+    if (std::ranges::find(LEVELS, bits) == LEVELS.end()) return {};
     // A byte less in the first signature is worth eight bits.
-    case 88: case 80: case 72: case 64: case 56: return pqsb::Params{9, 4, 79, static_cast<uint32_t>(55 + (88 - bits) / 8)};
-    }
-    return {};
+    return bits == 91 ? pqsb::Params{8, 4, 110, 54} : pqsb::Params{9, 4, 79, static_cast<uint32_t>(55 + (88 - bits) / 8)};
 }
 
 std::optional<pqsb::Lock> GetPQSBLock(const SigningProvider& provider, const CScript& script_pubkey)
@@ -112,7 +114,7 @@ std::map<uint32_t, CTxDestination> Locks(const CWallet& wallet, const CExtKey& m
     std::map<uint32_t, CTxDestination> locks;
     for (ScriptPubKeyMan* spk_man : wallet.GetAllScriptPubKeyMans()) {
         const auto* desc_spk_man{dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man)};
-        if (!desc_spk_man || WITH_LOCK(desc_spk_man->cs_desc_man, return desc_spk_man->GetWalletDescriptor().descriptor->IsRange())) continue;
+        if (!desc_spk_man || desc_spk_man->IsHDEnabled()) continue;
         for (const CScript& script_pubkey : desc_spk_man->GetScriptPubKeys()) {
             const auto provider{desc_spk_man->GetSolvingProvider(script_pubkey)};
             const auto lock{provider ? GetPQSBLock(*provider, script_pubkey) : std::nullopt};
@@ -213,6 +215,33 @@ util::Result<CTxDestination> CreatePQSBDestination(CWallet& wallet, int level, c
     if (!next->dest || !WalletBatch{wallet.GetDatabase()}.WritePQSBNext(level, next->index + 1)) return util::Error{Untranslated("Could not add a PQSB lock to the wallet")};
     wallet.SetAddressBook(*next->dest, label, AddressPurpose::RECEIVE);
     return *next->dest;
+}
+
+bool HidesPQSBXpub(const CWallet& wallet, const std::vector<uint32_t>& path)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!path.empty()) return path[0] == (PURPOSE | HARDENED);
+    // Any lock counts, also one that was imported, as its descriptor may claim an origin that it does not have.
+    for (ScriptPubKeyMan* spk_man : wallet.GetAllScriptPubKeyMans()) {
+        // A lock is no ranged descriptor.
+        if (spk_man->IsHDEnabled()) continue;
+        for (const CScript& script_pubkey : spk_man->GetScriptPubKeys()) {
+            const auto provider{spk_man->GetSolvingProvider(script_pubkey)};
+            if (provider && GetPQSBLock(*provider, script_pubkey)) return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> HiddenPQSBXpubs(const CWallet& wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    std::vector<std::string> xpubs;
+    if (!HidesPQSBXpub(wallet)) return xpubs;
+    const auto hd_keys{wallet.GetHDPubKeys(CWallet::HDKeyFilter::All)};
+    xpubs.reserve(hd_keys.size());
+    for (const auto& [xpub, _] : hd_keys) xpubs.push_back(EncodeExtPubKey(xpub));
+    return xpubs;
 }
 
 util::Result<std::optional<COutPoint>> FindPQSBInput(const CWallet& wallet, std::span<const COutPoint> prevouts)

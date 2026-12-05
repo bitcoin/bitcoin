@@ -570,7 +570,8 @@ RPCMethod getaddressinfo()
     DescriptorScriptPubKeyMan* desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
     if (desc_spk_man) {
         std::string desc_str;
-        if (desc_spk_man->GetDescriptorString(desc_str, /*priv=*/false)) {
+        const std::vector<std::string> hidden_xpubs{HiddenPQSBXpubs(*pwallet)};
+        if (desc_spk_man->GetDescriptorString(desc_str, /*priv=*/false) && std::ranges::none_of(hidden_xpubs, [&](const std::string& xpub) { return desc_str.find(xpub) != std::string::npos; })) {
             ret.pushKV("parent_desc", desc_str);
         }
     }

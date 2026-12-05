@@ -39,6 +39,15 @@ util::Result<CTxDestination> CreatePQSBDestination(CWallet& wallet, int level, c
 
 std::optional<pqsb::Lock> GetPQSBLock(const SigningProvider& provider, const CScript& script_pubkey);
 
+/**
+ * Whether the wallet should not show the extended public key at this path of its HD keys. From it a quantum
+ * computer gets the secrets of locks. That is so for the keys on the paths of locks, and for an HD key itself
+ * if the wallet has a lock.
+ */
+bool HidesPQSBXpub(const CWallet& wallet, const std::vector<uint32_t>& path = {}) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+//! The extended public keys of the HD keys of the wallet in their text form, if it should not show them.
+std::vector<std::string> HiddenPQSBXpubs(const CWallet& wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+
 //! The one of these outputs that belongs to a lock of the wallet. One nonce has to solve a lock, so a transaction cannot spend two.
 util::Result<std::optional<COutPoint>> FindPQSBInput(const CWallet& wallet, std::span<const COutPoint> prevouts) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
