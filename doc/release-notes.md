@@ -56,6 +56,7 @@ Notable changes
 - #36716 net: only use the select error set while connecting
 - #36818 seeds: drop 21.ninja as a makeseeds source
 - #36894 net_processing: set fDisconnect instead of calling DisconnectNode
+- #37098 chainparams: Replace achownodes.xyz with achownodes.org
 
 ### RPC
 
@@ -75,6 +76,8 @@ Notable changes
 - #35765 depends: keep local source archives in WORK_PATH
 - #36889 cmake: Switch include_directories -> target_include_directories
 - #36927 build: remove *dev* errors from dev-mode
+- #37008 cmake: Always disable install_name_tool search in macOS cross-builds
+- #37103 depends, qt: Add missing <stdlib.h> for getenv
 
 ### Test
 
@@ -84,6 +87,9 @@ Notable changes
 - #36982 test: handle mainnet logs in combine_logs.py
 - #37010 test: fix no-immediate-response check in p2p_orphan_handling.py
 - #37011 test: fix input check of bumped tx in wallet_spend_unconfirmed.py
+- #37051 test: fix block file integrity check in feature_blocksxor.py
+- #37047 fuzz: unpoison argc/argv in LLVMFuzzerInitialize under MSan
+- #37110 test: fix ineffective checks in rpc_psbt.py
 
 ### Doc
 
@@ -106,6 +112,7 @@ Thanks to everyone who directly contributed to this release:
 
 - 0xB10C
 - Antoine Poinsot
+- Ava Chow
 - Cory Fields
 - David Gumberg
 - Eugene Siegel
