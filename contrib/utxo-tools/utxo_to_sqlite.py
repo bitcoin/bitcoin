@@ -31,11 +31,19 @@ NET_MAGIC_BYTES = {
 }
 
 
+def read_exact(f, n):
+    """Read exactly n bytes from f, raising EOFError on unexpected EOF."""
+    data = f.read(n)
+    if len(data) != n:
+        raise EOFError(f"Unexpected EOF: expected {n} bytes, got {len(data)}")
+    return data
+
+
 def read_varint(f):
     """Equivalent of `ReadVarInt()` (see serialization module)."""
     n = 0
     while True:
-        dat = f.read(1)[0]
+        dat = read_exact(f, 1)[0]
         n = (n << 7) | (dat & 0x7f)
         if (dat & 0x80) > 0:
             n += 1
@@ -45,13 +53,13 @@ def read_varint(f):
 
 def read_compactsize(f):
     """Equivalent of `ReadCompactSize()` (see serialization module)."""
-    n = f.read(1)[0]
+    n = read_exact(f, 1)[0]
     if n == 253:
-        n = int.from_bytes(f.read(2), "little")
+        n = int.from_bytes(read_exact(f, 2), "little")
     elif n == 254:
-        n = int.from_bytes(f.read(4), "little")
+        n = int.from_bytes(read_exact(f, 4), "little")
     elif n == 255:
-        n = int.from_bytes(f.read(8), "little")
+        n = int.from_bytes(read_exact(f, 8), "little")
     return n
 
 
@@ -79,18 +87,18 @@ def decompress_script(f):
     """Equivalent of `DecompressScript()` (see compressor module)."""
     size = read_varint(f)  # sizes 0-5 encode compressed script types
     if size == 0:  # P2PKH
-        return bytes([0x76, 0xa9, 20]) + f.read(20) + bytes([0x88, 0xac])
+        return bytes([0x76, 0xa9, 20]) + read_exact(f, 20) + bytes([0x88, 0xac])
     elif size == 1:  # P2SH
-        return bytes([0xa9, 20]) + f.read(20) + bytes([0x87])
+        return bytes([0xa9, 20]) + read_exact(f, 20) + bytes([0x87])
     elif size in (2, 3):  # P2PK (compressed)
-        return bytes([33, size]) + f.read(32) + bytes([0xac])
+        return bytes([33, size]) + read_exact(f, 32) + bytes([0xac])
     elif size in (4, 5):  # P2PK (uncompressed)
-        compressed_pubkey = bytes([size - 2]) + f.read(32)
+        compressed_pubkey = bytes([size - 2]) + read_exact(f, 32)
         return bytes([65]) + decompress_pubkey(compressed_pubkey) + bytes([0xac])
     else:  # others (bare multisig, segwit etc.)
         size -= 6
         assert size <= 10000, f"too long script with size {size}"
-        return f.read(size)
+        return read_exact(f, size)
 
 
 def decompress_pubkey(compressed_pubkey):
@@ -138,72 +146,77 @@ def main():
     con.execute(f"CREATE TABLE utxos(txid {txid_fmt}, vout INT, value INT, coinbase INT, height INT, scriptpubkey {spk_fmt})")
 
     # read metadata (magic bytes, version, network magic, block hash, UTXO count)
-    f = open(args.infile, 'rb')
-    magic_bytes = f.read(5)
-    version = int.from_bytes(f.read(2), 'little')
-    network_magic = f.read(4)
-    block_hash = f.read(32)
-    num_utxos = int.from_bytes(f.read(8), 'little')
-    if magic_bytes != UTXO_DUMP_MAGIC:
-        print(f"Error: provided input file '{args.infile}' is not an UTXO dump.")
-        sys.exit(1)
-    if version != UTXO_DUMP_VERSION:
-        print(f"Error: provided input file '{args.infile}' has unknown UTXO dump version {version} "
-              f"(only version {UTXO_DUMP_VERSION} supported)")
-        sys.exit(1)
-    network_string = NET_MAGIC_BYTES.get(network_magic, f"unknown network ({network_magic.hex()})")
-    print(f"UTXO Snapshot for {network_string} at block hash "
-          f"{block_hash[::-1].hex()[:32]}..., contains {num_utxos} coins")
+    with open(args.infile, 'rb') as f:
+        try:
+            magic_bytes = f.read(5)
+            if magic_bytes != UTXO_DUMP_MAGIC:
+                print(f"Error: provided input file '{args.infile}' is not an UTXO dump.")
+                sys.exit(1)
+            version = int.from_bytes(read_exact(f, 2), 'little')
+            network_magic = read_exact(f, 4)
+            block_hash = read_exact(f, 32)
+            num_utxos = int.from_bytes(read_exact(f, 8), 'little')
+            if version != UTXO_DUMP_VERSION:
+                print(f"Error: provided input file '{args.infile}' has unknown UTXO dump version {version} "
+                      f"(only version {UTXO_DUMP_VERSION} supported)")
+                sys.exit(1)
+            network_string = NET_MAGIC_BYTES.get(network_magic, f"unknown network ({network_magic.hex()})")
+            print(f"UTXO Snapshot for {network_string} at block hash "
+                  f"{block_hash[::-1].hex()[:32]}..., contains {num_utxos} coins")
 
-    start_time = time.time()
-    write_batch = []
-    coins_per_hash_left = 0
-    prevout_hash = None
-    max_height = 0
+            start_time = time.time()
+            write_batch = []
+            coins_per_hash_left = 0
+            prevout_hash = None
+            max_height = 0
 
-    for coin_idx in range(1, num_utxos+1):
-        # read key (COutPoint)
-        if coins_per_hash_left == 0:  # read next prevout hash
-            prevout_hash = f.read(32)
-            coins_per_hash_left = read_compactsize(f)
-        prevout_index = read_compactsize(f)
-        # read value (Coin)
-        code = read_varint(f)
-        height = code >> 1
-        is_coinbase = code & 1
-        amount = decompress_amount(read_varint(f))
-        scriptpubkey = decompress_script(f)
+            for coin_idx in range(1, num_utxos+1):
+                # read key (COutPoint)
+                if coins_per_hash_left == 0:  # read next prevout hash
+                    prevout_hash = read_exact(f, 32)
+                    coins_per_hash_left = read_compactsize(f)
+                prevout_index = read_compactsize(f)
+                # read value (Coin)
+                code = read_varint(f)
+                height = code >> 1
+                is_coinbase = code & 1
+                amount = decompress_amount(read_varint(f))
+                scriptpubkey = decompress_script(f)
 
-        scriptpubkey_write = scriptpubkey.hex() if spk_hex else scriptpubkey
-        txid_write = prevout_hash[::-1] if txid_reverse else prevout_hash
-        txid_write = txid_write.hex() if txid_hex else txid_write
-        write_batch.append((txid_write, prevout_index, amount, is_coinbase, height, scriptpubkey_write))
-        if height > max_height:
-            max_height = height
-        coins_per_hash_left -= 1
+                scriptpubkey_write = scriptpubkey.hex() if spk_hex else scriptpubkey
+                txid_write = prevout_hash[::-1] if txid_reverse else prevout_hash
+                txid_write = txid_write.hex() if txid_hex else txid_write
+                write_batch.append((txid_write, prevout_index, amount, is_coinbase, height, scriptpubkey_write))
+                if height > max_height:
+                    max_height = height
+                coins_per_hash_left -= 1
 
-        if args.verbose:
-            print(f"Coin {coin_idx}/{num_utxos}:")
-            print(f"    prevout = {prevout_hash[::-1].hex()}:{prevout_index}")
-            print(f"    amount = {amount}, height = {height}, coinbase = {is_coinbase}")
-            print(f"    scriptPubKey = {scriptpubkey.hex()}\n")
+                if args.verbose:
+                    print(f"Coin {coin_idx}/{num_utxos}:")
+                    print(f"    prevout = {prevout_hash[::-1].hex()}:{prevout_index}")
+                    print(f"    amount = {amount}, height = {height}, coinbase = {is_coinbase}")
+                    print(f"    scriptPubKey = {scriptpubkey.hex()}\n")
 
-        if coin_idx % (16*1024) == 0 or coin_idx == num_utxos:
-            # write utxo batch to database
-            con.executemany("INSERT INTO utxos VALUES(?, ?, ?, ?, ?, ?)", write_batch)
-            con.commit()
-            write_batch.clear()
+                if coin_idx % (16*1024) == 0 or coin_idx == num_utxos:
+                    # write utxo batch to database
+                    con.executemany("INSERT INTO utxos VALUES(?, ?, ?, ?, ?, ?)", write_batch)
+                    con.commit()
+                    write_batch.clear()
 
-        if coin_idx % (1024*1024) == 0:
-            elapsed = time.time() - start_time
-            print(f"{coin_idx} coins converted [{coin_idx/num_utxos*100:.2f}%], " +
-                  f"{elapsed:.3f}s passed since start")
-    con.close()
+                if coin_idx % (1024*1024) == 0:
+                    elapsed = time.time() - start_time
+                    print(f"{coin_idx} coins converted [{coin_idx/num_utxos*100:.2f}%], " +
+                          f"{elapsed:.3f}s passed since start")
 
-    print(f"TOTAL: {num_utxos} coins written to {args.outfile}, snapshot height is {max_height}.")
-    if f.read(1) != b'':  # EOF should be reached by now
-        print(f"WARNING: input file {args.infile} has not reached EOF yet!")
-        sys.exit(1)
+            print(f"TOTAL: {num_utxos} coins written to {args.outfile}, snapshot height is {max_height}.")
+            if f.read(1) != b'':  # EOF should be reached by now
+                print(f"WARNING: input file {args.infile} has not reached EOF yet!")
+                sys.exit(1)
+        except EOFError as e:
+            print(f"Error: provided input file '{args.infile}' is truncated ({e}).")
+            sys.exit(1)
+        finally:
+            con.close()
 
 
 if __name__ == '__main__':
