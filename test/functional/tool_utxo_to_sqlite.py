@@ -151,6 +151,23 @@ class UtxoToSqliteTest(BitcoinTestFramework):
             assert_equal(muhash_index, muhash_direct_sqlite)
             os.remove(fifo_filename)
 
+        self.log.info('Verify that truncated UTXO snapshots are rejected')
+        header = b'utxo\xff' + (2).to_bytes(2, 'little') + bytes.fromhex('fabfb5da') + bytes(32) + (1).to_bytes(8, 'little')
+        truncated_cases = [
+            ("truncated_header", header[:-1]),
+            ("truncated_prevout_hash", header + bytes(16)),
+            ("truncated_compactsize", header + bytes(32) + bytes([253, 0])),
+            ("truncated_p2pkh", header + bytes(32) + bytes([1, 0, 2, 1, 0]) + bytes(10)),
+            ("truncated_script", header + bytes(32) + bytes([1, 0, 2, 1, 10]) + b'\x51'),
+        ]
+        for case_name, payload in truncated_cases:
+            truncated_filename = os.path.join(self.options.tmpdir, f"{case_name}.dat")
+            truncated_output = os.path.join(self.options.tmpdir, f"{case_name}.sqlite")
+            with open(truncated_filename, 'wb') as snapshot:
+                snapshot.write(payload)
+            result = subprocess.run([sys.executable, utxo_to_sqlite_path, truncated_filename, truncated_output], check=False)
+            assert result.returncode != 0, f"Expected non-zero exit code for {case_name}"
+
 
 if __name__ == "__main__":
     UtxoToSqliteTest(__file__).main()
