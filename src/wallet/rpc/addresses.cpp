@@ -11,6 +11,7 @@
 #include <script/solver.h>
 #include <util/bip32.h>
 #include <util/translation.h>
+#include <wallet/pqsb.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/wallet.h>
@@ -65,6 +66,66 @@ RPCMethod getnewaddress()
     }
 
     return EncodeDestination(*op_dest);
+},
+    };
+}
+
+RPCMethod createpqsbaddress()
+{
+    return RPCMethod{
+        "createpqsbaddress",
+        "Return the address of a new PQSB lock.\n"
+        "The lock is spent with a hash-based one-time signature, see spendpqsb. Its keys should sign one\n"
+        "transaction only, so the address should receive one payment only. They derive from the HD key\n"
+        "of the wallet and from a random secret, which is created with the first lock and which only the\n"
+        "wallet file has. A backup of the wallet file from after the first lock can spend the locks, the\n"
+        "descriptors of the wallet alone cannot. A wallet that is encrypted after its first lock keeps that\n"
+        "secret, which copies of the file from before have without encryption. A restored backup finds the payments to the " + util::ToString(PQSB_LOOKAHEAD) + " locks of a\n"
+        "level after those that it handed out and after every lock that it finds paid, for which this call\n"
+        "rescans the blockchain. It hands out again the locks that were handed out after the backup and not\n"
+        "paid yet. The first lock after the HD key of the wallet changed also rescans, from the time of that\n"
+        "change.\n",
+        {
+            {"label", RPCArg::Type::STR, RPCArg::Default{""}, "The label name for the address."},
+            {"level", RPCArg::Type::NUM, RPCArg::Default{80}, "The number of bits of work to forge a spend while it is unconfirmed: 80, 88 or 91.\n"
+                "Signing takes about 2^(level-48) attempts. By the estimate of the PQSB paper, forging takes about as\n"
+                "much work as mining 4, 1,000 and 10,000 blocks, so larger amounts want a higher level or several\n"
+                "locks. Test chains also allow 56, 64 and 72."},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR, "address", "The address of the lock"},
+            }
+        },
+        RPCExamples{
+            HelpExampleCli("createpqsbaddress", "")
+            + HelpExampleRpc("createpqsbaddress", "")
+        },
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+{
+    std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet) return UniValue::VNULL;
+
+    const int level{self.Arg<int>("level")};
+    const auto params{PQSBLevel(level)};
+    if (!params) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid level %d", level));
+    }
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error: Private keys are disabled for this wallet");
+    }
+    // The wallet has to know of the payments in the most recent block
+    // the user could have gotten from another RPC command prior to now
+    pwallet->BlockUntilSyncedToCurrentChain();
+    WITH_LOCK(pwallet->cs_wallet, EnsureWalletIsUnlocked(*pwallet));
+
+    const auto dest{CreatePQSBDestination(*pwallet, level, LabelFromValue(request.params[0]))};
+    if (!dest) throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(dest).original);
+
+    UniValue result{UniValue::VOBJ};
+    result.pushKV("address", EncodeDestination(*dest));
+    return result;
 },
     };
 }

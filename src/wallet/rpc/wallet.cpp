@@ -1058,6 +1058,7 @@ RPCMethod derivehdkey()
 }
 
 // addresses
+RPCMethod createpqsbaddress();
 RPCMethod getaddressinfo();
 RPCMethod getnewaddress();
 RPCMethod getrawchangeaddress();
@@ -1100,6 +1101,9 @@ RPCMethod bumpfee();
 RPCMethod psbtbumpfee();
 RPCMethod send();
 RPCMethod sendall();
+RPCMethod spendpqsb();
+RPCMethod getpqsbinfo();
+RPCMethod abortpqsb();
 RPCMethod walletprocesspsbt();
 RPCMethod walletcreatefundedpsbt();
 RPCMethod signrawtransactionwithwallet();
@@ -1128,6 +1132,7 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &backupwallet},
         {"wallet", &bumpfee},
         {"wallet", &psbtbumpfee},
+        {"wallet", &createpqsbaddress},
         {"wallet", &createwallet},
         {"wallet", &createwalletdescriptor},
         {"wallet", &derivehdkey},
@@ -1173,6 +1178,9 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &signrawtransactionwithwallet},
         {"wallet", &simulaterawtransaction},
         {"wallet", &sendall},
+        {"wallet", &spendpqsb},
+        {"wallet", &getpqsbinfo},
+        {"wallet", &abortpqsb},
         {"wallet", &unloadwallet},
         {"wallet", &walletcreatefundedpsbt},
 #ifdef ENABLE_EXTERNAL_SIGNER
