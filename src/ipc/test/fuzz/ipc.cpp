@@ -4,6 +4,7 @@
 
 #include <capnp/capability.h>
 #include <capnp/rpc.h>
+#include <consensus/consensus.h>
 #include <ipc/test/fuzz/ipc_fuzz.capnp.h>
 #include <ipc/test/fuzz/ipc_fuzz.capnp.proxy.h>
 #include <ipc/test/fuzz/ipc_fuzz.h>
@@ -115,6 +116,9 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
             },
             [&] {
                 CScript script{ConsumeScript(fuzzed_data_provider)};
+                // Much larger scripts can go over capnp message traversal limit, no
+                // real caller passes anything bigger than a block
+                if (script.size() > MAX_BLOCK_SERIALIZED_SIZE) return;
                 CScript expected{script};
                 expected << OP_NOP;
                 assert(ipc.m_client->passScript(script) == expected);
@@ -128,6 +132,7 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                 const CMutableTransaction mutable_tx = ConsumeTransaction(fuzzed_data_provider, std::nullopt);
                 if (mutable_tx.vin.empty()) return;
                 const CTransactionRef tx = MakeTransactionRef(mutable_tx);
+                if (tx->ComputeTotalSize() > MAX_BLOCK_SERIALIZED_SIZE) return;
                 assert(ipc.m_client->passTransaction(tx)->Equals(*tx));
             });
     }
