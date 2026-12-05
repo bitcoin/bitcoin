@@ -98,6 +98,16 @@
 #include <tuple>
 #include <vector>
 
+#ifndef WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
+
 using kernel::CCoinsStats;
 using kernel::CoinStatsHashType;
 
@@ -3150,19 +3160,63 @@ static RPCMethod dumptxoutset()
 
     const ArgsManager& args{EnsureAnyArgsman(request.context)};
     const fs::path path = fsbridge::AbsPathJoin(args.GetDataDirNet(), fs::u8path(self.Arg<std::string_view>("path")));
-    const auto path_info{fs::status(path)};
+    const auto path_info{fs::symlink_status(path)};
+    const bool is_fifo{fs::is_fifo(path_info)};
     // Write to a temporary path and then move into `path` on completion
     // to avoid confusion due to an interruption. If a named pipe passed, write directly to it.
-    const fs::path temppath = fs::is_fifo(path_info) ? path : path + ".incomplete";
+    const fs::path temppath = is_fifo ? path : path + ".incomplete";
 
-    if (fs::exists(path_info) && !fs::is_fifo(path_info)) {
+    if (fs::exists(path_info) && !is_fifo) {
         throw JSONRPCError(
             RPC_INVALID_PARAMETER,
             path.utf8string() + " already exists. If you are sure this is what you want, "
             "move it out of the way first");
     }
 
-    FILE* file{fsbridge::fopen(temppath, "wb")};
+    auto open_dump_file = [](const fs::path& p, bool fifo) -> FILE* {
+#ifndef WIN32
+        const int flags = fifo ? (O_WRONLY | O_NOFOLLOW) : (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW);
+        const int fd = ::open(p.c_str(), flags, 0666);
+        if (fd == -1) return nullptr;
+        if (fifo) {
+            struct stat st;
+            if (::fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode)) {
+                ::close(fd);
+                return nullptr;
+            }
+        }
+        FILE* f = ::fdopen(fd, "wb");
+        if (!f) {
+            ::close(fd);
+            return nullptr;
+        }
+        return f;
+#else
+        if (fifo) return nullptr;
+        const HANDLE handle = CreateFileW(
+            p.wstring().c_str(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return nullptr;
+        const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_WRONLY | _O_BINARY);
+        if (fd == -1) {
+            CloseHandle(handle);
+            return nullptr;
+        }
+        FILE* f = _fdopen(fd, "wb");
+        if (!f) {
+            _close(fd);
+            return nullptr;
+        }
+        return f;
+#endif
+    };
+
+    FILE* file{open_dump_file(temppath, is_fifo)};
     AutoFile afile{file};
     if (afile.IsNull()) {
         throw JSONRPCError(
@@ -3199,7 +3253,7 @@ static RPCMethod dumptxoutset()
                                               in_memory);
     }
 
-    if (!fs::is_fifo(path_info)) {
+    if (!is_fifo) {
         fs::rename(temppath, path);
     }
 
