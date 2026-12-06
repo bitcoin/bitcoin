@@ -1,6 +1,6 @@
 # Copyright (c) The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
-# file COPYING or https://opensource.org/license/mit/.
+# file COPYING or https://opensource.org/license/mit.
 
 # Gets the version of the MinGW-w64 used by the C++ compiler.
 # Sets ${version_var} in the parent scope, or leaves it unset if

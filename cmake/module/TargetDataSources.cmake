@@ -1,6 +1,6 @@
-# Copyright (c) 2023-present The Bitcoin Core developers
+# Copyright (c) 2023 The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
-# file COPYING or https://opensource.org/license/mit/.
+# file COPYING or https://opensource.org/license/mit.
 
 macro(set_add_custom_command_options)
   set(DEPENDS_EXPLICIT_OPT "")

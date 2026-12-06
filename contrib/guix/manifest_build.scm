@@ -1,3 +1,7 @@
+;; Copyright (c) The Bitcoin Core developers
+;; Distributed under the MIT software license, see the accompanying
+;; file COPYING or https://opensource.org/license/mit.
+
 (use-modules ((gnu packages bash) #:select (bash-minimal))
              ((gnu packages cmake) #:select (cmake-minimal))
              ((gnu packages commencement) #:select (gcc-toolchain-14))
