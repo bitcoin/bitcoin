@@ -3,9 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "common.h"
-#include "unixlistener.h"
 #include <mp/test/foo.capnp.h>
 #include <mp/test/foo.capnp.proxy.h>
+#include <mp/test/socketlistener.h>
 
 #include <chrono>
 #include <compare>
@@ -27,7 +27,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <unistd.h>
 
 namespace mp {
 namespace test {
@@ -41,7 +40,7 @@ constexpr auto FAILURE_TIMEOUT = std::chrono::seconds{30};
 class ClientSetup
 {
 public:
-    explicit ClientSetup(int fd)
+    explicit ClientSetup(SocketId fd)
         : thread([this, fd] {
               EventLoop loop("mptest-client", DefaultLogHandler);
               client_promise.set_value(ConnectStream<messages::FooInterface>(loop, MakeStream(loop, fd)));
@@ -66,7 +65,7 @@ public:
 };
 
 //! Runs a server EventLoop on its own thread, starts ListenConnections() on a
-//! UnixListener socket, and records connection/disconnection counts through
+//! SocketListener socket, and records connection/disconnection counts through
 //! EventLoop test hooks
 class ListenSetup
 {
@@ -133,7 +132,7 @@ public:
         KJ_REQUIRE(matched);
     }
 
-    UnixListener listener;
+    SocketListener listener;
     std::promise<void> ready_promise;
     std::optional<EventLoopRef> m_loop_ref;
     Mutex counter_mutex;
@@ -193,6 +192,34 @@ KJ_TEST("ListenConnections enforces a local connection limit")
     KJ_EXPECT(client3->client->add(3, 4) == 7);
 }
 
+KJ_TEST("ListenConnections resumes after a local disconnect")
+{
+    // A connection closed locally (here by erasing it from the incoming-
+    // connection list) must still free the listener's slot so the listener
+    // resumes accepting. The counter decrement runs as an addSyncCleanup cleanup;
+    // if it were in the onDisconnect handler it would be canceled by the
+    // local close and the slot would stay stuck.
+    ListenSetup server(/*max_connections=*/1);
+
+    auto client1 = std::make_unique<ClientSetup>(server.listener.MakeConnectedSocket());
+    server.WaitForConnectedCount(1);
+    KJ_EXPECT(client1->client->add(1, 2) == 3);
+
+    auto client2 = std::make_unique<ClientSetup>(server.listener.MakeConnectedSocket());
+    (**server.m_loop_ref).sync([] {});
+    KJ_EXPECT(server.ConnectedCount() == 1);
+
+    // Close the first connection locally on the event loop thread.
+    EventLoop& loop{**server.m_loop_ref};
+    loop.sync([&] {
+        KJ_REQUIRE(loop.m_incoming_connections.size() == 1);
+        loop.m_incoming_connections.pop_front();
+    });
+
+    server.WaitForConnectedCount(2);
+    KJ_EXPECT(client2->client->add(2, 3) == 5);
+}
+
 KJ_TEST("ListenConnections accepts multiple connections")
 {
     // With max-connections=2, two clients should be accepted and usable at the
@@ -242,8 +269,8 @@ KJ_TEST("ListenConnections handles a client that disconnects before being accept
 
     // This is racy, if the close does not happen before accept(),
     // the connection is accepted normally.
-    int fd = server.listener.MakeConnectedSocket();
-    KJ_SYSCALL(close(fd));
+    SocketId fd = server.listener.MakeConnectedSocket();
+    CloseSocket(fd);
 
     // Wait for the connection to either be accepted and disconnected, or fail
     // to be accepted and log the error above.
