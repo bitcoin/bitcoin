@@ -559,4 +559,18 @@ BOOST_AUTO_TEST_CASE(unicodepath)
 }
 
 
+// The CDBWrapper constructor throws if the database cannot be opened. In that
+// case ~CDBWrapper() does not run, so the LevelDB objects allocated by the
+// constructor must be freed some other way. A leak here does not fail this
+// test on its own, it is only reported by a leak checker such as LSan.
+BOOST_AUTO_TEST_CASE(ctor_throws_on_open_failure)
+{
+    const fs::path path{m_args.GetDataDirBase() / "dbwrapper_open_failure"};
+    fs::create_directories(path);
+    // A CURRENT file that points to a manifest that does not exist.
+    std::ofstream{fs::PathToString(path / "CURRENT")} << "MANIFEST-000001\n";
+
+    BOOST_CHECK_EXCEPTION(CDBWrapper({.path = path, .cache_bytes = 1_MiB}), dbwrapper_error, HasReason("Fatal LevelDB error"));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
