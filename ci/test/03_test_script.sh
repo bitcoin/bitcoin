@@ -15,7 +15,7 @@ fi
 
 cd "${BASE_ROOT_DIR}"
 
-export PATH="/path_with space:${PATH}"
+export PATH="/path_with space:${HOME}/.local/bin:${PATH}"
 
 echo "Number of available processing units: $(nproc)"
 if [ "$CI_OS_NAME" == "macos" ]; then
