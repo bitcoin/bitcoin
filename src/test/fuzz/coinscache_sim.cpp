@@ -14,6 +14,7 @@
 #include <util/check.h>
 #include <util/threadpool.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -167,9 +168,14 @@ public:
         return std::nullopt;
     }
 
-    void BatchWrite(CoinsViewCacheCursor& cursor, const uint256&) final
+    void BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256&) final
     {
+        for (const COutPoint& op : spents) {
+            m_data.erase(op);
+        }
         for (auto it{cursor.Begin()}; it != cursor.End(); it = cursor.NextAndMaybeErase(*it)) {
+            // No outpoint may be in both spents and the cursor (see CCoinsView::BatchWrite).
+            assert(!std::binary_search(spents.begin(), spents.end(), it->first));
             if (it->second.IsDirty()) {
                 if (it->second.coin.IsSpent()) {
                     m_data.erase(it->first);
@@ -282,6 +288,8 @@ FUZZ_TARGET(coinscache_sim, .init = [] { static auto setup{MakeNoLogFileContext<
         if (caches.empty()) {
             caches.emplace_back(new CCoinsViewCache(&bottom, /*deterministic=*/true));
             fetch_scopes.emplace_back();
+            // Small thresholds (0 disables) mix compacted and map-resident spents.
+            caches.back()->SetCompactSpentsThreshold(provider.ConsumeIntegralInRange<size_t>(0, 4));
             sim_caches[caches.size()].Wipe();
         }
         assert(caches.size() == fetch_scopes.size());
@@ -419,6 +427,7 @@ FUZZ_TARGET(coinscache_sim, .init = [] { static auto setup{MakeNoLogFileContext<
                         caches.emplace_back(new CoinsViewOverlay(&*caches.back(), g_thread_pool, /*deterministic=*/true));
                         fetch_scopes.emplace_back(make_fetch_scope());
                     }
+                    caches.back()->SetCompactSpentsThreshold(provider.ConsumeIntegralInRange<size_t>(0, 4));
                     // Apply to simulation data.
                     sim_caches[caches.size()].Wipe();
                 }

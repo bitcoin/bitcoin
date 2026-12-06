@@ -70,11 +70,11 @@ private:
     mutable std::vector<CacheCoinSnapshot> m_expected_snapshot{ComputeCacheCoinsSnapshot()};
 
 public:
-    void BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block_hash) override
+    void BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256& block_hash) override
     {
         // Nothing must modify cacheCoins other than BatchWrite.
         assert(ComputeCacheCoinsSnapshot() == m_expected_snapshot);
-        CCoinsViewCache::BatchWrite(cursor, block_hash);
+        CCoinsViewCache::BatchWrite(cursor, spents, block_hash);
         m_expected_snapshot = ComputeCacheCoinsSnapshot();
     }
 
@@ -234,8 +234,7 @@ void TestCoinsView(FuzzedDataProvider& fuzzed_data_provider, CCoinsViewCache& co
                 random_mutable_transaction = *opt_mutable_transaction;
             },
             [&] {
-                CoinsCachePair sentinel{};
-                sentinel.second.SelfRef(sentinel);
+                CoinsSentinel sentinel{};
                 size_t dirty_count{0};
                 CCoinsMapMemoryResource resource;
                 CCoinsMap coins_map{0, SaltedCoinsCacheHasher{/*deterministic=*/true}, CCoinsMap::key_equal{}, &resource};
@@ -255,16 +254,17 @@ void TestCoinsView(FuzzedDataProvider& fuzzed_data_provider, CCoinsViewCache& co
                     bool fresh{!coins_view_cache.PeekCoin(random_out_point) && fuzzed_data_provider.ConsumeBool()};
                     bool dirty{fresh || fuzzed_data_provider.ConsumeBool()};
                     auto it{coins_map.emplace(random_out_point, std::move(coins_cache_entry)).first};
-                    if (dirty) CCoinsCacheEntry::SetDirty(*it, sentinel);
-                    if (fresh) CCoinsCacheEntry::SetFresh(*it, sentinel);
+                    if (dirty) CCoinsCacheEntry::SetDirty(*it, sentinel.unspent);
+                    if (fresh) CCoinsCacheEntry::SetFresh(*it, sentinel.unspent);
                     dirty_count += dirty;
                 }
                 auto cursor{CoinsViewCacheCursor(dirty_count, sentinel, coins_map, /*will_erase=*/true)};
+                CompactSpentsList spents;
                 uint256 best_block{coins_view_cache.GetBestBlock()};
                 if (fuzzed_data_provider.ConsumeBool()) best_block = ConsumeUInt256(fuzzed_data_provider);
                 // Set best block hash to non-null to satisfy the assertion in CCoinsViewDB::BatchWrite().
                 if (is_db && best_block.IsNull()) best_block = uint256::ONE;
-                coins_view_cache.BatchWrite(cursor, best_block);
+                coins_view_cache.BatchWrite(cursor, spents, best_block);
             });
     }
 
@@ -400,6 +400,7 @@ FUZZ_TARGET(coins_view, .init = initialize_coins_view)
 {
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
     CCoinsViewCache coins_view_cache{&CoinsViewEmpty::Get(), /*deterministic=*/true};
+    coins_view_cache.SetCompactSpentsThreshold(fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4));
     TestCoinsView(fuzzed_data_provider, coins_view_cache, &CoinsViewEmpty::Get());
 }
 
@@ -413,6 +414,7 @@ FUZZ_TARGET(coins_view_db, .init = initialize_coins_view)
     };
     CCoinsViewDB backend_coins_view{std::move(db_params), CoinsViewOptions{}};
     CCoinsViewCache coins_view_cache{&backend_coins_view, /*deterministic=*/true};
+    coins_view_cache.SetCompactSpentsThreshold(fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4));
     TestCoinsView(fuzzed_data_provider, coins_view_cache, &backend_coins_view);
 }
 
@@ -426,7 +428,11 @@ FUZZ_TARGET(coins_view_overlay, .init = initialize_coins_view)
     StartPoolIfNeeded();
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
     MutationGuardCoinsViewCache backend_cache{&CoinsViewEmpty::Get(), /*deterministic=*/true};
+    // Compaction on the backend happens entirely inside BatchWrite, which the
+    // mutation guard permits; the overlay compacts during normal operation.
+    backend_cache.SetCompactSpentsThreshold(fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4));
     CoinsViewOverlay coins_view_cache{&backend_cache, g_thread_pool, /*deterministic=*/true};
+    coins_view_cache.SetCompactSpentsThreshold(fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4));
     CBlock block{BuildRandomBlock(fuzzed_data_provider, backend_cache)};
     const auto reset_guard{coins_view_cache.StartFetching(block)};
     TestCoinsView(fuzzed_data_provider, coins_view_cache, &backend_cache);
@@ -444,8 +450,10 @@ FUZZ_TARGET(coins_view_stacked, .init = initialize_coins_view)
     };
     CCoinsViewDB backend_base_coins_view{std::move(db_params), CoinsViewOptions{}};
     CCoinsViewCache backend_cache{&backend_base_coins_view, /*deterministic=*/true};
+    backend_cache.SetCompactSpentsThreshold(fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4));
     TestCoinsView(fuzzed_data_provider, backend_cache, &backend_base_coins_view);
     CoinsViewOverlay coins_view_cache{&backend_cache, g_thread_pool, /*deterministic=*/true};
+    coins_view_cache.SetCompactSpentsThreshold(fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4));
     CBlock block{BuildRandomBlock(fuzzed_data_provider, backend_base_coins_view)};
     {
         const auto reset_guard{coins_view_cache.StartFetching(block)};

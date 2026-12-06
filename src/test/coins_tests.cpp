@@ -18,6 +18,7 @@
 #include <util/check.h>
 #include <util/strencodings.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <variant>
@@ -50,9 +51,18 @@ public:
 
     uint256 GetBestBlock() const override { return hashBestBlock_; }
 
-    void BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block_hash) override
+    void BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256& block_hash) override
     {
+        for (const COutPoint& outpoint : spents) {
+            map_[outpoint] = Coin{};
+            if (m_rng.randrange(3) == 0) {
+                // Randomly delete empty entries on write.
+                map_.erase(outpoint);
+            }
+        }
         for (auto it{cursor.Begin()}; it != cursor.End(); it = cursor.NextAndMaybeErase(*it)){
+            // No outpoint may be in both spents and the cursor (see CCoinsView::BatchWrite).
+            assert(!std::binary_search(spents.begin(), spents.end(), it->first));
             if (it->second.IsDirty()) {
                 // Same optimization used in CCoinsViewDB is to only write dirty entries.
                 map_[it->first] = it->second.coin;
@@ -75,8 +85,8 @@ public:
     void SelfTest(bool sanity_check = true) const
     {
         // Manually recompute the dynamic usage of the whole data, and compare it.
-        size_t ret = memusage::DynamicUsage(cacheCoins);
-        size_t count = 0;
+        size_t ret = memusage::DynamicUsage(cacheCoins) + memusage::DynamicUsage(m_compact_spents) + m_spents_filter.DynamicMemoryUsage();
+        size_t count = m_compact_spents.size();
         for (const auto& entry : cacheCoins) {
             ret += entry.second.coin.DynamicMemoryUsage();
             ++count;
@@ -89,7 +99,8 @@ public:
     }
 
     CCoinsMap& map() const { return cacheCoins; }
-    CoinsCachePair& sentinel() const { return m_sentinel; }
+    CoinsSentinel& sentinel() const { return m_sentinel; }
+    size_t& spent_count() const { return m_spent_count; }
     size_t& usage() const { return cachedCoinsUsage; }
     size_t& dirty() const { return m_dirty_count; }
 };
@@ -133,6 +144,7 @@ void SimulationTest(CCoinsView* base, bool fake_best_block)
     // The cache stack.
     std::vector<std::unique_ptr<CCoinsViewCacheTest>> stack; // A stack of CCoinsViewCaches on top.
     stack.push_back(std::make_unique<CCoinsViewCacheTest>(base)); // Start with one cache.
+    stack.back()->SetCompactSpentsThreshold(m_rng.randrange(4));
 
     // Use a limited set of random transaction ids, so we do test overwriting entries.
     std::vector<Txid> txids;
@@ -255,6 +267,7 @@ void SimulationTest(CCoinsView* base, bool fake_best_block)
                     removed_all_caches = true;
                 }
                 stack.push_back(std::make_unique<CCoinsViewCacheTest>(tip));
+                stack.back()->SetCompactSpentsThreshold(m_rng.randrange(4));
                 if (stack.size() == 4) {
                     reached_4_caches = true;
                 }
@@ -334,6 +347,7 @@ BOOST_FIXTURE_TEST_CASE(updatecoins_simulation_test, UpdateTest)
     CCoinsViewTest base{m_rng}; // A CCoinsViewTest at the bottom.
     std::vector<std::unique_ptr<CCoinsViewCacheTest>> stack; // A stack of CCoinsViewCaches on top.
     stack.push_back(std::make_unique<CCoinsViewCacheTest>(&base)); // Start with one cache.
+    stack.back()->SetCompactSpentsThreshold(m_rng.randrange(4));
 
     // Track the txids we've used in various sets
     std::set<COutPoint> coinbase_coins;
@@ -506,8 +520,10 @@ BOOST_FIXTURE_TEST_CASE(updatecoins_simulation_test, UpdateTest)
                     tip = stack.back().get();
                 }
                 stack.push_back(std::make_unique<CCoinsViewCacheTest>(tip));
+                stack.back()->SetCompactSpentsThreshold(m_rng.randrange(4));
             }
         }
+        stack[0]->SanityCheck();
     }
 
     // Verify coverage.
@@ -615,14 +631,20 @@ static void SetCoinsValue(const CAmount value, Coin& coin)
     }
 }
 
-static size_t InsertCoinsMapEntry(CCoinsMap& map, CoinsCachePair& sentinel, const CoinEntry& cache_coin)
+static size_t InsertCoinsMapEntry(CCoinsMap& map, CoinsSentinel& sentinel, const CoinEntry& cache_coin)
 {
     CCoinsCacheEntry entry;
     SetCoinsValue(cache_coin.value, entry.coin);
     auto [iter, inserted] = map.emplace(OUTPOINT, std::move(entry));
     assert(inserted);
-    if (cache_coin.IsDirty()) CCoinsCacheEntry::SetDirty(*iter, sentinel);
-    if (cache_coin.IsFresh()) CCoinsCacheEntry::SetFresh(*iter, sentinel);
+    // Spent coins that are dirty belong on the spent list, matching the
+    // production invariant maintained by CCoinsViewCache::SetSpent(). The
+    // test-only states SPENT_CLEAN and SPENT_FRESH cannot occur in production
+    // and are deliberately kept off the spent list (and not counted).
+    const bool spent{cache_coin.value == SPENT && cache_coin.IsDirty()};
+    CoinsCachePair& list{spent ? sentinel.spent : sentinel.unspent};
+    if (cache_coin.IsDirty()) CCoinsCacheEntry::SetDirty(*iter, list);
+    if (cache_coin.IsFresh()) CCoinsCacheEntry::SetFresh(*iter, list);
     return iter->second.coin.DynamicMemoryUsage();
 }
 
@@ -638,14 +660,14 @@ static MaybeCoin GetCoinsMapEntry(const CCoinsMap& map, const COutPoint& outp = 
 
 static void WriteCoinsViewEntry(CCoinsView& view, const MaybeCoin& cache_coin)
 {
-    CoinsCachePair sentinel{};
-    sentinel.second.SelfRef(sentinel);
+    CoinsSentinel sentinel{};
     CCoinsMapMemoryResource resource;
     CCoinsMap map{0, CCoinsMap::hasher{}, CCoinsMap::key_equal{}, &resource};
     if (cache_coin) InsertCoinsMapEntry(map, sentinel, *cache_coin);
     size_t dirty_count{cache_coin && cache_coin->IsDirty()};
     auto cursor{CoinsViewCacheCursor(dirty_count, sentinel, map, /*will_erase=*/true)};
-    view.BatchWrite(cursor, {});
+    CompactSpentsList spents;
+    view.BatchWrite(cursor, spents, {});
     BOOST_CHECK_EQUAL(dirty_count, 0U);
 }
 
@@ -659,6 +681,7 @@ public:
         if (cache_coin) {
             cache.usage() += InsertCoinsMapEntry(cache.map(), cache.sentinel(), *cache_coin);
             cache.dirty() += cache_coin->IsDirty();
+            cache.spent_count() += cache_coin->value == SPENT && cache_coin->IsDirty();
         }
     }
 
@@ -1176,6 +1199,188 @@ BOOST_AUTO_TEST_CASE(ccoins_reset_guard)
     // Flush should be a no-op after reset.
     cache.Flush();
     BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(compact_spents_filter_basic)
+{
+    CompactSpentsFilter filter{/*deterministic=*/false};
+
+    // An empty filter contains nothing.
+    BOOST_CHECK(!filter.MayContain(COutPoint(Txid::FromUint256(m_rng.rand256()), 0)));
+
+    // Entry counts chosen to hit the sizing edges: 1 and 2 (the one-block
+    // minimum), 1024 (exactly 16 bits/entry after power-of-two rounding — the
+    // worst-case, highest-FP configuration), 1025 (just past the boundary,
+    // ~32 bits/entry — the best case), and a typical larger count.
+    for (const size_t num_entries : {1, 2, 1024, 1025, 10'000}) {
+        std::vector<COutPoint> entries;
+        entries.reserve(num_entries);
+        for (size_t i{0}; i < num_entries; ++i) {
+            entries.emplace_back(Txid::FromUint256(m_rng.rand256()), m_rng.randbits(2));
+        }
+        filter.Reset(entries.size());
+        for (const COutPoint& outpoint : entries) filter.Insert(outpoint);
+
+        // No false negatives: correctness of IsCompactSpent() depends on this.
+        // (REQUIRE, not CHECK: one failure in these loops means thousands
+        // more; stop at the first, which is also where a debugger halts.)
+        for (const COutPoint& outpoint : entries) {
+            BOOST_REQUIRE(filter.MayContain(outpoint));
+        }
+
+        // The false positive rate for outpoints never inserted should be far
+        // below this generous 1% bound at every size (expected is about 0.1%
+        // in the worst-case 16 bits/entry configuration).
+        size_t false_positives{0};
+        constexpr size_t NUM_PROBES{20'000};
+        for (size_t i{0}; i < NUM_PROBES; ++i) {
+            false_positives += filter.MayContain(COutPoint(Txid::FromUint256(m_rng.rand256()), 0));
+        }
+        BOOST_CHECK_LT(false_positives, NUM_PROBES / 100);
+
+        // Growing within the same size by inserting only the new entries gives
+        // the same filter as a rebuild (deterministic salts, so comparable).
+        CompactSpentsFilter rebuilt{/*deterministic=*/true}, grown{/*deterministic=*/true};
+        const size_t half{num_entries / 2};
+        grown.Reset(num_entries);
+        for (size_t i{0}; i < half; ++i) grown.Insert(entries[i]);
+        BOOST_CHECK(grown.Fits(num_entries));
+        for (size_t i{half}; i < num_entries; ++i) grown.Insert(entries[i]);
+        rebuilt.Reset(num_entries);
+        for (const COutPoint& outpoint : entries) rebuilt.Insert(outpoint);
+        for (size_t i{0}; i < NUM_PROBES; ++i) {
+            const COutPoint probe{Txid::FromUint256(m_rng.rand256()), 0};
+            BOOST_REQUIRE_EQUAL(grown.MayContain(probe), rebuilt.MayContain(probe));
+        }
+        BOOST_CHECK(!grown.Fits(num_entries * 64));
+
+        // Reset(0) empties the filter again.
+        filter.Reset(0);
+        BOOST_CHECK(!filter.MayContain(entries[0]));
+    }
+}
+
+// End-to-end: spent coins compacted into m_compact_spents must be reported as
+// nonexistent by every lookup path, even though the base still has them; this
+// exercises CompactSpents() (merge + filter update) and IsCompactSpent().
+BOOST_AUTO_TEST_CASE(compact_spents_lookup)
+{
+    CCoinsViewCacheTest base{&CoinsViewEmpty::Get()};
+    std::vector<COutPoint> outpoints;
+    for (int i{0}; i < 100; ++i) {
+        COutPoint outpoint{Txid::FromUint256(m_rng.rand256()), 0};
+        base.AddCoin(outpoint, Coin{CTxOut{i + 1, CScript{}}, 1, false}, false);
+        outpoints.push_back(outpoint);
+    }
+    // Compact aggressively: every spend immediately moves to the vector, so
+    // each iteration below performs a merge and a filter update.
+    CCoinsViewCache cache{&base};
+    cache.SetCompactSpentsThreshold(1);
+    for (const COutPoint& outpoint : outpoints) {
+        BOOST_REQUIRE(cache.SpendCoin(outpoint));
+    }
+    cache.SanityCheck();
+    for (const COutPoint& outpoint : outpoints) {
+        BOOST_REQUIRE(!cache.HaveCoin(outpoint));
+        BOOST_REQUIRE(!cache.GetCoin(outpoint));
+        BOOST_REQUIRE(!cache.PeekCoin(outpoint));
+        BOOST_REQUIRE(base.PeekCoin(outpoint)); // base unaware until Flush
+    }
+    cache.Flush();
+    for (const COutPoint& outpoint : outpoints) {
+        BOOST_REQUIRE(!cache.HaveCoin(outpoint));
+        BOOST_REQUIRE(!cache.GetCoin(outpoint));
+        BOOST_REQUIRE(!cache.PeekCoin(outpoint));
+        BOOST_REQUIRE(!base.PeekCoin(outpoint));
+    }
+}
+
+//! Records the spents list handed to BatchWrite before forwarding it.
+struct SpentsRecordingView : public CCoinsViewBacked {
+    using CCoinsViewBacked::CCoinsViewBacked;
+    CompactSpentsList recorded;
+    void BatchWrite(CoinsViewCacheCursor& cursor, const CompactSpentsList& spents, const uint256& block_hash) override
+    {
+        recorded = spents;
+        CCoinsViewBacked::BatchWrite(cursor, spents, block_hash);
+    }
+};
+
+// A compacted spend whose coin is later re-created must not reach the base
+// view as a spent coin. RemoveShadowedSpents() drops such entries before
+// BatchWrite(). This test contrasts what happens with a normal spent coin
+// versus a coin that's spent and then re-created as unspent.
+BOOST_AUTO_TEST_CASE(compact_spents_shadowed_purged)
+{
+    CCoinsViewCacheTest base{&CoinsViewEmpty::Get()};
+    const COutPoint recreated{Txid::FromUint256(m_rng.rand256()), 0};
+    const COutPoint spent{Txid::FromUint256(m_rng.rand256()), 0};
+    base.AddCoin(recreated, Coin{CTxOut{1, CScript{}}, 1, false}, false);
+    base.AddCoin(spent, Coin{CTxOut{2, CScript{}}, 1, false}, false);
+
+    SpentsRecordingView recorder{&base};
+    CCoinsViewCache cache{&recorder};
+    cache.SetCompactSpentsThreshold(1);
+    BOOST_CHECK(cache.SpendCoin(recreated));
+    BOOST_CHECK(cache.SpendCoin(spent));
+    cache.AddCoin(recreated, Coin{CTxOut{3, CScript{}}, 2, false}, false);
+    cache.Flush();
+
+    BOOST_CHECK(std::find(recorder.recorded.begin(), recorder.recorded.end(), spent) != recorder.recorded.end());
+    BOOST_CHECK(std::find(recorder.recorded.begin(), recorder.recorded.end(), recreated) == recorder.recorded.end());
+    BOOST_CHECK(base.HaveCoin(recreated));
+    BOOST_CHECK(!base.HaveCoin(spent));
+}
+
+// Sync() writes compacted spents to the base and clears the vector, but keeps
+// unspent map entries, so the cache must stay usable afterward.
+BOOST_AUTO_TEST_CASE(compact_spents_sync)
+{
+    CCoinsViewCacheTest base{&CoinsViewEmpty::Get()};
+    std::vector<COutPoint> spent, kept;
+    for (int i{0}; i < 10; ++i) {
+        spent.emplace_back(Txid::FromUint256(m_rng.rand256()), 0);
+        kept.emplace_back(Txid::FromUint256(m_rng.rand256()), 0);
+        base.AddCoin(spent.back(), Coin{CTxOut{1, CScript{}}, 1, false}, false);
+        base.AddCoin(kept.back(), Coin{CTxOut{2, CScript{}}, 1, false}, false);
+    }
+    CCoinsViewCacheTest cache{&base};
+    cache.SetCompactSpentsThreshold(1);
+    // These two loops "fault in" all 20 coins from the base.
+    for (const COutPoint& outpoint : kept) BOOST_REQUIRE(!cache.AccessCoin(outpoint).IsSpent());
+    for (const COutPoint& outpoint : spent) BOOST_REQUIRE(cache.SpendCoin(outpoint));
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 20U);
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 10U);
+
+    cache.Sync();
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 10U);
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0U);
+    for (const COutPoint& outpoint : spent) {
+        BOOST_REQUIRE(!base.HaveCoin(outpoint));
+        BOOST_REQUIRE(!cache.HaveCoin(outpoint));
+    }
+    for (const COutPoint& outpoint : kept) BOOST_REQUIRE(cache.HaveCoinInCache(outpoint));
+    cache.SelfTest();
+
+    // With the vector cleared, re-creating a synced spend is FRESH again, so
+    // spending it erases it instead of compacting it.
+    cache.AddCoin(spent[0], Coin{CTxOut{3, CScript{}}, 2, false}, false);
+    BOOST_CHECK(cache.map().at(spent[0]).IsFresh());
+    BOOST_REQUIRE(cache.SpendCoin(spent[0]));
+    BOOST_CHECK(!cache.map().contains(spent[0]));
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 10U);
+
+    // Spending a kept coin compacts it into a new vector.
+    BOOST_REQUIRE(cache.SpendCoin(kept[0]));
+    BOOST_CHECK(!cache.map().contains(kept[0]));
+    BOOST_CHECK(!cache.HaveCoin(kept[0]));
+    BOOST_CHECK(base.HaveCoin(kept[0]));
+    cache.SelfTest();
+
+    cache.Flush();
+    BOOST_CHECK(!base.HaveCoin(spent[0]));
+    BOOST_CHECK(!base.HaveCoin(kept[0]));
+    for (size_t i{1}; i < kept.size(); ++i) BOOST_REQUIRE(base.HaveCoin(kept[i]));
 }
 
 BOOST_AUTO_TEST_CASE(ccoins_peekcoin)
