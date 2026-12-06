@@ -97,7 +97,8 @@ uint64_t ChallengePrefix(const uint256& before, const uint256& after)
     for (int i{0}; i < 4; ++i) {
         const uint64_t a{ReadBE64(after.begin() + 24 - 8 * i)}, b{ReadBE64(before.begin() + 24 - 8 * i)};
         limbs[i] = SubtractLimb(a, b, borrow);
-        borrow = a < b || (a == b && borrow);
+        // Without a branch: the digests are random, so one would be mispredicted every other time.
+        borrow = static_cast<bool>(static_cast<int>(a < b) | (static_cast<int>(a == b) & static_cast<int>(borrow)));
     }
     return (limbs[3] & (std::numeric_limits<uint64_t>::max() >> 1)) << 1 | limbs[2] >> 63;
 }
@@ -374,16 +375,37 @@ Signer::Midstates Signer::Prepare(uint32_t sequence) const
     return midstates;
 }
 
+bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound)
+{
+    // The number of values below this one, by a binary search that multiplies where it would branch.
+    const uint64_t* base{sorted.data()};
+    for (size_t size{sorted.size()}; size > 1;) {
+        const size_t half{size / 2};
+        base += half * static_cast<size_t>(base[half - 1] < value);
+        size -= half;
+    }
+    const size_t index{static_cast<size_t>(base - sorted.data()) + static_cast<size_t>(*base < value)};
+    // The closest value on either side, if there is one.
+    const uint64_t above{sorted[index - static_cast<size_t>(index == sorted.size())]}, below{sorted[index - static_cast<size_t>(index > 0)]};
+    const uint64_t distance_above{above >= value ? above - value : std::numeric_limits<uint64_t>::max()};
+    const uint64_t distance_below{below < value ? value - below : std::numeric_limits<uint64_t>::max()};
+    return static_cast<bool>(static_cast<int>(distance_above <= bound) | static_cast<int>(distance_below <= bound));
+}
+
+bool Signer::Near(uint32_t position, uint64_t prefix) const
+{
+    // Which half a binary search goes on in depends on the secret scalars and is as good as random, so a branch
+    // would be mispredicted every other time, and how long the search takes would tell about the scalars.
+    return NearAny(m_prefixes, prefix, m_ranges[position].coarse);
+}
+
 std::optional<Signer::Match> Signer::Find(uint32_t position, const uint256& before, const uint256& after) const
 {
     // A position is solved if twice the difference of the digests around its OP_CODESEPARATOR is close to a
     // scalar or its negation. Their distance is then the second component of a short signature. No point
     // is that close to zero, so the distance does not wrap around.
     const Range& range{m_ranges[position]};
-    const uint64_t prefix{ChallengePrefix(before, after)};
-    const auto coarse{std::ranges::lower_bound(m_prefixes, prefix)};
-    if ((coarse == m_prefixes.end() || *coarse - prefix > range.coarse) &&
-        (coarse == m_prefixes.begin() || prefix - *std::prev(coarse) > range.coarse)) return {};
+    if (!Near(position, ChallengePrefix(before, after))) return {};
 
     const Num difference{Subtract(ToScalar(after), ToScalar(before))};
     const Num challenge{Add(difference, difference)};

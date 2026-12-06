@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <numeric>
 #include <ranges>
 #include <set>
@@ -355,6 +356,32 @@ BOOST_AUTO_TEST_CASE(sign)
     mtx = unsigned_tx;
     BOOST_CHECK(!pqsb::Sign(hard, cosigner, mtx, 0, spent_by(hard), {.threads = 2, .interrupted = [](uint64_t) { return true; }}));
     BOOST_CHECK(mtx.vin[0].scriptWitness.empty() && mtx.nLockTime == 0 && mtx.vin[0].nSequence == CTxIn::SEQUENCE_FINAL);
+}
+
+BOOST_AUTO_TEST_CASE(near_any)
+{
+    // The search without branches finds a point within the bound exactly if there is one, for every number of
+    // points that a lock can have.
+    constexpr uint64_t MAX{std::numeric_limits<uint64_t>::max()};
+    for (size_t size{1}; size <= 2 * pqsb::MAX_COMMITMENTS; ++size) {
+        std::vector<uint64_t> sorted(size);
+        for (uint64_t& point : sorted) point = m_rng.randbool() ? m_rng.rand64() : m_rng.randbool() ? m_rng.randrange<uint64_t>(64) : MAX - m_rng.randrange<uint64_t>(64);
+        std::ranges::sort(sorted);
+        for (const uint64_t bound : {uint64_t{0}, uint64_t{1}, uint64_t{5}, m_rng.rand64() >> 8, MAX}) {
+            std::vector<uint64_t> values{0, 1, MAX - 1, MAX, m_rng.rand64()};
+            for (const uint64_t point : sorted) {
+                // On both sides of a point and of the ends of its window, where they exist.
+                for (const uint64_t offset : {uint64_t{0}, uint64_t{1}, bound, bound == MAX ? bound : bound + 1}) {
+                    if (point >= offset) values.push_back(point - offset);
+                    if (MAX - point >= offset) values.push_back(point + offset);
+                }
+            }
+            for (const uint64_t value : values) {
+                const bool expected{std::ranges::any_of(sorted, [&](uint64_t point) { return (point > value ? point - value : value - point) <= bound; })};
+                BOOST_CHECK_EQUAL(pqsb::NearAny(sorted, value, bound), expected);
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
