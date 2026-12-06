@@ -1,3 +1,21 @@
+# my-bitcoin-repost
+
+> **Note:** This is my personal fork of [Bitcoin Core](https://github.com/bitcoin/bitcoin), used for learning and experimenting. It is not the official Bitcoin Core project. Original code © The Bitcoin Core developers, released under the MIT License (see `COPYING`).
+
+## What I'm doing with this fork
+- Studying how Bitcoin Core works
+- Testing my own changes (listed below as I make them)
+
+## My changes
+- *(none yet)*
+
+---
+
+
+
+
+
+
 Based on Bitcoin Core (github.com/bitcoin/bitcoin), MIT License.Bitcoin Core integration/staging tree
 =====================================
 
