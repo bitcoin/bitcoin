@@ -10,7 +10,8 @@ export CI_IMAGE_NAME_TAG="mirror.gcr.io/ubuntu:22.04"
 # Use minimum supported python3.10 and gcc-12, see doc/dependencies.md
 export PACKAGES="gcc-12 g++-12 python3-zmq libleveldb-dev python3-pip"
 export DEP_OPTS="CC=gcc-12 CXX=g++-12"
-# Ubuntu 22.04 ships CMake 3.22.1, so install CMake 3.25.2 from PyPI.
+# Ubuntu 22.04 ships CMake 3.22.1, so install CMake 3.25.2 from PyPI,
+# which is required to build Qt in depends, see depends/README.md.
 export PIP_PACKAGES="plyvel cmake==3.25.2"
 export TEST_RUNNER_EXTRA="--previous-releases --coverage --extended --exclude feature_dbcrash"  # Run extended tests so that coverage does not fail, but exclude the very slow dbcrash
 export CI_LIMIT_STACK_SIZE=1

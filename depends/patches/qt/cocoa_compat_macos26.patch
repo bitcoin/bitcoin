@@ -1,0 +1,28 @@
+Disable macOS 26 features in QMacAccessibilityElement
+
+Bypasses an undefined reference to ___isPlatformVersionAtLeast
+for the @available(macOS 26, *) check.
+
+Can be dropped once OSX_MIN_VERSION is updated to 26.0+.
+
+
+--- a/qtbase/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
++++ b/qtbase/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+@@ -811,7 +811,7 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+ - (NSArray *)accessibilityAttributeNames {
+     NSMutableArray *attributes = [[NSMutableArray new] autorelease];
+ 
+-#if QT_APPLE_SDK_EQUAL_OR_ABOVE(MACOS(26))
++#if 0
+     if (@available(macOS 26, *))
+         [attributes addObject:NSAccessibilityLanguageAttribute];
+ #endif
+@@ -830,7 +830,7 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+         return nil;
+     }
+ 
+-#if QT_APPLE_SDK_EQUAL_OR_ABOVE(MACOS(26))
++#if 0
+     if (@available(macOS 26, *)) {
+         if ([attribute isEqualToString:NSAccessibilityLanguageAttribute]) {
+             QAccessibleAttributesInterface *attributesIface = iface->attributesInterface();
