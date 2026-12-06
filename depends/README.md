@@ -6,6 +6,10 @@ as well as [packages.md](packages.md) for how to add packages.
 
 ## Usage
 
+Building the Qt packages requires CMake 3.25 or newer, which is higher than the [minimum version](../doc/dependencies.md)
+otherwise required to build Bitcoin Core itself. On systems that ship an older CMake, such as Ubuntu 22.04, either install
+a newer CMake or skip Qt by building with [`NO_QT=1`](#dependency-options).
+
 ### Ubuntu & Debian
 
     apt install cmake curl make patch
