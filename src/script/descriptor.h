@@ -6,6 +6,7 @@
 #define BITCOIN_SCRIPT_DESCRIPTOR_H
 
 #include <outputtype.h>
+#include <util/result.h>
 #include <pubkey.h>
 #include <uint256.h>
 #include <util/expected.h>
@@ -259,5 +260,17 @@ std::unique_ptr<Descriptor> InferDescriptor(const CScript& script, const Signing
  * Miniscript expressions, where the public serialization is used as provided.
 */
 uint256 CompatDescriptorHash(const Descriptor& desc);
+
+/** Assemble and validate a Multisig descriptor during the multisig wallet setup process.
+ *  Keys are sorted so descriptor string produced doesn't vary with key input order.
+ * Key origin is mandatory and formatted [fingerprint/path]xpub.
+ *
+ * @param[in] threshold    Signatures required, 1 <= threshold <= keys.size().
+ * @param[in] keys         Key expressions, formatted [fingerprint/path]xpub.
+ * @param[in] output_type  BECH32 for wsh(sortedmulti(...)), or BECH32M for tr(musig(...),sortedmulti_a(...)).
+ *                         other types return an error.
+ * @return The ranged, multipath descriptor with checksum, or an error describing what was rejected.
+ */
+util::Result<std::string> CreateMultisigDescriptor(int threshold, const std::vector<std::string>& keys, OutputType output_type);
 
 #endif // BITCOIN_SCRIPT_DESCRIPTOR_H
