@@ -81,7 +81,12 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
 
         self.log.info("prune some blocks")
         for node in self.nodes[:2]:
-            with node.assert_debug_log(['limited pruning to height 689']):
+            with node.assert_debug_log([], unexpected_msgs=['flush mode=FORCE_SYNC']):
+                assert_equal(node.pruneblockchain(0), -1)
+            with node.assert_debug_log(
+                ['limited pruning to height 689'],
+                unexpected_msgs=['flush mode=FORCE_SYNC'],  # TODO: Flush before manual pruning with indexes enabled
+            ):
                 pruneheight_new = node.pruneblockchain(400)
                 # the prune heights used here and below are magic numbers that are determined by the
                 # thresholds at which block files wrap, so they depend on disk serialization and default block file size.
@@ -118,7 +123,8 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
 
         self.log.info("prune exactly up to the indices best blocks while the indices are disabled")
         for i in range(3):
-            pruneheight_2 = self.nodes[i].pruneblockchain(1000)
+            with self.nodes[i].assert_debug_log([], unexpected_msgs=['flush mode=FORCE_SYNC']):
+                pruneheight_2 = self.nodes[i].pruneblockchain(1000)
             assert_equal(pruneheight_2, 753)
             # Restart the nodes again with the indices activated
             self.restart_node(i, extra_args=self.extra_args[i])
