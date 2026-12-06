@@ -69,6 +69,10 @@ std::optional<Selection> Select(const Params& params, std::span<const uint32_t> 
 //! the script accepts.
 uint64_t CountArrangements(const Params& params, std::span<const uint32_t> opened, std::span<const uint32_t> pins);
 
+//! Whether a value of `sorted`, which is ascending and not empty, differs from `value` by at most `bound`. No branch
+//! depends on the values.
+bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound);
+
 /**
  * Signs one input of a transaction in which only the nonce is left to choose. The nonce is nLockTime and the
  * nSequence of the input, as in the reference implementation, or the data of the last output, as in the paper.
@@ -108,6 +112,8 @@ class Signer
     //! Hash of the outputs, up to the nonce if an output carries it.
     HashWriter m_outputs;
 
+    //! Whether the most significant 64 bits of a challenge are close enough to those of a point to solve a position.
+    bool Near(uint32_t position, uint64_t prefix) const;
     std::optional<Match> Find(uint32_t position, const uint256& before, const uint256& after) const;
 
 public:
