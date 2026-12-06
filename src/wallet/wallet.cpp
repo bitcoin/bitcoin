@@ -2204,7 +2204,7 @@ util::Result<void> CWallet::RemoveTxs(std::vector<Txid>& txs_to_remove)
 util::Result<void> CWallet::RemoveTxs(WalletBatch& batch, std::vector<Txid>& txs_to_remove)
 {
     AssertLockHeld(cs_wallet);
-    if (!batch.HasActiveTxn()) return util::Error{strprintf(_("The transactions removal process can only be executed within a db txn"))};
+    if (!batch.HasActiveTxn()) return util::Error{_("The transactions removal process can only be executed within a db txn")};
 
     // Check for transaction existence and remove entries from disk
     std::vector<decltype(mapWallet)::const_iterator> erased_txs;

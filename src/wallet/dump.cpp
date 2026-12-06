@@ -135,7 +135,7 @@ static void WalletToolReleaseWallet(CWallet* wallet)
 bool CreateFromDump(const ArgsManager& args, const std::string& name, const fs::path& wallet_path, bilingual_str& error)
 {
     if (name.empty()) {
-        tfm::format(std::cerr, "Wallet name cannot be empty\n");
+        std::cerr << "Wallet name cannot be empty\n";
         return false;
     }
 
@@ -260,7 +260,7 @@ bool CreateFromDump(const ArgsManager& args, const std::string& name, const fs::
             std::vector<unsigned char> k = ParseHex(key);
             std::vector<unsigned char> v = ParseHex(value);
             if (!batch->Write(std::span{k}, std::span{v})) {
-                error = strprintf(_("Error: Unable to write record to new wallet"));
+                error = _("Error: Unable to write record to new wallet");
                 ret = false;
                 break;
             }

@@ -73,7 +73,7 @@ static int AppInitUtil(ArgsManager& args, int argc, char* argv[])
         tfm::format(std::cout, "%s", strUsage);
 
         if (argc < 2) {
-            tfm::format(std::cerr, "Error: too few parameters\n");
+            std::cerr << "Error: too few parameters\n";
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
@@ -232,7 +232,7 @@ MAIN_FUNCTION
 
     const auto cmd = args.GetCommand();
     if (!cmd) {
-        tfm::format(std::cerr, "Error: must specify a command\n");
+        std::cerr << "Error: must specify a command\n";
         return EXIT_FAILURE;
     }
 

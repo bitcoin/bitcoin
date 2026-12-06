@@ -127,7 +127,7 @@ static int AppInitRawTx(int argc, char* argv[])
         tfm::format(std::cout, "%s", strUsage);
 
         if (argc < 2) {
-            tfm::format(std::cerr, "Error: too few parameters\n");
+            std::cerr << "Error: too few parameters\n";
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
