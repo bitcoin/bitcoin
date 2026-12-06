@@ -10,14 +10,17 @@
 #include <hash.h>
 #include <primitives/transaction.h>
 #include <script/pqsb.h>
+#include <script/pqsb_prefilter.h>
 #include <script/script.h>
 #include <support/allocators/secure.h>
 #include <uint256.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 class CKey;
@@ -99,6 +102,8 @@ class Signer
     const CTxOut m_spent;
     const CScript m_script;
     const bool m_output_nonce;
+    //! Hashes for the prefilter in front of Try, if nLockTime is the nonce and there is a hasher for this CPU.
+    const prefilter::Hasher* const m_hasher;
     //! The scalars and their negations in ascending order.
     SecureVector<Point> m_points;
     //! Most significant 64 bits of the points.
@@ -111,24 +116,45 @@ class Signer
     HashWriter m_start;
     //! Hash of the outputs, up to the nonce if an output carries it.
     HashWriter m_outputs;
+    //! Hash of the outpoints of all inputs.
+    uint256 m_hash_prevouts;
 
     //! Whether the most significant 64 bits of a challenge are close enough to those of a point to solve a position.
     bool Near(uint32_t position, uint64_t prefix) const;
     std::optional<Match> Find(uint32_t position, const uint256& before, const uint256& after) const;
 
 public:
+    //! A signature hash as four limbs of 64 bits, the least significant first.
+    using Limbs = std::array<uint64_t, 4>;
+
     //! Signature hashes for one nSequence of the input, up to what changes with every nonce.
     struct Midstates {
         uint32_t sequence;
         //! One for every script of m_codes.
         std::vector<HashWriter> digests;
+        //! For the hasher: the signature hashes before and after the first OP_CODESEPARATOR.
+        std::array<prefilter::Tail, 2> tails;
     };
 
-    Signer(const SecretKey& key LIFETIMEBOUND, const CKey& cosigner LIFETIMEBOUND, const CMutableTransaction& tx, unsigned int nIn, const CTxOut& spent, bool output_nonce);
+    Signer(const SecretKey& key LIFETIMEBOUND, const CKey& cosigner LIFETIMEBOUND, const CMutableTransaction& tx, unsigned int nIn, const CTxOut& spent, bool output_nonce, const prefilter::Hasher* hasher = nullptr);
 
     Midstates Prepare(uint32_t sequence) const;
     //! The signed transaction if this nonce solves the lock, which few do.
     std::optional<CMutableTransaction> Try(const Midstates& midstates, uint32_t locktime, const uint256& output = {}) const;
+
+    //! The hasher of the prefilter, if there is one.
+    const prefilter::Hasher* GetHasher() const { return m_hasher; }
+    //! The signature hashes before and after the first OP_CODESEPARATOR, as Try computes them.
+    std::pair<Limbs, Limbs> FirstHashes(const Midstates& midstates, uint32_t locktime) const;
+    //! The same from the hasher, for as many locktimes as it has lanes.
+    void FirstHashes(const Midstates& midstates, std::span<const uint32_t> locktimes, std::span<Limbs> before, std::span<Limbs> after) const;
+    /**
+     * Whether each of these locktimes, as many as the hasher has lanes, may solve the first position. This is
+     * never wrong about a locktime that does, and Try decides about those that it lets through.
+     */
+    void Prefilter(const Midstates& midstates, std::span<const uint32_t> locktimes, std::span<bool> may_solve) const;
+    //! Whether the hasher computes the signature hashes that Try computes, for a few nonces.
+    bool CheckHasher() const;
 };
 
 struct SignOptions {
@@ -137,6 +163,8 @@ struct SignOptions {
     std::function<bool(uint64_t)> interrupted{[](uint64_t) { return false; }};
     //! Vary the data of the last output in place of nLockTime and the nSequence of the input.
     bool output_nonce{false};
+    //! The hasher of the prefilter if nLockTime is the nonce, or none for no prefilter. By default that of this CPU.
+    std::optional<const prefilter::Hasher*> hasher{};
 };
 
 /**
