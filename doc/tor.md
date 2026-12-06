@@ -12,7 +12,7 @@ The following directions assume you have a Tor proxy running on port 9050. Many 
 - Tor removed v2 support beginning with version 0.4.6.
 
 - Bitcoin Core 31.0 removed `tor` as a network name. Use `onion` instead,
-  as in `-onlynet=onion` or `-proxy=addr:port=onion`
+  as in `-outboundnet=onion` or `-proxy=addr:port=onion`
   ([#34031](https://github.com/bitcoin/bitcoin/pull/34031)).
   The `-debug=tor` logging category is unaffected.
 
@@ -28,7 +28,7 @@ information in the debug log about your Tor configuration.
 
 CLI `-addrinfo` returns the number of addresses known to your node per
 network. This can be useful to see how many onion peers your node knows,
-e.g. for `-onlynet=onion`.
+e.g. for `-outboundnet=onion`.
 
 You can use the `getnodeaddresses` RPC to fetch a number of onion peers known to your node; run `bitcoin-cli help getnodeaddresses` for details.
 
@@ -81,11 +81,11 @@ with the prefix `unix:` (e.g. `-onion=unix:/home/me/torsocket`).
         addresses or hostnames in these parameters. Such addresses can also be
         exchanged with other P2P nodes.
 
-    -onlynet=onion
+    -outboundnet=onion
         Make automatic outbound connections only to .onion addresses. Inbound
         and manual connections are not affected by this option. It can be
-        specified multiple times to allow multiple networks, e.g. onlynet=onion,
-        onlynet=i2p, onlynet=cjdns.
+        specified multiple times to allow multiple networks, e.g. outboundnet=onion,
+        outboundnet=i2p, outboundnet=cjdns.
 
 In a typical situation, this suffices to run behind a Tor proxy:
 
