@@ -2643,13 +2643,15 @@ void PeerManagerImpl::ProcessGetBlockData(CNode& pfrom, Peer& peer, const CInv& 
     std::shared_ptr<const CBlock> pblock;
     if (a_recent_block && a_recent_block->GetHash() == inv.hash) {
         pblock = a_recent_block;
-    } else if (inv.IsMsgWitnessBlk()) {
-        // Fast-path: in this case it is possible to serve the block directly from disk,
-        // as the network format matches the format on disk
-        if (const auto block_data{m_chainman.m_blockman.ReadRawBlock(block_pos)}) {
+    } else if (const bool strip_witness{inv.IsMsgBlk() && !m_chainparams.GetConsensus().signet_blocks};
+               inv.IsMsgWitnessBlk() || strip_witness) {
+        // Serve blocks directly from disk, stripping witnesses for MSG_BLOCK.
+        // Signet MSG_BLOCK uses ReadBlock below because verifying the coinbase solution requires decoded transactions.
+        const auto& blockman{m_chainman.m_blockman};
+        if (const auto block_data{strip_witness ? blockman.ReadBlockWithoutWitness(block_pos, inv.hash) : blockman.ReadRawBlock(block_pos)}) {
             MakeAndPushMessage(pfrom, NetMsgType::BLOCK, std::span{*block_data});
         } else {
-            if (WITH_LOCK(m_chainman.GetMutex(), return m_chainman.m_blockman.IsBlockPruned(*pindex))) {
+            if (WITH_LOCK(m_chainman.GetMutex(), return blockman.IsBlockPruned(*pindex))) {
                 LogDebug(BCLog::NET, "Block was pruned before it could be read, %s", pfrom.DisconnectMsg());
             } else {
                 LogError("Cannot load block from disk, %s", pfrom.DisconnectMsg());
