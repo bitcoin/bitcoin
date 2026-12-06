@@ -148,6 +148,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   script/miniscript.cpp
   script/parsing.cpp
   script/pqsb.cpp
+  script/pqsb_prefilter.cpp
   script/pqsb_sign.cpp
   script/sign.cpp
   script/signingprovider.cpp
@@ -163,6 +164,32 @@ target_link_libraries(bitcoin_common
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
     $<$<PLATFORM_ID:Windows>:ws2_32>
 )
+
+# Hashers of the prefilter of the PQSB search, each built for the instructions that it uses, as those of SHA-256 are.
+# The ones for x86 need the registers of x86-64.
+if(HAVE_SSE41 AND HAVE_X86_SHANI AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  target_compile_definitions(bitcoin_common PRIVATE ENABLE_SSE41 ENABLE_X86_SHANI)
+  target_sources(bitcoin_common PRIVATE script/pqsb_prefilter_x86_shani.cpp)
+  set_property(SOURCE script/pqsb_prefilter_x86_shani.cpp PROPERTY
+    COMPILE_OPTIONS ${SSE41_CXXFLAGS} ${X86_SHANI_CXXFLAGS}
+  )
+endif()
+
+if(HAVE_AVX2 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  target_compile_definitions(bitcoin_common PRIVATE ENABLE_AVX2)
+  target_sources(bitcoin_common PRIVATE script/pqsb_prefilter_avx2.cpp)
+  set_property(SOURCE script/pqsb_prefilter_avx2.cpp PROPERTY
+    COMPILE_OPTIONS ${AVX2_CXXFLAGS}
+  )
+endif()
+
+if(HAVE_ARM_SHANI)
+  target_compile_definitions(bitcoin_common PRIVATE ENABLE_ARM_SHANI)
+  target_sources(bitcoin_common PRIVATE script/pqsb_prefilter_arm_shani.cpp)
+  set_property(SOURCE script/pqsb_prefilter_arm_shani.cpp PROPERTY
+    COMPILE_OPTIONS ${ARM_SHANI_CXXFLAGS}
+  )
+endif()
 
 include(InstallBinaryComponent)
 

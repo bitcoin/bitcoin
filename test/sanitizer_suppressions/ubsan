@@ -52,12 +52,14 @@ unsigned-integer-overflow:CompressAmount
 unsigned-integer-overflow:DecompressAmount
 unsigned-integer-overflow:crypto/
 unsigned-integer-overflow:MurmurHash3
+unsigned-integer-overflow:script/pqsb_prefilter
 unsigned-integer-overflow:TxConfirmStats::EstimateMedianVal
 unsigned-integer-overflow:InsecureRandomContext::rand64
 unsigned-integer-overflow:InsecureRandomContext::SplitMix64
 unsigned-integer-overflow:bitset_detail::PopCount
 implicit-integer-sign-change:compressor.h
 implicit-integer-sign-change:crypto/
+implicit-integer-sign-change:script/pqsb_prefilter
 implicit-integer-sign-change:TxConfirmStats::removeTx
 implicit-integer-sign-change:EvalScript
 implicit-signed-integer-truncation:crypto/
@@ -65,6 +67,7 @@ implicit-unsigned-integer-truncation:SaltedCoinsCacheHasher::operator()
 implicit-unsigned-integer-truncation:crypto/
 shift-base:arith_uint256.cpp
 shift-base:crypto/
+shift-base:script/pqsb_prefilter
 shift-base:streams.h
 shift-base:FormatHDKeypath
 shift-base:InsecureRandomContext::rand64

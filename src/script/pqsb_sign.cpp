@@ -16,6 +16,7 @@
 #include <random.h>
 #include <script/interpreter.h>
 #include <script/pqsb.h>
+#include <script/pqsb_prefilter.h>
 #include <script/script.h>
 #include <script/verify_flags.h>
 #include <secp256k1.h>
@@ -43,6 +44,7 @@
 namespace pqsb {
 namespace {
 using Num = arith_uint256;
+using Limbs = Signer::Limbs;
 
 //! Order of the secp256k1 group. All scalars are reduced modulo it.
 const Num ORDER{UintToArith256(uint256{"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"})};
@@ -89,13 +91,20 @@ uint64_t SubtractLimb(uint64_t a, uint64_t b, bool borrow)
     return (high & 0xffffffff) << 32 | (low & 0xffffffff);
 }
 
+Limbs ToLimbs(const uint256& digest)
+{
+    Limbs limbs;
+    for (int i{0}; i < 4; ++i) limbs[i] = ReadBE64(digest.begin() + 24 - 8 * i);
+    return limbs;
+}
+
 //! Most significant 64 bits of twice the difference of two digests modulo the order, give or take one.
-uint64_t ChallengePrefix(const uint256& before, const uint256& after)
+uint64_t ChallengePrefix(const Limbs& before, const Limbs& after)
 {
     uint64_t limbs[4];
     bool borrow{false};
     for (int i{0}; i < 4; ++i) {
-        const uint64_t a{ReadBE64(after.begin() + 24 - 8 * i)}, b{ReadBE64(before.begin() + 24 - 8 * i)};
+        const uint64_t a{after[i]}, b{before[i]};
         limbs[i] = SubtractLimb(a, b, borrow);
         // Without a branch: the digests are random, so one would be mispredicted every other time.
         borrow = static_cast<bool>(static_cast<int>(a < b) | (static_cast<int>(a == b) & static_cast<int>(borrow)));
@@ -321,9 +330,10 @@ struct Signer::Match {
     Num distance;
 };
 
-Signer::Signer(const SecretKey& key, const CKey& cosigner, const CMutableTransaction& tx, unsigned int nIn, const CTxOut& spent, bool output_nonce)
+Signer::Signer(const SecretKey& key, const CKey& cosigner, const CMutableTransaction& tx, unsigned int nIn, const CTxOut& spent, bool output_nonce, const prefilter::Hasher* hasher)
     : m_key{key}, m_cosigner{cosigner}, m_tx{tx}, m_in{nIn}, m_spent{spent},
-      m_script{BuildScript({key.GetParams(), key.Commitments(), cosigner.GetPubKey()})}, m_output_nonce{output_nonce}
+      m_script{BuildScript({key.GetParams(), key.Commitments(), cosigner.GetPubKey()})}, m_output_nonce{output_nonce},
+      m_hasher{output_nonce ? nullptr : hasher}
 {
     Assert(m_in < m_tx.vin.size() && m_tx.vin[m_in].scriptSig.empty());
     Assert(!m_output_nonce || (!m_tx.vout.empty() && m_tx.vout.back().scriptPubKey.size() == NonceScript().size()));
@@ -348,7 +358,8 @@ Signer::Signer(const SecretKey& key, const CKey& cosigner, const CMutableTransac
 
     HashWriter prevouts;
     for (const CTxIn& txin : m_tx.vin) prevouts << txin.prevout;
-    m_start << m_tx.version << prevouts.GetHash();
+    m_hash_prevouts = prevouts.GetHash();
+    m_start << m_tx.version << m_hash_prevouts;
 
     m_codes.push_back(m_script);
     opcodetype opcode;
@@ -362,15 +373,26 @@ Signer::Midstates Signer::Prepare(uint32_t sequence) const
 {
     HashWriter sequences;
     for (unsigned int i{0}; i < m_tx.vin.size(); ++i) sequences << (i == m_in ? sequence : m_tx.vin[i].nSequence);
+    const uint256 hash_sequences{sequences.GetHash()};
     HashWriter start{m_start};
-    start << sequences.GetHash() << m_tx.vin[m_in].prevout;
+    start << hash_sequences << m_tx.vin[m_in].prevout;
     const uint256 hash_outputs{HashWriter{m_outputs}.GetHash()};
 
-    Midstates midstates{sequence, {}};
+    Midstates midstates{sequence, {}, {}};
     for (const CScript& code : m_codes) {
         midstates.digests.push_back(start);
         midstates.digests.back() << code << m_spent.nValue << sequence;
         if (!m_output_nonce) midstates.digests.back() << hash_outputs;
+    }
+    if (m_hasher) {
+        // The hasher starts at the block that holds the locktime, which only the sighash type follows.
+        std::array<unsigned char, 4> hash_type;
+        WriteLE32(hash_type.data(), SIGHASH_ALL);
+        for (size_t i{0}; i < midstates.tails.size(); ++i) {
+            DataStream preimage;
+            preimage << m_tx.version << m_hash_prevouts << hash_sequences << m_tx.vin[m_in].prevout << m_codes[i] << m_spent.nValue << sequence << hash_outputs;
+            midstates.tails[i] = prefilter::MakeTail(MakeUCharSpan(preimage), hash_type, m_hasher);
+        }
     }
     return midstates;
 }
@@ -399,13 +421,54 @@ bool Signer::Near(uint32_t position, uint64_t prefix) const
     return NearAny(m_prefixes, prefix, m_ranges[position].coarse);
 }
 
+std::pair<Limbs, Limbs> Signer::FirstHashes(const Midstates& midstates, uint32_t locktime) const
+{
+    const auto digest{[&](size_t separators) {
+        return ToLimbs((HashWriter{midstates.digests[separators]} << locktime << int32_t{SIGHASH_ALL}).GetHash());
+    }};
+    Assert(!m_output_nonce);
+    return {digest(0), digest(1)};
+}
+
+void Signer::FirstHashes(const Midstates& midstates, std::span<const uint32_t> locktimes, std::span<Limbs> before, std::span<Limbs> after) const
+{
+    Assert(m_hasher && locktimes.size() == m_hasher->lanes && before.size() == locktimes.size() && after.size() == locktimes.size());
+    m_hasher->hash(midstates.tails[0], locktimes.data(), before.data()->data());
+    m_hasher->hash(midstates.tails[1], locktimes.data(), after.data()->data());
+}
+
+void Signer::Prefilter(const Midstates& midstates, std::span<const uint32_t> locktimes, std::span<bool> may_solve) const
+{
+    std::array<Limbs, prefilter::MAX_LANES> before, after;
+    const size_t lanes{locktimes.size()};
+    Assert(lanes <= prefilter::MAX_LANES && may_solve.size() == lanes);
+    FirstHashes(midstates, locktimes, std::span{before}.first(lanes), std::span{after}.first(lanes));
+    for (size_t i{0}; i < lanes; ++i) may_solve[i] = Near(0, ChallengePrefix(before[i], after[i]));
+}
+
+bool Signer::CheckHasher() const
+{
+    if (!m_hasher) return true;
+    FastRandomContext rng;
+    const auto midstates{Prepare(RandomSequence(rng))};
+    std::array<uint32_t, prefilter::MAX_LANES> locktimes;
+    std::array<Limbs, prefilter::MAX_LANES> before, after;
+    const size_t lanes{m_hasher->lanes};
+    for (uint32_t& locktime : locktimes) locktime = LOCKTIME_THRESHOLD + static_cast<uint32_t>(rng.randbits(NONCE_LOCKTIME_BITS));
+    FirstHashes(midstates, std::span{locktimes}.first(lanes), std::span{before}.first(lanes), std::span{after}.first(lanes));
+    for (size_t i{0}; i < lanes; ++i) {
+        if (FirstHashes(midstates, locktimes[i]) != std::pair{before[i], after[i]}) return false;
+    }
+    return true;
+}
+
 std::optional<Signer::Match> Signer::Find(uint32_t position, const uint256& before, const uint256& after) const
 {
     // A position is solved if twice the difference of the digests around its OP_CODESEPARATOR is close to a
     // scalar or its negation. Their distance is then the second component of a short signature. No point
     // is that close to zero, so the distance does not wrap around.
     const Range& range{m_ranges[position]};
-    if (!Near(position, ChallengePrefix(before, after))) return {};
+    if (!Near(position, ChallengePrefix(ToLimbs(before), ToLimbs(after)))) return {};
 
     const Num difference{Subtract(ToScalar(after), ToScalar(before))};
     const Num challenge{Add(difference, difference)};
@@ -487,7 +550,14 @@ std::optional<CMutableTransaction> Signer::Try(const Midstates& midstates, uint3
 
 std::optional<uint64_t> Sign(const SecretKey& key, const CKey& cosigner, CMutableTransaction& tx, unsigned int nIn, const CTxOut& spent, const SignOptions& options)
 {
-    const Signer signer{key, cosigner, tx, nIn, spent, options.output_nonce};
+    // A hasher that does not compute the signature hashes of Try would let no solution through: search without it.
+    const prefilter::Hasher* hasher{options.hasher.value_or(prefilter::BestHasher())};
+    if (hasher) {
+        const bool agrees{Signer{key, cosigner, tx, nIn, spent, options.output_nonce, hasher}.CheckHasher()};
+        if (!Assume(agrees)) hasher = nullptr;
+    }
+    const Signer signer{key, cosigner, tx, nIn, spent, options.output_nonce, hasher};
+    const size_t lanes{signer.GetHasher() ? signer.GetHasher()->lanes : 0};
     std::atomic<uint64_t> tries{0};
     std::atomic<bool> done{false};
     std::optional<CMutableTransaction> signed_tx;
@@ -497,11 +567,26 @@ std::optional<uint64_t> Sign(const SecretKey& key, const CKey& cosigner, CMutabl
             const auto midstates{signer.Prepare(options.output_nonce ? tx.vin[nIn].nSequence : RandomSequence(rng))};
             uint64_t batch{0};
             while (batch < BATCH && !done) {
-                ++batch;
-                auto solution{options.output_nonce ? signer.Try(midstates, tx.nLockTime, rng.rand256()) :
-                                                     signer.Try(midstates, LOCKTIME_THRESHOLD + static_cast<uint32_t>(rng.randbits(NONCE_LOCKTIME_BITS)))};
-                // Only the first thread with a solution gets to store it.
-                if (solution && !done.exchange(true)) signed_tx = std::move(solution);
+                if (lanes == 0) {
+                    ++batch;
+                    auto solution{options.output_nonce ? signer.Try(midstates, tx.nLockTime, rng.rand256()) :
+                                                         signer.Try(midstates, LOCKTIME_THRESHOLD + static_cast<uint32_t>(rng.randbits(NONCE_LOCKTIME_BITS)))};
+                    // Only the first thread with a solution gets to store it.
+                    if (solution && !done.exchange(true)) signed_tx = std::move(solution);
+                    continue;
+                }
+                // Nearly all nonces fail at the first position, which the prefilter finds out for several of them at once.
+                std::array<uint32_t, prefilter::MAX_LANES> locktimes;
+                std::array<bool, prefilter::MAX_LANES> may_solve;
+                // The nonces are drawn as without the prefilter: a random locktime for every one of them.
+                for (size_t i{0}; i < lanes; ++i) locktimes[i] = LOCKTIME_THRESHOLD + static_cast<uint32_t>(rng.randbits(NONCE_LOCKTIME_BITS));
+                signer.Prefilter(midstates, std::span{locktimes}.first(lanes), std::span{may_solve}.first(lanes));
+                batch += lanes;
+                for (size_t i{0}; i < lanes; ++i) {
+                    if (!may_solve[i]) continue;
+                    auto solution{signer.Try(midstates, locktimes[i])};
+                    if (solution && !done.exchange(true)) signed_tx = std::move(solution);
+                }
             }
             tries += batch;
             if (options.interrupted(batch)) done = true;
