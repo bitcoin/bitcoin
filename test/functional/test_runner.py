@@ -175,6 +175,7 @@ BASE_SCRIPTS = [
     'wallet_blank.py',
     'wallet_keypool_topup.py',
     'wallet_fast_rescan.py',
+    'wallet_fast_rescan_thread_failure.py',
     'wallet_derivehdkey.py',
     'wallet_gethdkeys.py',
     'wallet_createwalletdescriptor.py',
