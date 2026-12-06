@@ -191,6 +191,15 @@ Result CreateRateBumpTransaction(CWallet& wallet, const Txid& txid, const CCoinC
         errors.emplace_back(Untranslated("Change position is out of range"));
         return Result::INVALID_PARAMETER;
     }
+    // An output without a destination, such as an OP_RETURN, cannot be used as change
+    if (original_change_index.has_value()) {
+        CTxDestination change_dest;
+        ExtractDestination(tx->vout.at(*original_change_index).scriptPubKey, change_dest);
+        if (std::holds_alternative<CNoDestination>(change_dest)) {
+            errors.emplace_back(Untranslated("Change position refers to an output that cannot receive change (e.g. OP_RETURN)"));
+            return Result::INVALID_PARAMETER;
+        }
+    }
 
     // Retrieve all of the UTXOs and add them to coin control
     // While we're here, calculate the input amount
