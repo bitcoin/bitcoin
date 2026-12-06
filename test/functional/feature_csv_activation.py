@@ -466,8 +466,12 @@ class BIP68_112_113Test(BitcoinTestFramework):
         # Additional test, of checking that comparison of two time types works properly
         time_txs = []
         for tx in [tx['tx'] for tx in bip112txs_vary_OP_CSV_v2 if not tx['sdf'] and tx['stf']]:
+            # Re-signing replaces the scriptSig, so keep everything except the old signature
+            csv_prefix = list(CScript(tx.vin[0].scriptSig))[:-1]
+            assert_equal(csv_prefix[1:], [OP_CHECKSEQUENCEVERIFY, OP_DROP])
             tx.vin[0].nSequence = BASE_RELATIVE_LOCKTIME | SEQ_TYPE_FLAG
             self.miniwallet.sign_tx(tx)
+            tx.vin[0].scriptSig = CScript(csv_prefix + list(CScript(tx.vin[0].scriptSig)))
             time_txs.append(tx)
 
         self.send_blocks([self.create_test_block(time_txs)])
