@@ -9,6 +9,7 @@
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
+#include <consensus/validation.h>
 #include <interfaces/mining.h>
 #include <interfaces/types.h>
 #include <kernel/chainparams.h>
@@ -947,6 +948,40 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
     TestPrioritisedMining(scriptPubKey, txFirst);
 
     TestSigOpsAdjustedWeightChunkLimit(scriptPubKey, txFirst);
+
+    {
+        const std::unique_ptr<BlockTemplate> block_template{mining->createNewBlock(options, /*cooldown=*/false)};
+        BOOST_REQUIRE(block_template);
+        const CBlock template_block{block_template->getBlock()};
+        const auto check_result{[&](auto mutate, BlockValidationResult expected_result, const std::string& expected_reason, bool check_merkle_root = false) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+            CBlock block{template_block};
+            mutate(block);
+            const BlockValidationState state{TestBlockValidity(m_node.chainman->ActiveChainstate(), block,
+                                                               /*check_pow=*/false, check_merkle_root)};
+            BOOST_CHECK(expected_reason.empty() ? state.IsValid() : state.IsInvalid());
+            BOOST_CHECK_EQUAL(state.GetResult(), expected_result);
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), expected_reason);
+        }};
+        check_result([](CBlock&) {}, BlockValidationResult::BLOCK_RESULT_UNSET, "");
+        check_result([](CBlock& block) { block.vtx.push_back(block.vtx.at(0)); },
+                     BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-multiple");
+        check_result([](CBlock& block) { block.nBits ^= 1; },
+                     BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits");
+        check_result([](CBlock& block) { block.hashMerkleRoot = uint256::ONE; },
+                     BlockValidationResult::BLOCK_MUTATED, "bad-txnmrklroot", /*check_merkle_root=*/true);
+        {
+            // Freeze the clock, so that the time cannot advance between setting nTime and validation
+            const FakeNodeClock clock{};
+            check_result([](CBlock& block) { block.nTime = TicksSinceEpoch<std::chrono::seconds>(NodeClock::now()) + MAX_FUTURE_BLOCK_TIME + 1; },
+                         BlockValidationResult::BLOCK_TIME_FUTURE, "time-too-new");
+        }
+        // A block whose parent is not the current tip is rejected by TestBlockValidity
+        // Use the genesis block for this (its parent is not the tip)
+        const uint256 genesis_hash{m_node.chainman->GetParams().GetConsensus().hashGenesisBlock};
+        BOOST_REQUIRE_NE(template_block.hashPrevBlock, genesis_hash);
+        check_result([&](CBlock& block) { block.hashPrevBlock = genesis_hash; },
+                     BlockValidationResult::BLOCK_PREV_NOT_TIP, "inconclusive-not-best-prevblk");
+    }
 }
 
 BOOST_AUTO_TEST_CASE(block_template_manager)
