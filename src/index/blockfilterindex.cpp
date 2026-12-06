@@ -119,12 +119,12 @@ bool BlockFilterIndex::CustomInit(const std::optional<interfaces::BlockRef>& blo
     }
 
     if (block) {
-        auto op_last_header = ReadFilterHeader(block->height, block->hash);
-        if (!op_last_header) {
-            LogError("Cannot read last block filter header; index may be corrupted");
+        if (DBVal entry; index_util::LookUpOne(*m_db, *block, entry) && ReadFilterFromDisk(entry.pos, entry.hash)) {
+            m_last_header = entry.header;
+        } else {
+            LogError("Cannot read %s tip %s; index may be corrupted", GetName(), block->hash.ToString());
             return false;
         }
-        m_last_header = *op_last_header;
     }
 
     return true;
@@ -154,7 +154,7 @@ bool BlockFilterIndex::CustomCommit(CDBBatch& batch)
     return true;
 }
 
-bool BlockFilterIndex::ReadFilterFromDisk(const FlatFilePos& pos, const uint256& hash, BlockFilter& filter) const
+bool BlockFilterIndex::ReadFilterFromDisk(const FlatFilePos& pos, const uint256& hash, BlockFilter* filter_out) const
 {
     AutoFile filein{m_filter_fileseq->Open(pos, true)};
     if (filein.IsNull()) {
@@ -170,7 +170,8 @@ bool BlockFilterIndex::ReadFilterFromDisk(const FlatFilePos& pos, const uint256&
             LogError("Checksum mismatch in filter decode.");
             return false;
         }
-        filter = BlockFilter(GetFilterType(), block_hash, std::move(encoded_filter), /*skip_decode_check=*/true);
+        BlockFilter filter{GetFilterType(), block_hash, std::move(encoded_filter), /*skip_decode_check=*/true}; // always validate encoded element count
+        if (filter_out) *filter_out = std::move(filter);
     }
     catch (const std::exception& e) {
         LogError("Failed to deserialize block filter from disk: %s", e.what());
@@ -237,22 +238,6 @@ uint64_t BlockFilterIndex::WriteFilterToDisk(FlatFilePos& pos, const BlockFilter
     return data_size;
 }
 
-std::optional<uint256> BlockFilterIndex::ReadFilterHeader(int height, const uint256& expected_block_hash)
-{
-    std::pair<uint256, DBVal> read_out;
-    if (!m_db->Read(index_util::DBHeightKey(height), read_out)) {
-        return std::nullopt;
-    }
-
-    if (read_out.first != expected_block_hash) {
-        LogError("previous block header belongs to unexpected block %s; expected %s",
-                 read_out.first.ToString(), expected_block_hash.ToString());
-        return std::nullopt;
-    }
-
-    return read_out.second.header;
-}
-
 bool BlockFilterIndex::CustomAppend(const interfaces::BlockInfo& block)
 {
     BlockFilter filter(m_filter_type, *Assert(block.data), *Assert(block.undo_data));
@@ -273,9 +258,13 @@ bool BlockFilterIndex::Write(const BlockFilter& filter, uint32_t block_height, c
     value.second.header = filter_header;
     value.second.pos = m_next_filter_pos;
 
-    m_db->Write(index_util::DBHeightKey(block_height), value);
-
     m_next_filter_pos.nPos += bytes_written;
+    {
+        CDBBatch batch(*m_db);
+        batch.Write(index_util::DBHeightKey(block_height), value);
+        batch.Write(DB_FILTER_POS, m_next_filter_pos);
+        m_db->WriteBatch(batch); // Persist the height entry and next position atomically
+    }
     return true;
 }
 
@@ -291,14 +280,14 @@ bool BlockFilterIndex::CustomRemove(const interfaces::BlockInfo& block)
         return false;
     }
 
-    // The latest filter position gets written in Commit by the call to the BaseIndex::Rewind.
-    // But since this creates new references to the filter, the position should get updated here
-    // atomically as well in case Commit fails.
-    batch.Write(DB_FILTER_POS, m_next_filter_pos);
     m_db->WriteBatch(batch);
 
-    // Update cached header to the previous block hash
-    m_last_header = *Assert(ReadFilterHeader(block.height - 1, *Assert(block.prev_hash)));
+    if (DBVal entry; index_util::LookUpOne(*m_db, {*Assert(block.prev_hash), block.height - 1}, entry)) {
+        m_last_header = entry.header;
+    } else {
+        LogError("previous block entry not found; expected %s", block.prev_hash->ToString());
+        return false;
+    }
     return true;
 }
 
@@ -368,7 +357,7 @@ bool BlockFilterIndex::LookupFilter(const CBlockIndex* block_index, BlockFilter&
         return false;
     }
 
-    return ReadFilterFromDisk(entry.pos, entry.hash, filter_out);
+    return ReadFilterFromDisk(entry.pos, entry.hash, &filter_out);
 }
 
 bool BlockFilterIndex::LookupFilterHeader(const CBlockIndex* block_index, uint256& header_out)
@@ -412,7 +401,7 @@ bool BlockFilterIndex::LookupFilterRange(int start_height, const CBlockIndex* st
     filters_out.resize(entries.size());
     auto filter_pos_it = filters_out.begin();
     for (const auto& entry : entries) {
-        if (!ReadFilterFromDisk(entry.pos, entry.hash, *filter_pos_it)) {
+        if (!ReadFilterFromDisk(entry.pos, entry.hash, &*filter_pos_it)) {
             return false;
         }
         ++filter_pos_it;
