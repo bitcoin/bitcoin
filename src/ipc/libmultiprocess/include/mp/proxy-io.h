@@ -937,35 +937,73 @@ std::pair<ProxyServer<InitInterface>*, EventLoop::Connections::iterator> _Serve(
 
 struct Listener
 {
-    explicit Listener(kj::Own<kj::ConnectionReceiver>&& receiver, std::optional<size_t> max_connections)
-        : m_receiver(kj::mv(receiver)), m_max_connections(max_connections) {}
+    explicit Listener(EventLoop& loop, kj::Own<kj::ConnectionReceiver>&& receiver, std::optional<size_t> max_connections)
+        : m_receiver(kj::mv(receiver)),
+          m_accept_task(std::make_unique<kj::TaskSet>(loop.m_error_handler)),
+          m_max_connections(max_connections) {}
 
     bool atCapacity() const
     {
         return m_max_connections && m_active_connections >= *m_max_connections;
     }
 
+    //! Stop accepting new connections and close the listening socket.
+    //! Must be called on the event loop thread. Does not disconnect already
+    //! accepted connections.
+    void stop()
+    {
+        if (m_stopped) return;
+        m_stopped = true;
+        m_accept_task.reset();
+        m_receiver = nullptr;
+        if (m_done_fulfiller) {
+            m_done_fulfiller->fulfill();
+            m_done_fulfiller = nullptr;
+        }
+    }
+
+    bool stopped() const { return m_stopped; }
+
     kj::Own<kj::ConnectionReceiver> m_receiver;
+    std::unique_ptr<kj::TaskSet> m_accept_task;
+    kj::Own<kj::PromiseFulfiller<void>> m_done_fulfiller;
     std::optional<size_t> m_max_connections;
     size_t m_active_connections{0};
+    bool m_stopped{false};
 };
 
 template <typename InitInterface, typename InitImpl>
 void _Listen(const std::shared_ptr<Listener>& listener, EventLoop& loop, InitImpl& init)
 {
-    if (listener->atCapacity()) return;
+    if (listener->m_stopped || !listener->m_receiver || !listener->m_accept_task || listener->atCapacity()) return;
 
     auto* receiver = listener->m_receiver.get();
-    loop.m_task_set->add(receiver->accept().then(
-        [&loop, &init, listener](kj::Own<kj::AsyncIoStream>&& stream) {
+    std::weak_ptr<Listener> weak_listener{listener};
+    listener->m_accept_task->add(receiver->accept().then(
+        [&loop, &init, weak_listener](kj::Own<kj::AsyncIoStream>&& stream) {
+            auto listener = weak_listener.lock();
+            if (!listener || listener->m_stopped) return;
             ++listener->m_active_connections;
-            _Serve<InitInterface>(loop, kj::mv(stream), init, [&loop, &init, listener] {
+            _Serve<InitInterface>(loop, kj::mv(stream), init, [&loop, &init, weak_listener] {
+                auto listener = weak_listener.lock();
+                if (!listener) return;
                 const bool resume_accept{listener->atCapacity()};
                 assert(listener->m_active_connections > 0);
                 --listener->m_active_connections;
-                if (resume_accept) _Listen<InitInterface>(listener, loop, init);
+                if (resume_accept && !listener->m_stopped) _Listen<InitInterface>(listener, loop, init);
             });
             _Listen<InitInterface>(listener, loop, init);
+        },
+        [weak_listener](auto&& e) {
+            if (auto listener = weak_listener.lock()) {
+                listener->m_stopped = true;
+                listener->m_receiver = nullptr;
+                if (listener->m_done_fulfiller) {
+                    listener->m_done_fulfiller->fulfill();
+                    listener->m_done_fulfiller = nullptr;
+                }
+            }
+            throw kj::mv(e);
         }));
 }
 
@@ -980,16 +1018,33 @@ std::pair<ProxyServer<InitInterface>*, EventLoop::Connections::iterator> ServeSt
 }
 
 //! Given listening socket identifier and an init object, handle incoming
-//! connections and requests by calling methods on the Init object.
+//! connections and requests by calling methods on the Init object. Returns a
+//! Listener handle whose stop() method can be called on the event loop thread
+//! to stop accepting new connections and close the listening socket.
 template <typename InitInterface, typename InitImpl>
-void ListenConnections(EventLoop& loop, SocketId fd, InitImpl& init, std::optional<size_t> max_connections = std::nullopt)
+std::shared_ptr<Listener> ListenConnections(EventLoop& loop, SocketId fd, InitImpl& init, std::optional<size_t> max_connections = std::nullopt)
 {
+    std::shared_ptr<Listener> listener;
     loop.sync([&]() {
-        auto listener{std::make_shared<Listener>(
+        listener = std::make_shared<Listener>(
+            loop,
             loop.m_io_context.lowLevelProvider->wrapListenSocketFd(fd, kj::LowLevelAsyncIoProvider::TAKE_OWNERSHIP),
-            max_connections)};
+            max_connections);
+        auto paf = kj::newPromiseAndFulfiller<void>();
+        listener->m_done_fulfiller = kj::mv(paf.fulfiller);
+        struct StopOnDestroy {
+            std::shared_ptr<Listener> listener;
+            explicit StopOnDestroy(std::shared_ptr<Listener> l) : listener(std::move(l)) {}
+            StopOnDestroy(StopOnDestroy&& other) noexcept : listener(std::move(other.listener)) {}
+            StopOnDestroy(const StopOnDestroy&) = delete;
+            StopOnDestroy& operator=(const StopOnDestroy&) = delete;
+            StopOnDestroy& operator=(StopOnDestroy&&) = delete;
+            ~StopOnDestroy() { if (listener) listener->stop(); }
+        };
+        loop.m_task_set->add(paf.promise.then([guard = StopOnDestroy{listener}] { guard.listener->stop(); }));
         _Listen<InitInterface>(listener, loop, init);
     });
+    return listener;
 }
 
 extern thread_local ThreadContext g_thread_context; // NOLINT(bitcoin-nontrivial-threadlocal)
