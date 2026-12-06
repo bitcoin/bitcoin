@@ -733,28 +733,7 @@ void CWallet::SyncMalleatedTxMetadata(WalletBatch& batch, const CWalletTx& wtx)
     }
 }
 
-/**
- * Outpoint is spent if any non-conflicted transaction
- * spends it:
- */
-bool CWallet::IsSpent(const COutPoint& outpoint) const
-{
-    std::pair<TxSpends::const_iterator, TxSpends::const_iterator> range;
-    range = mapTxSpends.equal_range(outpoint);
-
-    for (TxSpends::const_iterator it = range.first; it != range.second; ++it) {
-        const Txid& txid = it->second;
-        const auto mit = mapWallet.find(txid);
-        if (mit != mapWallet.end()) {
-            const auto& wtx = mit->second;
-            if (!wtx.isAbandoned() && !wtx.isBlockConflicted() && !wtx.isMempoolConflicted())
-                return true; // Spent
-        }
-    }
-    return false;
-}
-
-CWallet::SpendType CWallet::HowSpent(const COutPoint& outpoint) const
+CWallet::SpendType CWallet::HowSpent(const COutPoint& outpoint, bool stop_at_first_spend) const
 {
     SpendType st{SpendType::UNSPENT};
 
@@ -772,6 +751,8 @@ CWallet::SpendType CWallet::HowSpent(const COutPoint& outpoint) const
             } else if (!wtx.isAbandoned() && !wtx.isBlockConflicted() && !wtx.isMempoolConflicted()) {
                 if (st == SpendType::UNSPENT) st = SpendType::NONMEMPOOL;
             }
+            // Stop once spentness is known if the exact spend type is not needed.
+            if (stop_at_first_spend && st != SpendType::UNSPENT) return st;
         }
     }
     return st;
