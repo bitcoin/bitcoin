@@ -1,6 +1,7 @@
 # Support for signing transactions outside of Bitcoin Core
 
 Bitcoin Core can be launched with `-signer=<cmd>` where `<cmd>` is an external tool which can sign transactions and perform other functions. For example, it can be used to communicate with a hardware wallet.
+If the command contains a path with spaces, enclose that path in double quotes within the `-signer` value.
 
 Interaction with external signer uses [Partially Signed Bitcoin Transaction (PSBT)](psbt.md).
 
