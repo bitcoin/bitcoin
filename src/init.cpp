@@ -2504,7 +2504,11 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                 stop_index = chainman.ActiveChain().Tip();
             }
 
-            if (start_index && stop_index && start_index->nHeight < stop_index->nHeight) {
+            if (!start_index) {
+                // Below DIP0003 no masternode list diff is stored yet, so every diff will be written by this version.
+                LogPrintf("No masternode list diffs to verify yet, marking them as repaired\n");
+                complete_repair();
+            } else if (stop_index && start_index->nHeight < stop_index->nHeight) {
                 LogPrintf("Verifying and repairing masternode list diffs...\n");
                 const auto start{SteadyClock::now()};
                 // Create a callback that wraps CSpecialTxProcessor::BuildNewListFromBlock
