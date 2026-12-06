@@ -75,6 +75,7 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   consensus/merkle.cpp
   consensus/tx_check.cpp
   hash.cpp
+  pqc/mldsa.cpp
   primitives/block.cpp
   primitives/transaction.cpp
   pubkey.cpp
@@ -89,6 +90,14 @@ target_link_libraries(bitcoin_consensus
     bitcoin_crypto
     secp256k1
 )
+
+if(ENABLE_PQC_PROTOTYPE)
+  # Only the two translation units that implement the prototype need the
+  # define; keeping it off the other targets avoids rebuilding the world when
+  # the option is toggled.
+  set_source_files_properties(script/interpreter.cpp policy/policy.cpp PROPERTIES COMPILE_DEFINITIONS ENABLE_PQC_PROTOTYPE)
+  target_link_libraries(bitcoin_consensus PRIVATE OpenSSL::Crypto)
+endif()
 
 if(WITH_ZMQ)
   add_subdirectory(zmq)

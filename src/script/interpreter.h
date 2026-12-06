@@ -239,6 +239,10 @@ inline constexpr size_t WITNESS_V0_SCRIPTHASH_SIZE = 32;
 inline constexpr size_t WITNESS_V0_KEYHASH_SIZE = 20;
 inline constexpr size_t WITNESS_V1_TAPROOT_SIZE = 32;
 
+/** Prototype P2PQ witness program: version 2, 32-byte SHA256(ML-DSA-65 pubkey). */
+inline constexpr int WITNESS_V2_PQC = 2;
+inline constexpr size_t WITNESS_V2_PQC_SIZE = 32;
+
 inline constexpr uint8_t TAPROOT_LEAF_MASK = 0xfe;
 inline constexpr uint8_t TAPROOT_LEAF_TAPSCRIPT = 0xc0;
 inline constexpr size_t TAPROOT_CONTROL_BASE_SIZE = 33;
@@ -281,6 +285,12 @@ public:
     }
 
     virtual bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const
+    {
+        return false;
+    }
+
+    /** Verify a P2PQ (ML-DSA-65) signature. Prototype only. */
+    virtual bool CheckPQCSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const CScript& scriptCode, SigVersion sigversion, ScriptError* serror = nullptr) const
     {
         return false;
     }
@@ -330,6 +340,7 @@ public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(&txdataIn) {}
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
+    bool CheckPQCSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const CScript& scriptCode, SigVersion sigversion, ScriptError* serror = nullptr) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -353,6 +364,11 @@ public:
     bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
     {
         return m_checker.CheckSchnorrSignature(sig, pubkey, sigversion, execdata, serror);
+    }
+
+    bool CheckPQCSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const CScript& scriptCode, SigVersion sigversion, ScriptError* serror = nullptr) const override
+    {
+        return m_checker.CheckPQCSignature(sig, pubkey, scriptCode, sigversion, serror);
     }
 
     bool CheckLockTime(const CScriptNum& nLockTime) const override

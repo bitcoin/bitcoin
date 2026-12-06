@@ -147,6 +147,10 @@ option(WITH_CCACHE "Attempt to use ccache for compiling." ON)
 
 option(INSTALL_MAN "Install man pages." ON)
 
+# Prototype: ML-DSA-65 (FIPS 204) witness v2 spends. This changes consensus
+# rules for witness version 2 and is OFF by default. See doc/pqc-prototype.md.
+option(ENABLE_PQC_PROTOTYPE "Build the post-quantum (ML-DSA-65) witness prototype." OFF)
+
 set(APPEND_CPPFLAGS "" CACHE STRING "Preprocessor flags that are appended to the command line after all other flags added by the build system. This variable is intended for debugging and special builds.")
 set(APPEND_CFLAGS "" CACHE STRING "C compiler flags that are appended to the command line after all other flags added by the build system. This variable is intended for debugging and special builds.")
 set(APPEND_CXXFLAGS "" CACHE STRING "(Objective) C++ compiler flags that are appended to the command line after all other flags added by the build system. This variable is intended for debugging and special builds.")
@@ -229,6 +233,12 @@ find_package(Threads REQUIRED)
 target_link_libraries(core_interface INTERFACE
   Threads::Threads
 )
+endif()
+
+if(ENABLE_PQC_PROTOTYPE)
+  # ML-DSA-65 is provided by OpenSSL 3.5+ (FIPS 204). Used for verification
+  # only. This is a prototype, not a consensus proposal.
+  find_package(OpenSSL 3.5 REQUIRED COMPONENTS Crypto)
 endif()
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")

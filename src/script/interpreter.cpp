@@ -8,6 +8,7 @@
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
+#include <pqc/mldsa.h>
 #include <prevector.h>
 #include <pubkey.h>
 #include <script/script.h>
@@ -1756,6 +1757,25 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(std::span<cons
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckPQCSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const CScript& scriptCode, SigVersion sigversion, ScriptError* serror) const
+{
+    // Hash type is one byte tacked on to the end of the signature, as in segwit v0.
+    if (sig.size() != pqc::MLDSA65_SIG_SIZE + 1) return set_error(serror, SCRIPT_ERR_PQC_SIG);
+    const uint8_t nHashType{sig.back()};
+    const uint8_t base_type{static_cast<uint8_t>(nHashType & ~SIGHASH_ANYONECANPAY)};
+    if (base_type < SIGHASH_ALL || base_type > SIGHASH_SINGLE) return set_error(serror, SCRIPT_ERR_SIG_HASHTYPE);
+
+    // Witness sighashes need the amount.
+    if (sigversion == SigVersion::WITNESS_V0 && amount < 0) return HandleMissingData(m_mdb);
+
+    const uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, nHashType, amount, sigversion, this->txdata, &m_sighash_cache);
+    if (!pqc::VerifyMLDSA65(pubkey, std::span<const unsigned char>{sighash.begin(), sighash.size()}, sig.first(pqc::MLDSA65_SIG_SIZE))) {
+        return set_error(serror, SCRIPT_ERR_PQC_SIG);
+    }
+    return true;
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckLockTime(const CScriptNum& nLockTime) const
 {
     // There are two kinds of nLockTime: lock-by-blockheight
@@ -1928,6 +1948,30 @@ static bool VerifyTaprootCommitment(const std::vector<unsigned char>& control, c
     return q.CheckTapTweak(p, merkle_root, control[0] & 1);
 }
 
+#ifdef ENABLE_PQC_PROTOTYPE
+/** Verify a P2PQ spend: witness stack is <ML-DSA-65 signature + hashtype> <public key>. */
+static bool VerifyPQCWitnessProgram(const CScriptWitness& witness, const std::vector<unsigned char>& program, const BaseSignatureChecker& checker, ScriptError* serror)
+{
+    if (witness.size() != 2) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+    const std::span<const unsigned char> sig{witness.front()};
+    const std::span<const unsigned char> pubkey{witness.back()};
+    if (sig.size() != pqc::MLDSA65_SIG_SIZE + 1 || pubkey.size() != pqc::MLDSA65_PUBKEY_SIZE) {
+        return set_error(serror, SCRIPT_ERR_PQC_SIG);
+    }
+
+    uint256 pubkey_hash;
+    CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(pubkey_hash.begin());
+    if (memcmp(pubkey_hash.begin(), program.data(), program.size()) != 0) {
+        return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+    }
+
+    // scriptCode commits to the witness program, so a signature cannot be
+    // replayed under a different output.
+    const CScript script_code{CScript() << CScript::EncodeOP_N(WITNESS_V2_PQC) << program};
+    return checker.CheckPQCSignature(sig, pubkey, script_code, SigVersion::WITNESS_V0, serror);
+}
+#endif
+
 static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, const std::vector<unsigned char>& program, script_verify_flags flags, const BaseSignatureChecker& checker, ScriptError* serror, bool is_p2sh)
 {
     CScript exec_script; //!< Actually executed script (last stack item in P2WSH; implied P2PKH script in P2WPKH; leaf script in P2TR)
@@ -2010,6 +2054,16 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             }
             return set_success(serror);
         }
+    } else if (witversion == WITNESS_V2_PQC && program.size() == WITNESS_V2_PQC_SIZE && !is_p2sh) {
+#ifdef ENABLE_PQC_PROTOTYPE
+        // P2PQ prototype: witness v2 commits to SHA256(ML-DSA-65 public key).
+        return VerifyPQCWitnessProgram(witness, program, checker, serror);
+#else
+        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
+            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+        }
+        return set_success(serror);
+#endif
     } else if (!is_p2sh && CScript::IsPayToAnchor(witversion, program)) {
         return true;
     } else {

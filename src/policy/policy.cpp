@@ -232,6 +232,14 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
             state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", strprintf("input %u script unknown", i));
             return state;
         } else if (whichType == TxoutType::WITNESS_UNKNOWN) {
+#ifdef ENABLE_PQC_PROTOTYPE
+            // P2PQ prototype: witness v2 with a 32-byte program is the
+            // ML-DSA-65 spend path. It is checked by the script interpreter.
+            if (vSolutions.size() == 2 && vSolutions[0].size() == 1 &&
+                vSolutions[0][0] == WITNESS_V2_PQC && vSolutions[1].size() == WITNESS_V2_PQC_SIZE) {
+                continue;
+            }
+#endif
             // WITNESS_UNKNOWN failures are typically also caught with a policy
             // flag in the script interpreter, but it can be helpful to catch
             // this type of NONSTANDARD transaction earlier in transaction
