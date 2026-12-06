@@ -2650,6 +2650,8 @@ static RPCMethod scanblocks()
 
         ChainstateManager& chainman = EnsureChainman(node);
 
+        const bool index_ready{index->BlockUntilSyncedToCurrentChain()};
+
         // set the start-height
         const CBlockIndex* start_index = nullptr;
         const CBlockIndex* stop_block = nullptr;
@@ -2705,21 +2707,27 @@ static RPCMethod scanblocks()
                     WITH_LOCK(::cs_main, return chainman.ActiveChain()[start_block + amount_per_chunk]) :
                     stop_block;
 
-            if (index->LookupFilterRange(start_block, end_range, filters)) {
-                for (const BlockFilter& filter : filters) {
-                    // compare the elements-set with each filter
-                    if (filter.GetFilter().MatchAny(needle_set)) {
-                        if (filter_false_positives) {
-                            // Double check the filter matches by scanning the block
-                            const CBlockIndex& blockindex = *CHECK_NONFATAL(WITH_LOCK(cs_main, return chainman.m_blockman.LookupBlockIndex(filter.GetBlockHash())));
+            if (!index->LookupFilterRange(start_block, end_range, filters)) {
+                if (!index_ready) {
+                    throw JSONRPCError(RPC_MISC_ERROR, "Block filters are still in the process of being indexed.");
+                }
+                throw JSONRPCError(RPC_INTERNAL_ERROR, tfm::format("Failed to read block filters for heights %d to %d. "
+                                                                   "This error is unexpected and indicates index corruption.",
+                                                                   start_block, end_range->nHeight));
+            }
+            for (const BlockFilter& filter : filters) {
+                // compare the elements-set with each filter
+                if (filter.GetFilter().MatchAny(needle_set)) {
+                    if (filter_false_positives) {
+                        // Double check the filter matches by scanning the block
+                        const CBlockIndex& blockindex = *CHECK_NONFATAL(WITH_LOCK(cs_main, return chainman.m_blockman.LookupBlockIndex(filter.GetBlockHash())));
 
-                            if (!CheckBlockFilterMatches(chainman.m_blockman, blockindex, needle_set)) {
-                                continue;
-                            }
+                        if (!CheckBlockFilterMatches(chainman.m_blockman, blockindex, needle_set)) {
+                            continue;
                         }
-
-                        blocks.push_back(filter.GetBlockHash().GetHex());
                     }
+
+                    blocks.push_back(filter.GetBlockHash().GetHex());
                 }
             }
             start_index = end_range;
