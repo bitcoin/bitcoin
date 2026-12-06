@@ -1437,7 +1437,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         return util::Error{TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED)};
     }
 
-    const int64_t tx_vsize{GetVirtualTransactionSize(*tx)};
+    const int64_t tx_vsize{sign ? GetVirtualTransactionSize(*tx) : tx_sizes.vsize};
     if (current_fee > wallet.m_max_tx_fee_rate.GetFee(tx_vsize)) {
         return util::Error{TransactionErrorString(TransactionError::MAX_FEE_RATE_EXCEEDED)};
     }
