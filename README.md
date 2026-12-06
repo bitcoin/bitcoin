@@ -1,4 +1,4 @@
-Bitcoin Core integration/staging tree
+Based on Bitcoin Core (github.com/bitcoin/bitcoin), MIT License.Bitcoin Core integration/staging tree
 =====================================
 
 https://bitcoincore.org
