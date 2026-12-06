@@ -293,24 +293,21 @@ public:
     {
         return feebumper::TransactionCanBeBumped(*m_wallet.get(), txid);
     }
-    bool createBumpTransaction(const Txid& txid,
-        const CCoinControl& coin_control,
-        std::vector<bilingual_str>& errors,
-        CAmount& old_fee,
-        CAmount& new_fee,
-        CMutableTransaction& mtx) override
+    util::Result<BumpTransactionResult> createBumpTransaction(const Txid& txid,
+        const CCoinControl& coin_control) override
     {
         std::vector<CTxOut> outputs; // just an empty list of new recipients for now
-        return feebumper::CreateRateBumpTransaction(*m_wallet.get(), txid, coin_control, errors, old_fee, new_fee, mtx, /* require_mine= */ true, outputs) == feebumper::Result::OK;
+        auto bump{feebumper::CreateRateBumpTransaction(*m_wallet.get(), txid, coin_control, /*require_mine=*/true, outputs)};
+        if (!bump) return util::Error{std::move(bump.error().message)};
+        return std::move(*bump);
     }
     bool signBumpTransaction(CMutableTransaction& mtx) override { return feebumper::SignTransaction(*m_wallet.get(), mtx); }
-    bool commitBumpTransaction(const Txid& txid,
-        CMutableTransaction&& mtx,
-        std::vector<bilingual_str>& errors,
-        Txid& bumped_txid) override
+    util::Result<BumpCommitResult> commitBumpTransaction(const Txid& txid,
+        CMutableTransaction&& mtx) override
     {
-        return feebumper::CommitTransaction(*m_wallet.get(), txid, std::move(mtx), errors, bumped_txid) ==
-               feebumper::Result::OK;
+        auto commit{feebumper::CommitTransaction(*m_wallet.get(), txid, std::move(mtx))};
+        if (!commit) return util::Error{std::move(commit.error().message)};
+        return std::move(*commit);
     }
     CTransactionRef getTx(const Txid& txid) override
     {

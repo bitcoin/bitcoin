@@ -60,6 +60,24 @@ struct CreatedTransactionResult
         : tx(_tx), fee(_fee), fee_reason(_fee_reason), change_pos(_change_pos) {}
 };
 
+//! Bump transaction returned by feebumper::CreateRateBumpTransaction
+struct BumpTransactionResult {
+    //! The fee the original transaction pays
+    CAmount old_fee;
+    //! The fee that the bump transaction pays
+    CAmount new_fee;
+    //! The bump transaction itself
+    CMutableTransaction mtx;
+};
+
+//! Committed bump transaction returned by feebumper::CommitTransaction
+struct BumpCommitResult {
+    //! The txid of the bump transaction
+    Txid txid;
+    //! Potential wanrings when comitting, namely if the transaction could not be marked as replaced
+    std::optional<bilingual_str> warning;
+};
+
 //! Machine-readable wallet error codes.
 //!
 //! @note Add new codes only when callers need to handle the condition
