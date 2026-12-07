@@ -368,6 +368,12 @@ public:
     [[nodiscard]] CDeterministicMNCPtr GetMNByOperatorKey(const CBLSPublicKey& pubKey) const;
     [[nodiscard]] CDeterministicMNCPtr GetMNByCollateral(const COutPoint& collateralOutpoint) const;
     [[nodiscard]] CDeterministicMNCPtr GetValidMNByCollateral(const COutPoint& collateralOutpoint) const;
+    //! Whichever masternode holds the collateral's unique-property slot, possibly through a netInfo
+    //! entry that serializes to the same bytes. A ProRegTx reusing the collateral has always replaced it.
+    [[nodiscard]] CDeterministicMNCPtr GetMNReplacedByCollateral(const COutPoint& collateralOutpoint) const
+    {
+        return GetUniquePropertyMN(collateralOutpoint);
+    }
     [[nodiscard]] CDeterministicMNCPtr GetMNByService(const CService& service) const;
     [[nodiscard]] CDeterministicMNCPtr GetMNByInternalId(uint64_t internalId) const;
     [[nodiscard]] CDeterministicMNCPtr GetMNPayee(gsl::not_null<const CBlockIndex*> pindexPrev) const;

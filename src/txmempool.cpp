@@ -1253,7 +1253,7 @@ void CTxMemPool::removeProTxConflicts(const CTransaction &tx)
             // currently backs, so that MN ceases to exist. Drop any mempool update that
             // still targets its proTxHash; such an update can never be mined afterwards.
             // removeProTxSpentCollateralConflicts only covers collateral *spends*, not reuse.
-            if (auto dmn = m_dmnman.GetListAtChainTip().GetMNByCollateral(proTx.collateralOutpoint)) {
+            if (auto dmn = m_dmnman.GetListAtChainTip().GetMNReplacedByCollateral(proTx.collateralOutpoint)) {
                 removeProTxReferences(dmn->proTxHash);
             }
         } else {
@@ -1726,7 +1726,7 @@ bool CTxMemPool::existsProviderTxConflict(const CTransaction &tx) const {
             // A replacement ProRegTx deletes the live MN backed by this collateral. Any
             // in-mempool update that still targets that MN's proTxHash would then fail
             // BuildNewListFromBlock with bad-protx-hash if both were mined in one block.
-            if (auto dmn = m_dmnman.GetListAtChainTip().GetMNByCollateral(proTx.collateralOutpoint)) {
+            if (auto dmn = m_dmnman.GetListAtChainTip().GetMNReplacedByCollateral(proTx.collateralOutpoint)) {
                 if (mapProTxRefs.find(dmn->proTxHash) != mapProTxRefs.end()) {
                     return true;
                 }

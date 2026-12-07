@@ -388,7 +388,7 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
             }
         }
 
-        auto replacedDmn = newList.GetMNByCollateral(dmn->collateralOutpoint);
+        auto replacedDmn = newList.GetMNReplacedByCollateral(dmn->collateralOutpoint);
         if (replacedDmn != nullptr) {
             // This might only happen with a ProRegTx that refers an external collateral
             // In that case the new ProRegTx will replace the old one. This means the old one is removed

@@ -103,7 +103,11 @@ CDeterministicMNCPtr CDeterministicMNList::GetMNByOperatorKey(const CBLSPublicKe
 
 CDeterministicMNCPtr CDeterministicMNList::GetMNByCollateral(const COutPoint& collateralOutpoint) const
 {
-    return GetUniquePropertyMN(collateralOutpoint);
+    auto dmn = GetUniquePropertyMN(collateralOutpoint);
+    if (dmn && dmn->collateralOutpoint != collateralOutpoint) {
+        return nullptr;
+    }
+    return dmn;
 }
 
 CDeterministicMNCPtr CDeterministicMNList::GetValidMNByCollateral(const COutPoint& collateralOutpoint) const
