@@ -47,6 +47,7 @@ readability-const-return-type,
 readability-container-contains,
 readability-redundant-access-specifiers,
 readability-redundant-declaration,
+readability-redundant-smartptr-get,
 readability-redundant-string-init,
 '
 HeaderFilterRegex: '.'
