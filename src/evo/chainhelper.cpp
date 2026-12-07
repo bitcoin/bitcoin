@@ -46,7 +46,7 @@ CChainstateHelper::~CChainstateHelper() = default;
 
 bool CChainstateHelper::IsSuperblockValidationRequired(const CBlockIndex* const pindex)
 {
-    if (m_chainlocks.GetBestChainLockHeight() >= pindex->nHeight) {
+    if (m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash())) {
         LogPrint(BCLog::MNPAYMENTS, "%s -- validation of chainlocked block=%s is skipped\n", __func__, pindex->GetBlockHash().ToString());
         return false;
     }
