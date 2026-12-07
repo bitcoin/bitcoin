@@ -3612,7 +3612,7 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
 
     // Genesis block can't be invalidated
     assert(pindex);
-    if (pindex->nHeight == 0) return false;
+    if (pindex->nHeight == 0) return state.Error("Cannot invalidate the genesis block.");
 
     // We do not allow ActivateBestChain() to run while InvalidateBlock() is
     // running, as that could cause the tip to change while we disconnect
@@ -3674,7 +3674,11 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
         // and we're not doing a very deep invalidation (in which case
         // keeping the mempool up to date is probably futile anyway).
         MaybeUpdateMempoolForReorg(disconnectpool, /* fAddToMempool = */ (++disconnected <= 10) && ret);
-        if (!ret) return false;
+        if (!ret) {
+            return state.Error(strprintf("Rollback stopped after failing to disconnect block %s; "
+                                          "the chain has been partially rolled back to this point and %s was not invalidated.",
+                                          disconnected_tip->GetBlockHash().ToString(), pindex->GetBlockHash().ToString()));
+        }
         CBlockIndex* new_tip{m_chain.Tip()};
         assert(disconnected_tip->pprev == new_tip);
 
@@ -3734,7 +3738,8 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
         LOCK(cs_main);
         if (m_chain.Contains(*to_mark_failed)) {
             // If the to-be-marked invalid block is in the active chain, something is interfering and we can't proceed.
-            return false;
+            return state.Error(strprintf("Could not invalidate block %s: another block is interfering with the rollback.",
+                                          pindex->GetBlockHash().ToString()));
         }
 
         // Mark pindex as invalid if it never was in the main chain

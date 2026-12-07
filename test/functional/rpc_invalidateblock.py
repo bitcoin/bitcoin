@@ -18,7 +18,7 @@ from test_framework.util import (
 class InvalidateTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
-        self.num_nodes = 3
+        self.num_nodes = 4
 
     def setup_network(self):
         self.setup_nodes()
@@ -138,6 +138,21 @@ class InvalidateTest(BitcoinTestFramework):
         self.log.info("Verify that invalidating an unknown block throws an error")
         assert_raises_rpc_error(-5, "Block not found", self.nodes[1].invalidateblock, "00" * 32)
         assert_equal(self.nodes[1].getbestblockhash(), blocks[-1])
+
+        self.log.info("Verify that invalidateblock reports an error, instead of silently "
+                       "succeeding, when a block can't be disconnected")
+        node = self.nodes[3]
+        self.generate(node, 3, sync_fun=self.no_op)
+        tip_before = node.getbestblockhash()
+        # Remove the undo data so that disconnecting the tip fails.
+        (node.blocks_path / "rev00000.dat").unlink()
+        assert_raises_rpc_error(-20, "", node.invalidateblock, node.getblockhash(1))
+        # The chain must be left untouched if the rollback could not complete.
+        assert_equal(node.getbestblockhash(), tip_before)
+
+        self.log.info("Verify that invalidating the genesis block throws an error")
+        genesis_hash = node.getblockhash(0)
+        assert_raises_rpc_error(-20, "Cannot invalidate the genesis block.", node.invalidateblock, genesis_hash)
 
 
 if __name__ == '__main__':
