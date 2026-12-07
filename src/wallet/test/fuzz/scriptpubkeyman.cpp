@@ -246,8 +246,8 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
 
     size_t added_chains = 0;
     bool add_hd_chain{fuzzed_data_provider.ConsumeBool() && !keys.empty()};
-    CHDChain hd_chain;
-    auto version{fuzzed_data_provider.ConsumeBool() ? CHDChain::VERSION_HD_CHAIN_SPLIT : CHDChain::VERSION_HD_BASE};
+    legacy_migration::CHDChain hd_chain;
+    auto version{fuzzed_data_provider.ConsumeBool() ? legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT : legacy_migration::CHDChain::VERSION_HD_BASE};
     CKey hd_key;
     if (add_hd_chain) {
         hd_key = PickValue(fuzzed_data_provider, keys);
@@ -260,7 +260,7 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
     bool add_inactive_hd_chain{fuzzed_data_provider.ConsumeBool() && !keys.empty()};
     if (add_inactive_hd_chain) {
         CKey inactive_hd_key = PickValue(fuzzed_data_provider, keys);
-        hd_chain.nVersion = fuzzed_data_provider.ConsumeBool() ? CHDChain::VERSION_HD_CHAIN_SPLIT : CHDChain::VERSION_HD_BASE;
+        hd_chain.nVersion = fuzzed_data_provider.ConsumeBool() ? legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT : legacy_migration::CHDChain::VERSION_HD_BASE;
         bool dup_chain = hd_key.IsValid() && std::equal(hd_key.begin(), hd_key.end(), inactive_hd_key.begin());
         hd_chain.seed_id = inactive_hd_key.GetPubKey().GetID();
         legacy_data.AddInactiveHDChain(hd_chain);
@@ -342,7 +342,7 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
 
     auto result{legacy_data.MigrateToDescriptor()};
     assert(result);
-    if ((add_hd_chain && version >= CHDChain::VERSION_HD_CHAIN_SPLIT) || (!add_hd_chain && add_inactive_hd_chain)) {
+    if ((add_hd_chain && version >= legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT) || (!add_hd_chain && add_inactive_hd_chain)) {
         added_chains *= 2;
     }
     size_t added_size{keys.size() + added_chains};
