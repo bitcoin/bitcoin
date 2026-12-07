@@ -848,6 +848,11 @@ class CompactBlocksTest(BitcoinTestFramework):
         node = self.nodes[0]
         utxo = self.utxos.pop(0)
 
+        # Unsolicited compact blocks are only processed if they come from a
+        # high-bandwidth peer, so make sure that test_node is one.
+        self.make_peer_hb_to_candidate(node, test_node)
+        self.assert_highbandwidth_states(node, idx=0, hb_to=True, hb_from=True)
+
         block = self.build_block_with_transactions(node, utxo, 5)
         block.hashMerkleRoot = block.calc_merkle_root()
         # Drop the coinbase witness but include the witness commitment.
@@ -856,11 +861,15 @@ class CompactBlocksTest(BitcoinTestFramework):
         block.solve()
 
         # Now send the compact block with all transactions prefilled, and
-        # verify that we don't get disconnected.
+        # verify that we don't get disconnected. The block is only mutated
+        # (the coinbase witness can be restored), so it must not be marked as
+        # invalid.
         comp_block = HeaderAndShortIDs()
         comp_block.initialize_from_block(block, prefill_list=list(range(len(block.vtx))), use_witness=True)
         msg = msg_cmpctblock(comp_block.to_p2p())
         test_node.send_and_ping(msg)
+        chaintip = next(tip for tip in node.getchaintips() if tip["hash"] == block.hash_hex)
+        assert_equal(chaintip["status"], "headers-only")
 
         # Check that the tip didn't advance
         assert_not_equal(node.getbestblockhash(), block.hash_hex)
@@ -878,6 +887,8 @@ class CompactBlocksTest(BitcoinTestFramework):
         comp_block.initialize_from_block(block, prefill_list=list(range(len(block.vtx))), use_witness=True)
         msg = msg_cmpctblock(comp_block.to_p2p())
         test_node.send_and_ping(msg)
+        chaintip = next(tip for tip in node.getchaintips() if tip["hash"] == block.hash_hex)
+        assert_equal(chaintip["status"], "invalid")
 
         # The tip still didn't advance.
         assert_not_equal(node.getbestblockhash(), block.hash_hex)
@@ -886,7 +897,8 @@ class CompactBlocksTest(BitcoinTestFramework):
         # The failure above was cached. Submitting the compact block again will return a cached
         # consensus error (the code path is different) and still not get us disconnected (nor
         # advance the tip).
-        test_node.send_and_ping(msg)
+        with node.assert_debug_log([f"block {block.hash_hex} is marked invalid"]):
+            test_node.send_and_ping(msg)
         assert_not_equal(node.getbestblockhash(), block.hash_hex)
         test_node.sync_with_ping()
 
