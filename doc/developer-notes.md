@@ -1330,6 +1330,7 @@ Only the default functional suite counts towards existing coverage, so adding
 coverage to normal CI is useful even if an extended test (`--extended`)
 already catches the mutation. Fuzz targets and USDT tracing are not part of
 this check.
+Pull request CI runs the verifier for every `test-mutation:` commit in the PR.
 
 ## Release notes
 
