@@ -54,7 +54,7 @@ static void WalletBalance(benchmark::Bench& bench, const bool set_dirty, const b
 
     auto bal = GetBalance(wallet); // Cache
 
-    bench.setup([&] {
+    bench.epochIterations(1).setup([&] {
             if (set_dirty) wallet.MarkDirty();
         })
         .run([&] {

@@ -59,7 +59,7 @@ static void WalletMigration(benchmark::Bench& bench)
     std::unique_ptr<CWallet> wallet;
     size_t i = 0;
     bench.epochs(/*numEpochs=*/1) // run the migration exactly once
-        .setup([&] {
+        .epochIterations(1).setup([&] {
             // Setup legacy wallet
             wallet = std::make_unique<CWallet>(test_setup->m_node.chain.get(), std::string(i++, 'A'), CreateMockableWalletDatabase());
             LegacyDataSPKM* legacy_spkm = wallet->GetOrCreateLegacyDataSPKM();

@@ -162,7 +162,7 @@ static void AddrManAddThenGood(benchmark::Bench& bench)
     CreateAddresses();
 
     std::optional<AddrMan> addrman;
-    bench.setup([&] {
+    bench.epochIterations(1).setup([&] {
             addrman.emplace(EMPTY_NETGROUPMAN, /*deterministic=*/false, ADDRMAN_CONSISTENCY_CHECK_RATIO);
             AddAddressesToAddrMan(*addrman);
         })
