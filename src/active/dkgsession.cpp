@@ -468,10 +468,17 @@ std::optional<CDKGPrematureCommitment> ActiveDKGSession::VerifyAndCommit()
             badMembers.emplace_back(m->idx);
             continue;
         }
-        if (!m->complaintsFromOthers.empty()) {
-            MarkBadMember(m->idx);
+        const bool has_valid_open_complaint = std::any_of(m->complaintsFromOthers.begin(), m->complaintsFromOthers.end(),
+                                                          [this](const uint256& complainer) {
+                                                              const auto* cm = GetMember(complainer);
+                                                              return cm != nullptr && !cm->bad;
+                                                          });
+        if (has_valid_open_complaint) {
             openComplaintMembers.emplace_back(m->idx);
         }
+    }
+    for (const auto idx : openComplaintMembers) {
+        MarkBadMember(idx);
     }
 
     // A member can copy another member's whole contribution: every share verifies, but the duplicated
