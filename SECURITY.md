@@ -17,3 +17,10 @@ The following keys may be used to communicate sensitive information to developer
 | Ava Chow | 1528 1230 0785 C964 44D3  334D 1756 5732 E08E 5E41 |
 
 You can import a key by running the following command with that individual’s fingerprint: `gpg --keyserver hkps://keys.openpgp.org --recv-keys "<fingerprint>"` Ensure that you put quotes around fingerprints containing spaces.
+wallet::CWalletTx::Update
+wallet::CWallet::AddToWallet
+wallet::CWallet::AddToWalletIfInvolvingMe
+wallet::CWallet::SyncTransaction
+wallet::ChainScanner::ScanBlock
+wallet::ChainScanner::Scan
+rescanblockchain RPC handler
