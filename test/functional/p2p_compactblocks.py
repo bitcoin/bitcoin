@@ -687,6 +687,10 @@ class CompactBlocksTest(BitcoinTestFramework):
         # getdata fallback.
         msg = msg_blocktxn()
         msg.block_transactions = BlockTransactions(block.hash_int, [block.vtx[2]] + [block.vtx[1]])
+        # Drop the getdata for the compact block, so that only the fallback
+        # getdata is matched below.
+        with p2p_lock:
+            test_node.last_message.pop("getdata", None)
         test_node.send_and_ping(msg)
 
         # Tip should not have updated
