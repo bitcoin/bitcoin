@@ -52,6 +52,7 @@ KNOWN_VIOLATIONS = [
 ]
 
 REGEXP_EXTERNAL_DEPENDENCIES_EXCLUSIONS = [
+    "src/bench/nanobench.h",
     "src/tinyformat.h",
 ] + SHARED_EXCLUDED_SUBTREES
 
