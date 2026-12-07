@@ -491,8 +491,11 @@ class CompactBlocksTest(BitcoinTestFramework):
             block = self.build_block_on_tip(node)
 
             if announce == "inv":
+                # Answer the node's outstanding getheaders request (sent on
+                # connection), so that it is allowed to send a new one.
+                test_node.send_and_ping(msg_headers())
                 test_node.send_without_ping(msg_inv([CInv(MSG_BLOCK, block.hash_int)]))
-                test_node.wait_for_getheaders(timeout=30)
+                test_node.wait_for_getheaders(block_hash=int(node.getbestblockhash(), 16), timeout=30)
                 test_node.send_header_for_blocks([block])
             else:
                 test_node.send_header_for_blocks([block])
