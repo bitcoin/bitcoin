@@ -743,6 +743,78 @@ BOOST_AUTO_TEST_CASE(fixed_tests)
     g_testdata.reset();
 }
 
+BOOST_AUTO_TEST_CASE(thresh_unsigned_satisfactions)
+{
+    g_testdata.reset(new TestData());
+
+    // Unsigned subexpression whose satisfaction is larger than a signature.
+    std::string unsigned_sub{"u:1"};
+    for (int i = 0; i < 40; ++i) unsigned_sub = "utv" + unsigned_sub;
+    const std::string key_a{HexStr(g_testdata->pubkeys[0])}, key_b{HexStr(g_testdata->pubkeys[1])};
+    const std::vector<std::string> exprs{
+        "thresh(2," + unsigned_sub + ",a:pk(" + key_a + "),a:pk(" + key_b + "))",
+        "thresh(2,pk(" + key_a + "),a:pk(" + key_b + "),a" + unsigned_sub + ")",
+    };
+
+    for (const auto ms_ctx : {miniscript::MiniscriptContext::P2WSH, miniscript::MiniscriptContext::TAPSCRIPT}) {
+        const KeyConverter converter{ms_ctx};
+        Satisfier satisfier{ms_ctx};
+        satisfier.supported.emplace(ChallengeType::PK, ChallengeNumber(g_testdata->pubkeys[0]));
+        satisfier.supported.emplace(ChallengeType::PK, ChallengeNumber(g_testdata->pubkeys[1]));
+
+        for (const auto& ms : exprs) {
+            const auto node{miniscript::FromString(ms, converter)};
+            BOOST_REQUIRE(node);
+            std::vector<std::vector<unsigned char>> stack;
+            BOOST_CHECK(node->Satisfy(satisfier, stack, /*nonmalleable=*/true) == miniscript::Availability::YES);
+            BOOST_CHECK_EQUAL(stack.size(), 43U);
+            BOOST_CHECK_EQUAL(std::ranges::count(stack, std::vector<unsigned char>{0x01}), 41);
+            BOOST_CHECK_EQUAL(std::ranges::count(stack, std::vector<unsigned char>{}), 1);
+        }
+    }
+
+    for (const auto& ms : exprs) Test(ms, "?", "?", TESTMODE_VALID | TESTMODE_NONMAL | TESTMODE_NEEDSIG);
+
+    using miniscript::Availability;
+    const KeyConverter converter{miniscript::MiniscriptContext::TAPSCRIPT};
+    Satisfier satisfier{miniscript::MiniscriptContext::TAPSCRIPT};
+    satisfier.supported.emplace(ChallengeType::PK, ChallengeNumber(g_testdata->pubkeys[0]));
+    satisfier.supported.emplace(ChallengeType::PK, ChallengeNumber(g_testdata->pubkeys[1]));
+    std::vector<std::vector<unsigned char>> stack;
+
+    // The canonical dissatisfaction of a thresh with a single unsigned subexpression is still usable.
+    const auto dsat{miniscript::FromString("andor(thresh(1,u:1),0,pk(" + key_b + "))", converter)};
+    BOOST_REQUIRE(dsat);
+    BOOST_CHECK(dsat->Satisfy(satisfier, stack) == Availability::YES);
+
+    // If the unsigned subexpression is itself malleable, using two signatures instead is malleable too.
+    const auto mal_node{miniscript::FromString("thresh(2,u:or_i(1,1),a:pk(" + key_a + "),a:pk(" + key_b + "))", converter)};
+    BOOST_REQUIRE(mal_node);
+    BOOST_CHECK(mal_node->Satisfy(satisfier, stack) == Availability::NO);
+
+    // The same holds when the unsigned satisfaction is only available for size estimation.
+    struct MaybeSatisfier : Satisfier {
+        Availability SatSHA256(const std::vector<unsigned char>&, std::vector<unsigned char>& preimage) const
+        {
+            preimage.assign(32, 0);
+            return Availability::MAYBE;
+        }
+    };
+    const MaybeSatisfier maybe_satisfier{satisfier};
+    const std::string hash_sub{"utv:or_i(sha256(" + HexStr(g_testdata->sha256[0]) + "),sha256(" + HexStr(g_testdata->sha256[1]) + "))"};
+    for (const auto& ms : {
+             "thresh(2," + hash_sub + ",a:pk(" + key_a + "),a:pk(" + key_b + "))",
+             "thresh(2,pk(" + key_a + "),a:pk(" + key_b + "),a" + hash_sub + ")",
+         }) {
+        const auto node{miniscript::FromString(ms, converter)};
+        BOOST_REQUIRE(node && node->IsValidTopLevel());
+        const auto result{node->Satisfy(maybe_satisfier, stack, /*nonmalleable=*/true)};
+        BOOST_CHECK_MESSAGE(result == Availability::NO, "Expected NO for " << ms);
+    }
+
+    g_testdata.reset();
+}
+
 // Confirm that ~Node(), Node::Clone() and operator=(Node&&) are stack-safe.
 BOOST_AUTO_TEST_CASE(node_stress_stack)
 {
