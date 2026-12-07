@@ -2293,6 +2293,13 @@ void CConnman::SocketHandlerListening(const Sock::EventsPerSock& events_per_sock
             AcceptConnection(listen_socket);
         }
     }
+
+    if (auto accepted_connection = m_accepted_connection.Pop(); accepted_connection && !m_interrupt_net->interrupted()) {
+        CreateNodeFromAcceptedSocket(std::move(accepted_connection->sock),
+                                     NetPermissionFlags::None,
+                                     accepted_connection->addr_bind,
+                                     accepted_connection->addr);
+    }
 }
 
 void CConnman::ThreadSocketHandler()
@@ -3334,7 +3341,7 @@ void CConnman::ThreadI2PAcceptIncoming()
             continue;
         }
 
-        CreateNodeFromAcceptedSocket(std::move(conn.sock), NetPermissionFlags::None, conn.me, conn.peer);
+        m_accepted_connection.Push({std::move(conn.sock), conn.me, conn.peer}, *m_interrupt_net);
 
         err_wait = err_wait_begin;
     }
@@ -3840,6 +3847,7 @@ void CConnman::StopNodes()
     }
     m_nodes_disconnected.clear();
     WITH_LOCK(m_reconnections_mutex, m_reconnections.clear());
+    m_accepted_connection.Reset();
     vhListenSocket.clear();
     semOutbound.reset();
     semAddnode.reset();
