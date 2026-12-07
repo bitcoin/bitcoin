@@ -214,8 +214,6 @@ protected:
     int64_t nIndex{-1};
     //! The destination
     CTxDestination address;
-    //! Whether this is from the internal (change output) keypool
-    bool fInternal{false};
 
 public:
     //! Construct a ReserveDestination object. This does NOT reserve an address yet

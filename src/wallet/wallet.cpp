@@ -2489,7 +2489,7 @@ void ReserveDestination::KeepDestination()
 void ReserveDestination::ReturnDestination()
 {
     if (nIndex != -1) {
-        m_spk_man->ReturnDestination(nIndex, fInternal, address);
+        m_spk_man->ReturnDestination(nIndex);
     }
     nIndex = -1;
     address = CNoDestination();
