@@ -47,7 +47,13 @@ CCoinsViewCache::CCoinsViewCache(CCoinsView* in_base, bool deterministic) :
 }
 
 size_t CCoinsViewCache::DynamicMemoryUsage() const {
-    return memusage::DynamicUsage(cacheCoins) + cachedCoinsUsage;
+    return memusage::DynamicUsage(cacheCoins) + cachedCoinsUsage +
+        (m_spents_view ? m_spents_view->DynamicMemoryUsage() : 0);
+}
+
+size_t CCoinsViewCache::GetDirtyCount() const noexcept
+{
+    return m_dirty_count + (m_spents_view ? m_spents_view->Size() : 0);
 }
 
 std::optional<Coin> CCoinsViewCache::FetchCoinFromBase(const COutPoint& outpoint) const
@@ -167,6 +173,7 @@ bool CCoinsViewCache::SpendCoin(const COutPoint &outpoint, Coin* moveout) {
     } else {
         it->second.coin.Clear();
         SetSpent(*it);
+        MaybeCompactSpents();
     }
     return true;
 }
@@ -317,6 +324,7 @@ void CCoinsViewCache::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& in
                 // from being flushed to the grandparent.
             }
         }
+        MaybeCompactSpents();
     }
     SetBestBlock(in_block_hash);
 }
@@ -328,6 +336,7 @@ void CCoinsViewCache::Flush(bool reallocate_cache)
     Assume(m_dirty_count == 0);
     cacheCoins.clear();
     m_spent_count = 0;
+    m_spents_limit = m_compact_spents_threshold;
     if (reallocate_cache) {
         ReallocateCache();
     }
@@ -345,6 +354,7 @@ void CCoinsViewCache::Sync()
         throw std::logic_error("Not all flagged entries were cleared");
     }
     m_spent_count = 0;
+    m_spents_limit = m_compact_spents_threshold;
 }
 
 void CCoinsViewCache::Reset() noexcept
@@ -353,6 +363,8 @@ void CCoinsViewCache::Reset() noexcept
     cachedCoinsUsage = 0;
     m_dirty_count = 0;
     m_spent_count = 0;
+    if (m_spents_view) m_spents_view->Clear();
+    m_spents_limit = m_compact_spents_threshold;
     SetBestBlock(uint256::ZERO);
 }
 
@@ -374,7 +386,49 @@ void CCoinsViewCache::Uncache(const COutPoint& hash)
 }
 
 unsigned int CCoinsViewCache::GetCacheSize() const {
-    return cacheCoins.size();
+    return cacheCoins.size() + (m_spents_view ? m_spents_view->Size() : 0);
+}
+
+void CCoinsViewCache::ConfigureCompactSpents(CompactSpentsView* spents_view, size_t threshold)
+{
+    Assume(!spents_view || spents_view == base);
+    Assume(!spents_view || threshold > 0);
+    m_spents_view = spents_view;
+    m_compact_spents_threshold = threshold;
+    // After the first compaction since a flush or sync, CompactSpents() sets the limit.
+    if (!m_spents_view || m_spents_view->Size() == 0) m_spents_limit = threshold;
+}
+
+// A spent map entry takes a ~128-byte pool node, a compacted spent 36 bytes.
+void CCoinsViewCache::CompactSpents()
+{
+    Assume(m_spent_count > 0);
+    // Freed map nodes go back to the pool's freelist, not the OS, so reported
+    // cache usage stays flat until new coins reuse them.
+    constexpr size_t approx_node_size{sizeof(memusage::unordered_node<CoinsCachePair>)};
+    LogDebug(BCLog::COINDB, "CompactSpents compacting: %d existing: %d freed: %dMiB\n",
+             m_spent_count, m_spents_view->Size(),
+             m_spent_count * (approx_node_size - sizeof(COutPoint)) / (1 << 20));
+    std::vector<COutPoint> outpoints;
+    outpoints.reserve(m_spent_count);
+    for (CoinsCachePair* pair{m_sentinel.spent.second.Next()}; pair != &m_sentinel.spent; pair = pair->second.Next()) {
+        outpoints.push_back(pair->first);
+    }
+    Assume(outpoints.size() == m_spent_count);
+    // Hand the outpoints to the spents view before erasing the map entries, so
+    // that an allocation failure leaves both views consistent.
+    m_spents_view->AddSpents(std::move(outpoints));
+    // Every spent-list entry is DIRTY.
+    Assume(TrySub(m_dirty_count, m_spent_count));
+    m_spent_count = 0;
+    CoinsCachePair* next;
+    for (CoinsCachePair* pair{m_sentinel.spent.second.Next()}; pair != &m_sentinel.spent; pair = next) {
+        next = pair->second.Next();
+        cacheCoins.erase(pair->first);
+    }
+    // The batch grows with the compacted spents (20%) to limit re-merge work,
+    // capped at the threshold, which bounds the memory used by spent map entries.
+    m_spents_limit = std::max<size_t>(1, std::min(m_spents_view->Size() * 20 / 100, m_compact_spents_threshold));
 }
 
 bool CCoinsViewCache::HaveInputs(const CTransaction& tx) const
@@ -449,6 +503,7 @@ void CCoinsViewCache::SanityCheck() const
     assert(count_spent == count_linked_spent);
     assert(count_spent == m_spent_count);
     assert(recomputed_usage == cachedCoinsUsage);
+    if (m_spents_view) m_spents_view->SanityCheck();
 }
 
 CCoinsViewCache::ResetGuard CoinsViewOverlay::StartFetching(const CBlock& block LIFETIMEBOUND) noexcept

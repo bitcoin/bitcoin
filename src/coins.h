@@ -557,6 +557,22 @@ private:
         ++m_spent_count;
     }
 
+    //! Move all spent map entries to m_spents_view.
+    void CompactSpents();
+
+    //! Compact if there are many spent map entries. May invalidate
+    //! iterators/references to spent map entries. Call whenever there may be
+    //! a new spent map entry (okay to call unnecessarily).
+    void MaybeCompactSpents()
+    {
+        if (m_spents_view && m_spent_count >= m_spents_limit) CompactSpents();
+    }
+
+    //! Number of spent map entries that triggers the first compaction after a flush or sync.
+    size_t m_compact_spents_threshold{0};
+    //! Compact when the number of spent map entries reaches this value.
+    size_t m_spents_limit{0};
+
 protected:
     /**
      * Make mutable so that we can "fill the cache" even from Get-methods
@@ -576,6 +592,9 @@ protected:
     /* Running count of spent entries in cacheCoins (they are all on the spent list). */
     mutable size_t m_spent_count{0};
 
+    //! The base view that compacted spents are moved to, if enabled.
+    CompactSpentsView* m_spents_view{nullptr};
+
     /**
      * Discard all modifications made to this cache without flushing to the base view.
      * This can be used to efficiently reuse a cache instance across multiple operations.
@@ -587,6 +606,10 @@ protected:
 
 public:
     CCoinsViewCache(CCoinsView* in_base, bool deterministic = false);
+
+    //! Move spent map entries to spents_view, which must be this cache's base
+    //! view, whenever there are about threshold of them. Pass nullptr to disable.
+    void ConfigureCompactSpents(CompactSpentsView* spents_view, size_t threshold);
 
     /**
      * By deleting the copy constructor, we prevent accidentally using it when one intends to create a cache on top of a base cache.
@@ -668,10 +691,10 @@ public:
     //! Size of the cache (in number of transaction outputs)
     unsigned int GetCacheSize() const;
 
-    //! Number of dirty cache entries (transaction outputs)
-    size_t GetDirtyCount() const noexcept { return m_dirty_count; }
+    //! Number of dirty cache entries (transaction outputs), including compacted spents
+    size_t GetDirtyCount() const noexcept;
 
-    //! Calculate the size of the cache (in bytes)
+    //! Calculate the size of the cache (in bytes), including compacted spents
     size_t DynamicMemoryUsage() const;
 
     //! Check whether all prevouts of the transaction are present in the UTXO set represented by this view
