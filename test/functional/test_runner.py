@@ -406,6 +406,7 @@ BASE_SCRIPTS = [
     'feature_framework_startup_failures.py',
     'feature_shutdown.py',
     'wallet_migration.py',
+    'wallet_migration_rollback_unload.py',
     'p2p_ibd_txrelay.py',
     'p2p_seednode.py',
     'rpc_openrpc.py',

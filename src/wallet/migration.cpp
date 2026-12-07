@@ -711,9 +711,13 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
         }
     }
     if (!success) {
-        // Make list of wallets to cleanup
+        // Make list of wallets to cleanup. res.wallet may already hold the wallet that was
+        // moved out of local_wallet/res.watchonly_wallet/res.solvables_wallet by the loop above
+        // (e.g. if a later wallet failed to load after this one was already reloaded), so it
+        // must be unloaded too, before its database files are removed below.
         std::vector<std::shared_ptr<CWallet>> created_wallets;
         if (local_wallet) created_wallets.push_back(std::move(local_wallet));
+        if (res.wallet) created_wallets.push_back(std::move(res.wallet));
         if (res.watchonly_wallet) created_wallets.push_back(std::move(res.watchonly_wallet));
         if (res.solvables_wallet) created_wallets.push_back(std::move(res.solvables_wallet));
 
@@ -725,8 +729,12 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
         // Unload the wallets
         for (std::shared_ptr<CWallet>& w : created_wallets) {
             if (w->HaveChain()) {
-                // Unloading for wallets that were loaded for normal use
-                if (!RemoveWallet(context, w, /*load_on_start=*/false)) {
+                // Unloading for wallets that were loaded for normal use.
+                // The original wallet (identified by its name) keeps whatever startup setting
+                // it already had; only the auxiliary wallets created for this migration attempt
+                // have their startup setting cleared.
+                std::optional<bool> load_on_start = w->GetName() == wallet_name ? std::nullopt : std::make_optional(false);
+                if (!RemoveWallet(context, w, load_on_start)) {
                     error += _("\nUnable to cleanup failed migration");
                     return util::Error{error};
                 }
