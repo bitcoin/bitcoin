@@ -3664,6 +3664,8 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
             return false;
         }
 
+        if (pindex_was_in_chain && !(to_mark_failed->nStatus & BLOCK_FAILED_VALID)) return state.Error("Concurrent reconsiderblock cleared the failure flag");
+
         // Mark pindex as invalid if it never was in the main chain
         if (!pindex_was_in_chain && !(pindex->nStatus & BLOCK_FAILED_VALID)) {
             pindex->nStatus |= BLOCK_FAILED_VALID;
