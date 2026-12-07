@@ -78,7 +78,13 @@ private:
     //! into next_block if it exists and is within the scan range. Returns
     //! whether the block itself is still in the active chain.
     bool QueueNextBlock(const uint256& block_hash, int block_height, std::optional<std::pair<uint256, int>>& next_block, std::optional<int> max_height);
-    bool ScanBlock(const uint256& block_hash, int block_height, bool save_progress);
+    //! Outcome of ScanBlock.
+    enum class BlockScanOutcome {
+        SCANNED,             //!< the block's transactions were synced
+        DATA_UNAVAILABLE,    //!< the block data could not be read
+        NOT_IN_WALLET_CHAIN, //!< the block is not in the chain the wallet has processed
+    };
+    BlockScanOutcome ScanBlock(const uint256& block_hash, int block_height, bool save_progress, bool check_wallet_chain);
     void UpdateProgress(const LoopState& state, double progress_current, int block_height);
     void UpdateTipIfChanged(LoopState& state);
 
