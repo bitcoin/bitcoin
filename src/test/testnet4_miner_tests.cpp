@@ -15,6 +15,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <future>
 #include <memory>
 
 using interfaces::BlockTemplate;
@@ -67,6 +68,29 @@ BOOST_AUTO_TEST_CASE(MiningInterface)
     clock += 1s;
     block_template = block_template->waitNext(wait_options);
     BOOST_REQUIRE(block_template);
+}
+
+BOOST_AUTO_TEST_CASE(WaitNextTimeoutFrozenMocktime)
+{
+    auto mining{MakeMining()};
+    BOOST_REQUIRE(mining);
+
+    // Freeze node time a few minutes past the testnet4 genesis block, before
+    // the 20-minute rule applies.
+    FakeNodeClock clock{3min + WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip()->Time())};
+    auto block_template{mining->createNewBlock({}, /*cooldown=*/false)};
+    BOOST_REQUIRE(block_template);
+
+    // waitNext() measures its timeout in real time, so it times out even
+    // though node time doesn't move. Interrupt it if it doesn't, so a
+    // regression fails instead of hanging.
+    auto result{std::async(std::launch::async, [&] {
+        return block_template->waitNext({.timeout = MillisecondsDouble{100}});
+    })};
+    const bool returned{result.wait_for(10s) == std::future_status::ready};
+    if (!returned) block_template->interruptWait();
+    BOOST_CHECK(returned);
+    BOOST_CHECK(!result.get());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

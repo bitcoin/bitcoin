@@ -148,8 +148,9 @@ std::unique_ptr<CBlockTemplate> BlockTemplateManager::WaitAndCreateNewBlock(
         // Must release m_tip_block_mutex before locking cs_main, to avoid deadlocks.
         LOCK(::cs_main);
 
-        // The difficulty rule requires a block timestamp strictly more
-        // than 20 minutes after the tip.
+        // On test networks, return a minimum difficulty template once a block
+        // timestamp can be strictly more than 20 minutes after the tip. Block
+        // timestamps are whole seconds, so that is 20 minutes + 1 second.
         if (!tip_changed && allow_min_difficulty) {
             const NodeClock::time_point tip_time{std::chrono::seconds{m_chainman.ActiveChain().Tip()->GetBlockTime()}};
             if (NodeClock::now() >= tip_time + 20min + 1s) {
