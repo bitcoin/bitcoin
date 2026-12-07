@@ -20,6 +20,11 @@ class TxValidationState;
 /** Transaction validation functions */
 
 namespace Consensus {
+//! Block height at which unspent early-era 50 BTC P2PK coinbase outputs are frozen.
+inline constexpr int LEGACY_P2PK_SUNSET_HEIGHT{1'050'000};
+//! Upper bound (exclusive) on coin height for the early-era 50 BTC P2PK filter.
+inline constexpr int EARLY_P2PK_COINBASE_MAX_HEIGHT{70'000};
+
 /**
  * Check whether all inputs of this transaction are valid (no double spends and amounts)
  * This does not modify the UTXO set. This does not check scripts and sigs.

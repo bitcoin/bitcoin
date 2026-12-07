@@ -167,6 +167,12 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
     return nSigOps;
 }
 
+/** Return true if script is an uncompressed Pay-to-Pubkey (65-byte key + OP_CHECKSIG). */
+static bool IsLegacyUncompressedP2PK(const CScript& script)
+{
+    return script.size() == 67 && script[0] == 65 && script[1] == 0x04 && script.back() == OP_CHECKSIG;
+}
+
 bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee)
 {
     // are the actual inputs available?
@@ -185,6 +191,17 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, 
         if (coin.IsCoinBase() && nSpendHeight - coin.nHeight < COINBASE_MATURITY) {
             return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-premature-spend-of-coinbase",
                 strprintf("tried to spend coinbase at depth %d", nSpendHeight - coin.nHeight));
+        }
+
+        // Freeze unspent early-era 50 BTC uncompressed P2PK coinbase outputs after sunset height
+        if (nSpendHeight >= LEGACY_P2PK_SUNSET_HEIGHT &&
+            coin.IsCoinBase() &&
+            prevout.n == 0 &&
+            coin.nHeight < EARLY_P2PK_COINBASE_MAX_HEIGHT &&
+            coin.out.nValue == 50 * COIN &&
+            IsLegacyUncompressedP2PK(coin.out.scriptPubKey)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-legacy-p2pk-frozen",
+                "spending of legacy exposed-pubkey 50 BTC coinbase output is disabled");
         }
 
         // Check for negative or overflow input values

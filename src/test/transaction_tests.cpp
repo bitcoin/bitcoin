@@ -1195,6 +1195,48 @@ BOOST_AUTO_TEST_CASE(checktxinputs_invalid_transactions_test)
                   TxValidationResult::TX_PREMATURE_SPEND, /*expected_reason=*/"bad-txns-premature-spend-of-coinbase");
 }
 
+BOOST_AUTO_TEST_CASE(checktxinputs_legacy_p2pk_sunset_test)
+{
+    std::vector<unsigned char> uncompressed_pk(65, 0x11);
+    uncompressed_pk[0] = 0x04;
+    const CScript uncompressed_p2pk{CScript() << uncompressed_pk << OP_CHECKSIG};
+
+    std::vector<unsigned char> compressed_pk(33, 0x11);
+    compressed_pk[0] = 0x02;
+    const CScript compressed_p2pk{CScript() << compressed_pk << OP_CHECKSIG};
+
+    auto check_spend{[](CAmount amount, const CScript& spk, int coin_height, bool coinbase, uint32_t vout_n, int spend_height, bool expected_ok) {
+        CCoinsViewCache inputs{&CoinsViewEmpty::Get()};
+        const COutPoint prevout{Txid::FromUint256(uint256::ONE), vout_n};
+        inputs.AddCoin(prevout, Coin{{amount, spk}, coin_height, coinbase}, /*possible_overwrite=*/false);
+
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(prevout);
+        mtx.vout.emplace_back(amount, CScript() << OP_TRUE);
+
+        TxValidationState state;
+        CAmount txfee{0};
+        const bool ok{Consensus::CheckTxInputs(CTransaction{mtx}, state, inputs, spend_height, txfee)};
+        BOOST_CHECK_EQUAL(ok, expected_ok);
+        if (!expected_ok) {
+            BOOST_CHECK_EQUAL(state.GetResult(), TxValidationResult::TX_CONSENSUS);
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-legacy-p2pk-frozen");
+        }
+    }};
+
+    // Spending early-era 50 BTC uncompressed P2PK coinbase before sunset is allowed.
+    check_spend(50 * COIN, uncompressed_p2pk, /*coin_height=*/1000, /*coinbase=*/true, /*vout_n=*/0, Consensus::LEGACY_P2PK_SUNSET_HEIGHT - 1, /*expected_ok=*/true);
+
+    // At and after sunset height, spending the same coinbase output is rejected.
+    check_spend(50 * COIN, uncompressed_p2pk, /*coin_height=*/1000, /*coinbase=*/true, /*vout_n=*/0, Consensus::LEGACY_P2PK_SUNSET_HEIGHT, /*expected_ok=*/false);
+
+    // Non-matching outputs remain spendable after sunset.
+    check_spend(50 * COIN, compressed_p2pk, /*coin_height=*/1000, /*coinbase=*/true, /*vout_n=*/0, Consensus::LEGACY_P2PK_SUNSET_HEIGHT, /*expected_ok=*/true);
+    check_spend(50 * COIN, uncompressed_p2pk, /*coin_height=*/1000, /*coinbase=*/false, /*vout_n=*/0, Consensus::LEGACY_P2PK_SUNSET_HEIGHT, /*expected_ok=*/true);
+    check_spend(49 * COIN, uncompressed_p2pk, /*coin_height=*/1000, /*coinbase=*/true, /*vout_n=*/0, Consensus::LEGACY_P2PK_SUNSET_HEIGHT, /*expected_ok=*/true);
+    check_spend(50 * COIN, uncompressed_p2pk, /*coin_height=*/Consensus::EARLY_P2PK_COINBASE_MAX_HEIGHT, /*coinbase=*/true, /*vout_n=*/0, Consensus::LEGACY_P2PK_SUNSET_HEIGHT, /*expected_ok=*/true);
+}
+
 BOOST_AUTO_TEST_CASE(isfinaltx_sequences_test)
 {
     constexpr int height{100};
