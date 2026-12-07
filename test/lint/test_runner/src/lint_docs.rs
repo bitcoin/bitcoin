@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use crate::util::{check_output, get_pathspecs_default_excludes, get_subtrees, git, LintResult};
 
 fn has_copyright_header(file: &str) -> bool {
-    let text = fs::read_to_string(file).expect("File should be readable");
+    let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("Failed to read {file}: {e}"));
     let mut lines = text.lines().map(|line| {
         line.trim_start_matches("// ")
             .trim_start_matches("# ")
