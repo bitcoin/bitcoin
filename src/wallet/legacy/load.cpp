@@ -15,7 +15,7 @@
 namespace wallet {
 namespace legacy_migration {
 
-static DBErrors LoadWalletFlags(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
+static DBErrors LoadWalletFlags(LegacyWallet* pwallet, BerkeleyROBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
     AssertLockHeld(pwallet->cs_legacy_wallet);
     uint64_t flags;
@@ -39,14 +39,14 @@ struct LoadResult
 };
 
 using LoadFunc = std::function<DBErrors(LegacyWallet* pwallet, DataStream& key, DataStream& value, std::string& err)>;
-static LoadResult LoadRecords(LegacyWallet* pwallet, DatabaseBatch& batch, const std::string& key, DataStream& prefix, LoadFunc load_func)
+static LoadResult LoadRecords(LegacyWallet* pwallet, BerkeleyROBatch& batch, const std::string& key, DataStream& prefix, LoadFunc load_func)
 {
     LoadResult result;
     DataStream ssKey;
     DataStream ssValue{};
 
     Assume(!prefix.empty());
-    std::unique_ptr<DatabaseCursor> cursor = batch.GetNewPrefixCursor(prefix);
+    std::unique_ptr<BerkeleyROCursor> cursor = batch.GetNewPrefixCursor(prefix);
     if (!cursor) {
         pwallet->WalletLogPrintf("Error getting database cursor for '%s' records", key);
         result.m_result = DBErrors::CORRUPT;
@@ -54,10 +54,10 @@ static LoadResult LoadRecords(LegacyWallet* pwallet, DatabaseBatch& batch, const
     }
 
     while (true) {
-        DatabaseCursor::Status status = cursor->Next(ssKey, ssValue);
-        if (status == DatabaseCursor::Status::DONE) {
+        BerkeleyROCursor::Status status = cursor->Next(ssKey, ssValue);
+        if (status == BerkeleyROCursor::Status::DONE) {
             break;
-        } else if (status == DatabaseCursor::Status::FAIL) {
+        } else if (status == BerkeleyROCursor::Status::FAIL) {
             pwallet->WalletLogPrintf("Error reading next '%s' record for wallet database", key);
             result.m_result = DBErrors::CORRUPT;
             return result;
@@ -194,14 +194,14 @@ static bool LoadCryptedKey(LegacyWallet* pwallet, DataStream& ssKey, DataStream&
     return true;
 }
 
-static LoadResult LoadRecords(LegacyWallet* pwallet, DatabaseBatch& batch, const std::string& key, LoadFunc load_func)
+static LoadResult LoadRecords(LegacyWallet* pwallet, BerkeleyROBatch& batch, const std::string& key, LoadFunc load_func)
 {
     DataStream prefix;
     prefix << key;
     return LoadRecords(pwallet, batch, key, prefix, load_func);
 }
 
-static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
+static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, BerkeleyROBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
     AssertLockHeld(pwallet->cs_legacy_wallet);
     DBErrors result = DBErrors::LOAD_OK;
@@ -392,7 +392,7 @@ static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& ba
     return result;
 }
 
-static DBErrors LoadAddressBookRecords(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
+static DBErrors LoadAddressBookRecords(LegacyWallet* pwallet, BerkeleyROBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
     AssertLockHeld(pwallet->cs_legacy_wallet);
     DBErrors result = DBErrors::LOAD_OK;
@@ -477,7 +477,7 @@ static bool LoadEncryptionKey(LegacyWallet* pwallet, DataStream& ssKey, DataStre
     return true;
 }
 
-static DBErrors LoadDecryptionKeys(LegacyWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
+static DBErrors LoadDecryptionKeys(LegacyWallet* pwallet, BerkeleyROBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
     AssertLockHeld(pwallet->cs_legacy_wallet);
 
@@ -492,7 +492,7 @@ static DBErrors LoadDecryptionKeys(LegacyWallet* pwallet, DatabaseBatch& batch) 
     return mkey_res.m_result;
 }
 
-static DBErrors LoadTxRecords(LegacyWallet* pwallet, DatabaseBatch& batch, bool& any_unordered) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
+static DBErrors LoadTxRecords(LegacyWallet* pwallet, BerkeleyROBatch& batch, bool& any_unordered) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_legacy_wallet)
 {
     AssertLockHeld(pwallet->cs_legacy_wallet);
     DBErrors result = DBErrors::LOAD_OK;
@@ -535,7 +535,7 @@ static DBErrors LoadWalletFromBDBRO(LegacyWallet* pwallet) EXCLUSIVE_LOCKS_REQUI
     DBErrors result = DBErrors::LOAD_OK;
     bool any_unordered = false;
 
-    std::unique_ptr<DatabaseBatch> batch = pwallet->GetBDBRODatabase().MakeBatch();
+    std::unique_ptr<BerkeleyROBatch> batch = pwallet->GetBDBRODatabase().MakeBatch();
     if (!batch) {
         pwallet->WalletLogPrintf("Migration: Unable to create BerkeleyROBatch");
         return DBErrors::CORRUPT;

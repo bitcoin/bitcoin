@@ -5,62 +5,60 @@
 #ifndef BITCOIN_WALLET_LEGACY_BDBRO_H
 #define BITCOIN_WALLET_LEGACY_BDBRO_H
 
-#include <wallet/db.h>
+#include <streams.h>
+#include <util/fs.h>
+#include <util/translation.h>
 
-#include <optional>
+#include <map>
 
 namespace wallet {
+struct DatabaseOptions;
+enum class DatabaseStatus;
+
 namespace legacy_migration {
 
 using BerkeleyROData = std::map<SerializeData, SerializeData, std::less<>>;
+class BerkeleyROBatch;
 
 /**
  * A class representing a BerkeleyDB file from which we can only read records.
  * This is used only for migration of legacy to descriptor wallets
  */
-class BerkeleyRODatabase : public WalletDatabase
+class BerkeleyRODatabase
 {
 private:
     const fs::path m_filepath;
 
 public:
     /** Create DB handle */
-    BerkeleyRODatabase(const fs::path& filepath, bool open = true) : WalletDatabase(), m_filepath(filepath)
+    BerkeleyRODatabase(const fs::path& filepath, bool open = true) : m_filepath(filepath)
     {
         if (open) Open();
     }
-    BerkeleyRODatabase() : WalletDatabase() {}
-    ~BerkeleyRODatabase() = default;
+    explicit BerkeleyRODatabase() = default;
 
     BerkeleyROData m_records;
 
     /** Open the database if it is not already opened. */
-    void Open() override;
-
-    /** Rewrite the entire database on disk
-     */
-    bool Rewrite() override { return false; }
+    void Open();
 
     /** Back up the entire database to a file.
      */
-    bool Backup(const std::string& strDest) const override;
-
-    /** Flush to the database file and close the database.
-     *  Also close the environment if no other databases are open in it.
-     */
-    void Close() override {}
+    bool Backup(const std::string& strDest) const;
 
     /** Return path to main database file for logs and error messages. */
-    std::string Filename() override { return fs::PathToString(m_filepath); }
-    std::vector<fs::path> Files() override { return {m_filepath}; }
+    std::string Filename() { return fs::PathToString(m_filepath); }
+    std::vector<fs::path> Files() { return {m_filepath}; }
 
-    std::string Format() override { return "bdb_ro"; }
+    std::string Format() { return "bdb_ro"; }
 
     /** Make a DatabaseBatch connected to this database */
-    std::unique_ptr<DatabaseBatch> MakeBatch() override;
+    std::unique_ptr<BerkeleyROBatch> MakeBatch();
+
+    bool IsEncrypted() const;
 };
 
-class BerkeleyROCursor : public DatabaseCursor
+class BerkeleyROCursor
 {
 private:
     const BerkeleyRODatabase& m_database;
@@ -71,22 +69,24 @@ public:
     explicit BerkeleyROCursor(const BerkeleyRODatabase& database, std::span<const std::byte> prefix = {});
     ~BerkeleyROCursor() = default;
 
-    Status Next(DataStream& key, DataStream& value) override;
+    enum class Status
+    {
+        FAIL,
+        MORE,
+        DONE,
+    };
+
+    Status Next(DataStream& key, DataStream& value);
 };
 
 /** RAII class that provides access to a BerkeleyRODatabase */
-class BerkeleyROBatch : public DatabaseBatch
+class BerkeleyROBatch
 {
 private:
     const BerkeleyRODatabase& m_database;
 
-    bool ReadKey(DataStream&& key, DataStream& value) override;
-    // WriteKey returns true since various automatic upgrades for older wallets will expect writing to not fail.
-    // It is okay for this batch type to not actually write anything as those automatic upgrades will occur again after migration.
-    bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) override { return true; }
-    bool EraseKey(DataStream&& key) override { return false; }
-    bool HasKey(DataStream&& key) override;
-    bool ErasePrefix(std::span<const std::byte> prefix) override { return false; }
+    bool ReadKey(DataStream&& key, DataStream& value);
+    bool HasKey(DataStream&& key);
 
 public:
     explicit BerkeleyROBatch(const BerkeleyRODatabase& database) : m_database(database) {}
@@ -95,14 +95,25 @@ public:
     BerkeleyROBatch(const BerkeleyROBatch&) = delete;
     BerkeleyROBatch& operator=(const BerkeleyROBatch&) = delete;
 
-    void Close() override {}
+    template <typename K, typename T>
+    bool Read(const K& key, T& value)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
 
-    std::unique_ptr<DatabaseCursor> GetNewCursor() override { return std::make_unique<BerkeleyROCursor>(m_database); }
-    std::unique_ptr<DatabaseCursor> GetNewPrefixCursor(std::span<const std::byte> prefix) override;
-    bool TxnBegin() override { return false; }
-    bool TxnCommit() override { return false; }
-    bool TxnAbort() override { return false; }
-    bool HasActiveTxn() override { return false; }
+        DataStream ssValue{};
+        if (!ReadKey(std::move(ssKey), ssValue)) return false;
+        try {
+            ssValue >> value;
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    std::unique_ptr<BerkeleyROCursor> GetNewCursor() { return std::make_unique<BerkeleyROCursor>(m_database); }
+    std::unique_ptr<BerkeleyROCursor> GetNewPrefixCursor(std::span<const std::byte> prefix);
 };
 
 //! Return object giving access to Berkeley Read Only database at specified path.
