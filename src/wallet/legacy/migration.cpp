@@ -10,7 +10,6 @@
 #include <wallet/sqlite.h>
 #include <wallet/legacy/migration.h>
 #include <wallet/legacy/load.h>
-#include <wallet/legacy/spkm.h>
 #include <wallet/legacy/wallet.h>
 #include <wallet/wallet.h>
 #include <wallet/walletutil.h>
@@ -66,37 +65,16 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
     return true;
 }
 
-std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str& error) const
-{
-    AssertLockHeld(cs_legacy_wallet);
-
-    LegacyDataSPKM* legacy_spkm = GetLegacyDataSPKM();
-    if (!legacy_spkm) {
-        // This wallet is empty and there's nothing to do here.
-        return MigrationData{};
-    }
-
-    std::optional<MigrationData> res = legacy_spkm->GetDescriptors();
-    if (res == std::nullopt) {
-        error = _("Error: Unable to produce descriptors for this legacy wallet. Make sure to provide the wallet's passphrase if it is encrypted.");
-        return std::nullopt;
-    }
-    return res;
-}
-
 util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, MigrationData& data) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_legacy_wallet)
 {
     AssertLockHeld(legacy_wallet.cs_legacy_wallet);
 
-    LegacyDataSPKM* legacy_spkm = legacy_wallet.GetLegacyDataSPKM();
 
     // Get all invalid or non-watched scripts that will not be migrated
     std::set<CTxDestination> not_migrated_dests;
-    if (legacy_spkm) {
-        for (const auto& script : legacy_spkm->GetNotMineScriptPubKeys()) {
-            CTxDestination dest;
-            if (ExtractDestination(script, dest)) not_migrated_dests.emplace(dest);
-        }
+    for (const auto& script : legacy_wallet.GetNotMineScriptPubKeys()) {
+        CTxDestination dest;
+        if (ExtractDestination(script, dest)) not_migrated_dests.emplace(dest);
     }
 
     std::unique_ptr<WalletBatch> migrated_batch;
@@ -358,7 +336,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
 
     fs::path backup_filename = fs::PathFromString(strprintf("%s_%d.legacy.bak", backup_prefix, GetTime()));
     fs::path backup_path = fsbridge::AbsPathJoin(GetWalletDir(), backup_filename);
-    if (!local_wallet->GetDatabase().Backup(fs::PathToString(backup_path))) {
+    if (!local_wallet->GetBDBRODatabase().Backup(fs::PathToString(backup_path))) {
         return util::Error{_("Error: Unable to make a backup of your wallet")};
     }
     res.backup_path = backup_path;
@@ -371,7 +349,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     }
 
     // Track the legacy wallet files to remove
-    std::vector<fs::path> legacy_paths = local_wallet->GetDatabase().Files();
+    std::vector<fs::path> legacy_paths = local_wallet->GetBDBRODatabase().Files();
     legacy_paths.emplace_back(legacy_paths.front().parent_path());
 
     try {

@@ -10,7 +10,6 @@
 #include <wallet/context.h>
 #include <wallet/db.h>
 #include <wallet/legacy/bdbro.h>
-#include <wallet/legacy/spkm.h>
 #include <wallet/wallet.h>
 
 namespace wallet {
@@ -83,7 +82,7 @@ static bool LoadHDChain(LegacyWallet* pwallet, DataStream& ssValue, std::string&
     try {
         CHDChain chain;
         ssValue >> chain;
-        pwallet->GetOrCreateLegacyDataSPKM()->LoadHDChain(chain);
+        pwallet->LoadHDChain(chain);
     } catch (const std::exception& e) {
         if (strErr.empty()) {
             strErr = e.what();
@@ -142,9 +141,9 @@ static bool LoadKey(LegacyWallet* pwallet, DataStream& ssKey, DataStream& ssValu
             strErr = "Error reading wallet database: CPrivKey corrupt";
             return false;
         }
-        if (!pwallet->GetOrCreateLegacyDataSPKM()->LoadKey(key, vchPubKey))
+        if (!pwallet->LoadKey(key, vchPubKey))
         {
-            strErr = "Error reading wallet database: LegacyDataSPKM::LoadKey failed";
+            strErr = "Error reading wallet database: LegacyWallet::LoadKey failed";
             return false;
         }
     } catch (const std::exception& e) {
@@ -181,9 +180,9 @@ static bool LoadCryptedKey(LegacyWallet* pwallet, DataStream& ssKey, DataStream&
             }
         }
 
-        if (!pwallet->GetOrCreateLegacyDataSPKM()->LoadCryptedKey(vchPubKey, vchPrivKey, checksum_valid))
+        if (!pwallet->LoadCryptedKey(vchPubKey, vchPrivKey, checksum_valid))
         {
-            strErr = "Error reading wallet database: LegacyDataSPKM::LoadCryptedKey failed";
+            strErr = "Error reading wallet database: LegacyWallet::LoadCryptedKey failed";
             return false;
         }
     } catch (const std::exception& e) {
@@ -236,9 +235,9 @@ static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& ba
         key >> hash;
         CScript script;
         value >> script;
-        if (!pwallet->GetOrCreateLegacyDataSPKM()->LoadCScript(script))
+        if (!pwallet->LoadCScript(script))
         {
-            strErr = "Error reading wallet database: LegacyDataSPKM::LoadCScript failed";
+            strErr = "Error reading wallet database: LegacyWallet::LoadCScript failed";
             return DBErrors::NONCRITICAL_ERROR;
         }
         return DBErrors::LOAD_OK;
@@ -253,7 +252,7 @@ static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& ba
         key >> vchPubKey;
         CKeyMetadata keyMeta;
         value >> keyMeta;
-        pwallet->GetOrCreateLegacyDataSPKM()->LoadKeyMetadata(vchPubKey.GetID(), keyMeta);
+        pwallet->LoadKeyMetadata(vchPubKey.GetID(), keyMeta);
 
         // Extract some CHDChain info from this metadata if it has any
         if (keyMeta.nVersion >= CKeyMetadata::VERSION_WITH_HDDATA && !keyMeta.hd_seed_id.IsNull() && keyMeta.hdKeypath.size() > 0) {
@@ -320,16 +319,10 @@ static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& ba
 
     // Set inactive chains
     if (!hd_chains.empty()) {
-        LegacyDataSPKM* legacy_spkm = pwallet->GetLegacyDataSPKM();
-        if (legacy_spkm) {
-            for (const auto& [hd_seed_id, chain] : hd_chains) {
-                if (hd_seed_id != legacy_spkm->GetHDChain().seed_id) {
-                    legacy_spkm->AddInactiveHDChain(chain);
-                }
+        for (const auto& [hd_seed_id, chain] : hd_chains) {
+            if (hd_seed_id != pwallet->GetHDChain().seed_id) {
+                pwallet->AddInactiveHDChain(chain);
             }
-        } else {
-            pwallet->WalletLogPrintf("Inactive HD chains found but no LegacyDataSPKM");
-            result = DBErrors::CORRUPT;
         }
     }
 
@@ -341,7 +334,7 @@ static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& ba
         uint8_t fYes;
         value >> fYes;
         if (fYes == '1') {
-            pwallet->GetOrCreateLegacyDataSPKM()->LoadWatchOnly(script);
+            pwallet->LoadWatchOnly(script);
         }
         return DBErrors::LOAD_OK;
     });
@@ -354,7 +347,7 @@ static DBErrors LoadLegacyWalletRecords(LegacyWallet* pwallet, DatabaseBatch& ba
         key >> script;
         CKeyMetadata keyMeta;
         value >> keyMeta;
-        pwallet->GetOrCreateLegacyDataSPKM()->LoadScriptMetadata(CScriptID(script), keyMeta);
+        pwallet->LoadScriptMetadata(CScriptID(script), keyMeta);
         return DBErrors::LOAD_OK;
     });
     result = std::max(result, watch_meta_res.m_result);
@@ -542,7 +535,7 @@ static DBErrors LoadWalletFromBDBRO(LegacyWallet* pwallet) EXCLUSIVE_LOCKS_REQUI
     DBErrors result = DBErrors::LOAD_OK;
     bool any_unordered = false;
 
-    std::unique_ptr<DatabaseBatch> batch = pwallet->GetDatabase().MakeBatch();
+    std::unique_ptr<DatabaseBatch> batch = pwallet->GetBDBRODatabase().MakeBatch();
     if (!batch) {
         pwallet->WalletLogPrintf("Migration: Unable to create BerkeleyROBatch");
         return DBErrors::CORRUPT;
@@ -593,7 +586,7 @@ static DBErrors PopulateWalletFromBDBRO(LegacyWallet *pwallet, bilingual_str& er
 
     DBErrors nLoadWalletRet = LoadWalletFromBDBRO(pwallet);
 
-    const auto wallet_file = pwallet->GetDatabase().Filename();
+    const auto wallet_file = pwallet->GetBDBRODatabase().Filename();
     switch (nLoadWalletRet) {
     case DBErrors::LOAD_OK:
     case DBErrors::NONCRITICAL_ERROR:
