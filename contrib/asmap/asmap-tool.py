@@ -95,7 +95,7 @@ def main():
                                help="permit reassigning undefined network ranges arbitrarily to reduce size")
     parser_encode.add_argument('infile', nargs='?', type=argparse.FileType('rb'), default=sys.stdin.buffer,
                                help="input asmap file (text or binary); default is stdin")
-    parser_encode.add_argument('outfile', nargs='?', type=argparse.FileType('wb'), default=sys.stdout.buffer,
+    parser_encode.add_argument('outfile', nargs='?',
                                help="output binary asmap file; default is stdout")
 
     parser_decode = subparsers.add_parser("decode", help="convert asmap data to text format")
@@ -105,7 +105,7 @@ def main():
                                help="output strictly non-overall ping network ranges (increases output size)")
     parser_decode.add_argument('infile', nargs='?', type=argparse.FileType('rb'), default=sys.stdin.buffer,
                                help="input asmap file (text or binary); default is stdin")
-    parser_decode.add_argument('outfile', nargs='?', type=argparse.FileType('w'), default=sys.stdout,
+    parser_decode.add_argument('outfile', nargs='?',
                                help="output text file; default is stdout")
 
     parser_diff = subparsers.add_parser("diff", help="compute the difference between two asmap files")
@@ -131,14 +131,26 @@ def main():
     args = parser.parse_args()
     if args.subcommand is None:
         parser.print_help()
-    elif args.subcommand == "encode":
-        if args.outfile.isatty():
-            sys.exit("Not much use in writing binary to a TTY. Please specify an output file or pipe output to another process.")
+    elif args.subcommand in ("encode", "decode"):
+        encode = args.subcommand == "encode"
+        to_stdout = args.outfile is None or args.outfile == "-"
+        tty_error = "Not much use in writing binary to a TTY. Please specify an output file or pipe output to another process."
+        if encode and to_stdout and sys.stdout.isatty():
+            sys.exit(tty_error)
         state = load_file(args.infile)
-        save_binary(args.outfile, state, fill=args.fill)
-    elif args.subcommand == "decode":
-        state = load_file(args.infile)
-        save_text(args.outfile, state, fill=args.fill, overlapping=args.overlapping)
+        if to_stdout:
+            output = sys.stdout.buffer if encode else sys.stdout
+        else:
+            try:
+                output = open(args.outfile, "wb" if encode else "w")
+            except OSError as err:
+                sys.exit(f"Output file '{args.outfile}' cannot be opened: {err.strerror}.")
+        if encode:
+            if output.isatty():
+                sys.exit(tty_error)
+            save_binary(output, state, fill=args.fill)
+        else:
+            save_text(output, state, fill=args.fill, overlapping=args.overlapping)
     elif args.subcommand == "diff":
         state1 = load_file(args.infile1)
         state2 = load_file(args.infile2)
