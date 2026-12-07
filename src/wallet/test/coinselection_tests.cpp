@@ -238,7 +238,7 @@ BOOST_AUTO_TEST_CASE(bnb_exhaustion_with_solution_test)
     BOOST_CHECK_MESSAGE(result, "Falsy result in BnB-Success: Exhaust with early solution");
     BOOST_CHECK(result->GetSelectedEffectiveValue() > selection_target + 28);
     BOOST_CHECK_EQUAL(result->GetInputSet().size(), 8U);
-    BOOST_CHECK_EQUAL(result->GetSelectionsEvaluated(), 100'000U);
+    BOOST_CHECK_EQUAL(result->GetSelectionsEvaluated(), TOTAL_TRIES);
     BOOST_CHECK(!result->GetAlgoCompleted());
 }
 
