@@ -51,6 +51,7 @@ readability-redundant-smartptr-get,
 readability-redundant-string-init,
 '
 HeaderFilterRegex: '.'
+ExcludeHeaderFilterRegex: '(^|/)bench/nanobench\.h$'
 WarningsAsErrors: '*'
 CheckOptions:
  - key: modernize-deprecated-headers.CheckHeaderFile
