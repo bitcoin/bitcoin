@@ -188,6 +188,22 @@ public:
         m_tracker.ForgetTxHash(TXHASHES[txhash]);
     }
 
+    void ForgetTxHashOfType(int txhash, bool is_wtxid)
+    {
+        // Apply to naive structure: the announcements for that txhash of the given type are wiped.
+        for (int peer = 0; peer < MAX_PEERS; ++peer) {
+            Announcement& ann = m_announcements[txhash][peer];
+            if (ann.m_state != State::NOTHING && ann.m_is_wtxid == is_wtxid) {
+                ann.m_state = State::NOTHING;
+            }
+        }
+        Cleanup(txhash);
+
+        // Call TxRequestTracker's implementation.
+        auto gtxid = is_wtxid ? GenTxid{Wtxid::FromUint256(TXHASHES[txhash])} : GenTxid{Txid::FromUint256(TXHASHES[txhash])};
+        m_tracker.ForgetTxHashOfType(gtxid);
+    }
+
     void ReceivedInv(int peer, int txhash, bool is_wtxid, bool preferred, std::chrono::microseconds reqtime)
     {
         // Apply to naive structure: if no announcement for txidnum/peer combination
@@ -335,7 +351,7 @@ FUZZ_TARGET(txrequest)
     // Decode the input as a sequence of instructions with parameters
     auto it = buffer.begin();
     while (it != buffer.end()) {
-        int cmd = *(it++) % 11;
+        int cmd = *(it++) % 12;
         int peer, txidnum, delaynum;
         switch (cmd) {
         case 0: // Make time jump to the next event (m_time of CANDIDATE or REQUESTED)
@@ -382,6 +398,10 @@ FUZZ_TARGET(txrequest)
             peer = it == buffer.end() ? 0 : *(it++) % MAX_PEERS;
             txidnum = it == buffer.end() ? 0 : *(it++);
             tester.ReceivedResponse(peer, txidnum % MAX_TXHASHES);
+            break;
+        case 11: // No longer need tx by one type of identifier
+            txidnum = it == buffer.end() ? 0 : *(it++);
+            tester.ForgetTxHashOfType(txidnum % MAX_TXHASHES, (txidnum / MAX_TXHASHES) & 1);
             break;
         default:
             AssertUnreachable();
