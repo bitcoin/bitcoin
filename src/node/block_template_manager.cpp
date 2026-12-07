@@ -153,7 +153,14 @@ std::unique_ptr<CBlockTemplate> BlockTemplateManager::WaitAndCreateNewBlock(
         // timestamps are whole seconds, so that is 20 minutes + 1 second.
         if (!tip_changed && allow_min_difficulty) {
             const NodeClock::time_point tip_time{std::chrono::seconds{m_chainman.ActiveChain().Tip()->GetBlockTime()}};
-            if (NodeClock::now() >= tip_time + 20min + 1s) {
+            const NodeClock::time_point min_difficulty_time{tip_time + 20min + 1s};
+            // Return one template with a timestamp past that point, so
+            // miners can roll nTime further (see getBlockHeader()). Skip
+            // templates already past it, or a stale tip would produce a new
+            // template every tick. Don't compare nBits to the minimum
+            // instead: the rule doesn't apply at difficulty adjustment
+            // heights.
+            if (block_template.block.Time() < min_difficulty_time && NodeClock::now() >= min_difficulty_time) {
                 tip_changed = true;
             }
         }

@@ -68,6 +68,12 @@ BOOST_AUTO_TEST_CASE(MiningInterface)
     clock += 1s;
     block_template = block_template->waitNext(wait_options);
     BOOST_REQUIRE(block_template);
+
+    // The new template's timestamp is already past that point, so waiting
+    // again does not return another template.
+    clock += 10min;
+    should_be_nullptr = block_template->waitNext(wait_options);
+    BOOST_REQUIRE(should_be_nullptr == nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(WaitNextTimeoutFrozenMocktime)
