@@ -7,7 +7,9 @@
 #include <streams.h>
 #include <util/log.h>
 #include <util/translation.h>
+#include <wallet/db.h>
 #include <wallet/legacy/bdbro.h>
+#include <wallet/walletdb.h>
 
 #include <array>
 #include <cstddef>
@@ -724,9 +726,17 @@ void BerkeleyRODatabase::Open()
     }
 }
 
-std::unique_ptr<DatabaseBatch> BerkeleyRODatabase::MakeBatch()
+std::unique_ptr<BerkeleyROBatch> BerkeleyRODatabase::MakeBatch()
 {
     return std::make_unique<BerkeleyROBatch>(*this);
+}
+
+bool BerkeleyRODatabase::IsEncrypted() const
+{
+    DataStream prefix;
+    prefix << DBKeys::MASTER_KEY;
+    auto range = m_records.equal_range(BytePrefix{prefix});
+    return range.first != range.second;
 }
 
 bool BerkeleyRODatabase::Backup(const std::string& dest) const
@@ -777,18 +787,18 @@ BerkeleyROCursor::BerkeleyROCursor(const BerkeleyRODatabase& database, std::span
     std::tie(m_cursor, m_cursor_end) = m_database.m_records.equal_range(BytePrefix{prefix});
 }
 
-DatabaseCursor::Status BerkeleyROCursor::Next(DataStream& ssKey, DataStream& ssValue)
+BerkeleyROCursor::Status BerkeleyROCursor::Next(DataStream& ssKey, DataStream& ssValue)
 {
     if (m_cursor == m_cursor_end) {
-        return DatabaseCursor::Status::DONE;
+        return BerkeleyROCursor::Status::DONE;
     }
     ssKey.write(std::span(m_cursor->first));
     ssValue.write(std::span(m_cursor->second));
     m_cursor++;
-    return DatabaseCursor::Status::MORE;
+    return BerkeleyROCursor::Status::MORE;
 }
 
-std::unique_ptr<DatabaseCursor> BerkeleyROBatch::GetNewPrefixCursor(std::span<const std::byte> prefix)
+std::unique_ptr<BerkeleyROCursor> BerkeleyROBatch::GetNewPrefixCursor(std::span<const std::byte> prefix)
 {
     return std::make_unique<BerkeleyROCursor>(m_database, prefix);
 }

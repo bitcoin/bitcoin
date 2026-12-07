@@ -653,7 +653,9 @@ public:
         bilingual_str error;
         auto db = MakeWalletDatabase(wallet_name, options, status, error);
         if (!db && status == wallet::DatabaseStatus::FAILED_LEGACY_DISABLED) {
-            db = wallet::legacy_migration::MakeMigrationDatabase(wallet_name, status, error);
+            auto legacy_db = wallet::legacy_migration::MakeMigrationDatabase(wallet_name, status, error);
+            if (!legacy_db) return false;
+            return legacy_db->IsEncrypted();
         }
         if (!db) return false;
         return WalletBatch(*db).IsEncrypted();
