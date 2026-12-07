@@ -4,10 +4,9 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the setban rpc call."""
 
-from contextlib import ExitStack
+from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
-    p2p_port,
     assert_equal,
 )
 
@@ -30,24 +29,15 @@ class SetBanTests(BitcoinTestFramework):
         self.nodes[1].setban("127.0.0.1", "add")
         self.wait_until(lambda: not self.nodes[0].is_connected_to(self.nodes[1]))
 
-        # Node 0 should not be able to reconnect
+        # Connections from the banned address should still be rejected after a restart.
         self.restart_node(1, [])
-        context = ExitStack()
-        context.enter_context(self.nodes[1].assert_debug_log(expected_msgs=["dropped (banned)\n"]))
-        # When disconnected right after connecting, a v2 node will attempt to reconnect with v1.
-        # Wait for all disconnects on node0, so that it cannot mess with later tests.
-        context.enter_context(self.nodes[0].assert_debug_log(
-            expected_msgs=[
-                "retrying with v1 transport protocol for peer=2",
-                "Cleared nodestate for peer=2",
-                "Cleared nodestate for peer=3",
-            ] if self.options.v2transport else [
-                "Cleared nodestate for peer=2",  # Just one v1 disconnect to wait for
-            ],
-            timeout=8))
-        with context:
-            self.nodes[0].addnode("127.0.0.1:" + str(p2p_port(1)), "onetry")
-        assert not self.nodes[0].is_connected_to(self.nodes[1])
+        # A full node may retry an early v2 disconnect with v1, depending on how
+        # much data it sent before the disconnect. Use a test peer that does not
+        # retry, so no pending connection can interfere with the following tests.
+        with self.nodes[1].assert_debug_log(expected_msgs=["dropped (banned)\n"], timeout=8):
+            peer = self.nodes[1].add_p2p_connection(P2PInterface(), expect_success=False)
+        peer.wait_for_disconnect()
+        assert_equal(self.nodes[1].getpeerinfo(), [])
 
         # However, node 0 should be able to reconnect if it has noban permission
         self.restart_node(1, ['-whitelist=127.0.0.1'])
