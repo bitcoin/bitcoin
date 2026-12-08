@@ -226,7 +226,7 @@ FUZZ_TARGET(coinscache_sim, .init = [] { static auto setup{MakeNoLogFileContext<
     /** Dummy coinsview instance (base of the hierarchy). */
     CoinsViewBottom bottom;
     //! The bottom cache may compact spent coins into this layer.
-    CoinsViewSpents spents{&bottom};
+    CoinsViewSpents spents{&bottom, /*deterministic=*/true};
     /** Real CCoinsViewCache objects. */
     std::vector<std::unique_ptr<CCoinsViewCache>> caches;
     /** Long-lived StartFetching guards, parallel to `caches` (entries are nullptr unless corresponding level is a CoinsViewOverlay). */

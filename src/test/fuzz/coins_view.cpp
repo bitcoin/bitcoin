@@ -400,7 +400,7 @@ void TestCoinsView(FuzzedDataProvider& fuzzed_data_provider, CCoinsViewCache& co
 FUZZ_TARGET(coins_view, .init = initialize_coins_view)
 {
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
-    CoinsViewSpents spents{&CoinsViewEmpty::Get()};
+    CoinsViewSpents spents{&CoinsViewEmpty::Get(), /*deterministic=*/true};
     CCoinsViewCache coins_view_cache{&spents, /*deterministic=*/true};
     // Small thresholds (0 disables) mix compacted and map-resident spents.
     if (const auto threshold{fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4)}) coins_view_cache.ConfigureCompactSpents(&spents, threshold);
@@ -416,7 +416,7 @@ FUZZ_TARGET(coins_view_db, .init = initialize_coins_view)
         .memory_only = true,
     };
     CCoinsViewDB backend_coins_view{std::move(db_params), CoinsViewOptions{}};
-    CoinsViewSpents spents{&backend_coins_view};
+    CoinsViewSpents spents{&backend_coins_view, /*deterministic=*/true};
     CCoinsViewCache coins_view_cache{&spents, /*deterministic=*/true};
     if (const auto threshold{fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4)}) coins_view_cache.ConfigureCompactSpents(&spents, threshold);
     TestCoinsView(fuzzed_data_provider, coins_view_cache, &spents, &backend_coins_view);
@@ -449,7 +449,7 @@ FUZZ_TARGET(coins_view_stacked, .init = initialize_coins_view)
         .memory_only = true,
     };
     CCoinsViewDB backend_base_coins_view{std::move(db_params), CoinsViewOptions{}};
-    CoinsViewSpents spents{&backend_base_coins_view};
+    CoinsViewSpents spents{&backend_base_coins_view, /*deterministic=*/true};
     CCoinsViewCache backend_cache{&spents, /*deterministic=*/true};
     if (const auto threshold{fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, 4)}) backend_cache.ConfigureCompactSpents(&spents, threshold);
     TestCoinsView(fuzzed_data_provider, backend_cache, &spents, &backend_base_coins_view);
