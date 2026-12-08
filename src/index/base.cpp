@@ -427,7 +427,7 @@ bool BaseIndex::BlockUntilSyncedToCurrentChain() const
         LOCK(cs_main);
         const CBlockIndex* chain_tip = m_chainstate->m_chain.Tip();
         const CBlockIndex* best_block_index = m_best_block_index.load();
-        if (best_block_index->GetAncestor(chain_tip->nHeight) == chain_tip) {
+        if (chain_tip == best_block_index || (chain_tip && best_block_index && best_block_index->GetAncestor(chain_tip->nHeight) == chain_tip)) {
             return true;
         }
     }
@@ -471,7 +471,9 @@ IndexSummary BaseIndex::GetSummary() const
         summary.best_block_hash = pindex->GetBlockHash();
     } else {
         summary.best_block_height = 0;
-        summary.best_block_hash = m_chain->getBlockHash(0);
+        if (m_chain->getHeight().has_value()) {
+            summary.best_block_hash = m_chain->getBlockHash(0);
+        }
     }
     return summary;
 }

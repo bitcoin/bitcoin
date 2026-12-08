@@ -4,6 +4,7 @@
 
 #include <index/txospenderindex.h>
 
+#include <chain.h>
 #include <common/args.h>
 #include <crypto/siphash.h>
 #include <dbwrapper.h>
@@ -18,6 +19,7 @@
 #include <random.h>
 #include <serialize.h>
 #include <streams.h>
+#include <sync.h>
 #include <tinyformat.h>
 #include <uint256.h>
 #include <util/fs.h>
@@ -165,12 +167,21 @@ util::Expected<std::optional<TxoSpender>, std::string> TxoSpenderIndex::FindSpen
     DBKey key(prefix, CDiskTxPos());
 
     // find all keys that start with the outpoint hash, load the transaction at the location specified in the key
-    // and return it if it does spend the provided outpoint
+    // and return it if it does spend the provided outpoint in an active-chain block
     for (it->Seek(std::pair{DB_TXOSPENDERINDEX, prefix}); it->Valid() && it->GetKey(key) && key.hash == prefix; it->Next()) {
         if (const auto spender{ReadTransaction(key.pos)}) {
             for (const auto& input : spender->tx->vin) {
                 if (input.prevout == txo) {
-                    return std::optional{*spender};
+                    // Stale entries from uncommitted blocks can remain after an unclean shutdown and reorg;
+                    // ignore matches not on the active chain.
+                    const bool in_active_chain{WITH_LOCK(::cs_main,
+                        const CBlockIndex* block_index{m_chainstate->m_blockman.LookupBlockIndex(spender->block_hash)};
+                        return block_index && m_chainstate->m_chain.Contains(*block_index);
+                    )};
+                    if (in_active_chain) {
+                        return std::optional{*spender};
+                    }
+                    break;
                 }
             }
         } else {
