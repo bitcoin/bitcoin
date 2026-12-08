@@ -308,6 +308,7 @@ jobs:
     needs: record-frozen-commit
     runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || 'ubuntu-latest' }}
     if: *PULL_FILTER
+    timeout-minutes: 120
 
     strategy:
       fail-fast: false
@@ -370,6 +371,7 @@ jobs:
     name: 'Windows, ${{ matrix.crt }}, test cross-built'
     runs-on: windows-2022
     needs: [windows-cross, record-frozen-commit]
+    timeout-minutes: 120
 
     strategy:
       fail-fast: false
