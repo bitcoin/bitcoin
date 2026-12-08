@@ -5,9 +5,11 @@ $(package)_file_name = boost-$($(package)_version)-cmake.tar.gz
 $(package)_sha256_hash = f51707c27359a0df0cac1beada86de31bb5eed5e8285592dadec384df99c2984
 $(package)_build_subdir = build
 $(package)_patches += drop_wcrtomb_wchar_t.patch
+$(package)_patches += fpe_no_riscv.patch
 
 define $(package)_preprocess_cmds
-  patch -p1 < $($(package)_patch_dir)/drop_wcrtomb_wchar_t.patch
+  patch -p1 < $($(package)_patch_dir)/drop_wcrtomb_wchar_t.patch && \
+  patch -p1 < $($(package)_patch_dir)/fpe_no_riscv.patch
 endef
 
 define $(package)_set_vars
