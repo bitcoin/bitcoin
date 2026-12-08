@@ -60,6 +60,13 @@ inline bool Equal(const node::CoinbaseTx& a, const node::CoinbaseTx& b)
            a.lock_time == b.lock_time;
 }
 
+class IpcFuzzCallback
+{
+public:
+    virtual ~IpcFuzzCallback() = default;
+    virtual void call(const CTransactionRef& tx, const CBlock& block) = 0;
+};
+
 class IpcFuzzImplementation
 {
 public:
@@ -109,6 +116,15 @@ public:
     {
         assert(value.write() == m_expected_univalue);
         return value;
+    }
+
+    void initThreadMap() {}
+
+    void callCallback(IpcFuzzCallback& callback, const CTransactionRef& tx, const CBlock& block)
+    {
+        assert(tx->Equals(*m_expected_transaction));
+        assert(Equal(block, m_expected_block));
+        callback.call(tx, block);
     }
 
     interfaces::BlockRef m_expected_block_ref;

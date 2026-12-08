@@ -37,6 +37,24 @@ CBlock ConsumeBlock(FuzzedDataProvider& fuzzed_data_provider)
     return block;
 }
 
+class FuzzCallback final : public IpcFuzzCallback
+{
+public:
+    explicit FuzzCallback(const CBlock& block) : m_block{block} {}
+
+    void call(const CTransactionRef& tx, const CBlock& block) override
+    {
+        assert(tx->Equals(*m_block.vtx[0]));
+        assert(Equal(block, m_block));
+        ++m_calls;
+    }
+
+    int m_calls{0};
+
+private:
+    const CBlock& m_block;
+};
+
 class IpcFuzzSetup
 {
 public:
@@ -71,6 +89,7 @@ public:
             loop.loop();
         });
         m_client = client_future.get();
+        m_client->initThreadMap();
     }
 
     ~IpcFuzzSetup()
@@ -186,6 +205,19 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                 coinbase.lock_time = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
                 ipc.m_impl->m_expected_coinbase_tx = coinbase;
                 assert(Equal(ipc.m_client->passCoinbaseTx(coinbase), coinbase));
+            },
+            [&] {
+                const CBlock block{ConsumeBlock(fuzzed_data_provider)};
+                if (block.vtx.empty()) return;
+                if (GetSerializeSize(TX_WITH_WITNESS(block)) > MAX_BLOCK_SERIALIZED_SIZE) {
+                    good_data = false;
+                    return;
+                }
+                ipc.m_impl->m_expected_transaction = block.vtx[0];
+                ipc.m_impl->m_expected_block = block;
+                FuzzCallback callback{block};
+                ipc.m_client->callCallback(callback, block.vtx[0], block);
+                assert(callback.m_calls == 1);
             });
     }
 }

@@ -23,4 +23,11 @@ interface IpcFuzzInterface $Proxy.wrap("IpcFuzzImplementation") {
     passCoinbaseTx @5 (arg :Mining.CoinbaseTx) -> (result :Mining.CoinbaseTx);
     passTransactions @6 (arg :List(Data)) -> (result :List(Data));
     passUniValue @7 (arg :Text) -> (result :Text);
+    initThreadMap @8 (threadMap :Proxy.ThreadMap) -> (threadMap :Proxy.ThreadMap);
+    callCallback @9 (context :Proxy.Context, callback :IpcFuzzCallback, tx :Data, block :Data) -> ();
+}
+
+interface IpcFuzzCallback $Proxy.wrap("IpcFuzzCallback") {
+    destroy @0 (context :Proxy.Context) -> ();
+    call @1 (context :Proxy.Context, tx :Data, block :Data) -> ();
 }
