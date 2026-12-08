@@ -3,7 +3,11 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test torcontrol functionality with a mock Tor control server."""
+import concurrent.futures
 from contextlib import contextmanager
+import hashlib
+import hmac
+import os
 import socket
 import threading
 from test_framework.test_framework import BitcoinTestFramework
@@ -11,6 +15,7 @@ from test_framework.util import (
     assert_equal,
     ensure_for,
     p2p_port,
+    tor_port,
 )
 
 SERVICE_ID = "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd"
@@ -418,6 +423,84 @@ class TorControlTest(BitcoinTestFramework):
             assert not key_path.exists()
             mock_tor.stop()
 
+    def test_safecookie_file(self):
+        self.log.info("Test SAFECOOKIE authentication file validation")
+
+        cookie_path = self.nodes[0].datadir_path / "tor_control_auth_cookie"
+        cookie = bytes(range(32))
+        mock_port = tor_port(self.num_nodes + 1)
+
+        class SafeCookieServer(MockTorControlServer):
+            SERVER_KEY = b"Tor safe cookie authentication server-to-controller hash"
+
+            def __init__(self, port):
+                super().__init__(port)
+                self.authenticated = threading.Event()
+
+            def _get_response(self, command):
+                if command == "PROTOCOLINFO 1":
+                    return (
+                        "250-PROTOCOLINFO 1\r\n"
+                        f"250-AUTH METHODS=SAFECOOKIE COOKIEFILE=\"{cookie_path}\"\r\n"
+                        "250-VERSION Tor=\"0.4.8.0\"\r\n"
+                        "250 OK\r\n"
+                    )
+                if command.startswith("AUTHCHALLENGE SAFECOOKIE "):
+                    client_nonce = bytes.fromhex(command.split()[-1])
+                    server_nonce = bytes(range(32))
+                    server_hash = hmac.new(
+                        self.SERVER_KEY,
+                        cookie + client_nonce + server_nonce,
+                        hashlib.sha256,
+                    ).hexdigest()
+                    return f"250 AUTHCHALLENGE SERVERHASH={server_hash} SERVERNONCE={server_nonce.hex()}\r\n"
+                if command.startswith("AUTHENTICATE "):
+                    self.authenticated.set()
+                    return "250 OK\r\n"
+                return super()._get_response(command)
+
+        cookie_path.write_bytes(cookie)
+
+        self.log.info("  - regular tor cookie file")
+        mock_tor = SafeCookieServer(mock_port)
+        self.restart_with_mock(mock_tor)
+        assert mock_tor.authenticated.wait(timeout=5)
+        mock_tor.stop()
+
+        self.log.info("  - too big tor cookie file")
+        cookie_path.write_bytes(cookie + b"oversized")
+        mock_tor = SafeCookieServer(mock_port)
+        self.restart_with_mock(mock_tor)
+        assert not mock_tor.authenticated.wait(timeout=5)
+        mock_tor.stop()
+
+        self.log.info("  - too small tor cookie file")
+        cookie_path.write_bytes(cookie[:-1])
+        mock_tor = SafeCookieServer(mock_port)
+        self.restart_with_mock(mock_tor)
+        assert not mock_tor.authenticated.wait(timeout=5)
+        mock_tor.stop()
+
+        if not hasattr(os, "mkfifo"):
+            return
+
+        self.log.info("  - FIFO tor cookie file")
+        cookie_path.unlink()
+        os.mkfifo(cookie_path)
+        mock_tor = SafeCookieServer(mock_port)
+        self.restart_with_mock(mock_tor)
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        shutdown_future = executor.submit(self.stop_node, 0)
+        concurrent.futures.wait([shutdown_future], timeout=5)
+        shutdown_blocked = not shutdown_future.done()
+        if shutdown_blocked:
+            with cookie_path.open("wb", buffering=0) as cookie_file:
+                cookie_file.write(cookie)
+        shutdown_future.result(timeout=10)
+        executor.shutdown()
+        assert not shutdown_blocked
+        mock_tor.stop()
+
     def run_test(self):
         self.test_basic()
         self.test_partial_data()
@@ -430,6 +513,7 @@ class TorControlTest(BitcoinTestFramework):
         self.test_reconnect_backoff()
         self.test_connect_failure_warning()
         self.test_lost_service()
+        self.test_safecookie_file()
 
 
 if __name__ == '__main__':

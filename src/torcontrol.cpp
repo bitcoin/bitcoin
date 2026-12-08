@@ -705,18 +705,14 @@ void TorController::protocolinfo_cb(TorControlConnection& _conn, const TorContro
         } else if (methods.contains("SAFECOOKIE")) {
             // Cookie: hexdump -e '32/1 "%02x""\n"'  ~/.tor/control_auth_cookie
             LogDebug(BCLog::TOR, "Using SAFECOOKIE authentication, reading cookie authentication from %s", cookiefile);
-            std::pair<bool,std::string> status_cookie = ReadBinaryFile(fs::PathFromString(cookiefile), TOR_COOKIE_SIZE);
-            if (status_cookie.first && status_cookie.second.size() == TOR_COOKIE_SIZE) {
-                m_cookie = std::vector<uint8_t>(status_cookie.second.begin(), status_cookie.second.end());
+            const auto read_result{ReadMaliciousFile(fs::PathFromString(cookiefile), TOR_COOKIE_SIZE)};
+            if (read_result.has_value()) {
+                m_cookie = read_result.value();
                 m_client_nonce = std::vector<uint8_t>(TOR_NONCE_SIZE, 0);
                 GetRandBytes(m_client_nonce);
                 _conn.Command("AUTHCHALLENGE SAFECOOKIE " + HexStr(m_client_nonce), std::bind_front(&TorController::authchallenge_cb, this));
             } else {
-                if (status_cookie.first) {
-                    LogWarning("tor: Authentication cookie %s is not exactly %i bytes, as is required by the spec", cookiefile, TOR_COOKIE_SIZE);
-                } else {
-                    LogWarning("tor: Authentication cookie %s could not be opened (check permissions)", cookiefile);
-                }
+                LogWarning("tor: could not read tor cookie file %s: %s", cookiefile, read_result.error());
             }
         } else if (methods.contains("HASHEDPASSWORD")) {
             LogWarning("tor: The only supported authentication mechanism left is password, but no password provided with -torpassword");
