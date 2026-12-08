@@ -245,7 +245,9 @@ void SyncManager::ProcessTick()
                          nTick, asset_id, m_node_sync.GetLastBump(), GetTime(), GetTime() - m_node_sync.GetLastBump());
 
                 // check for timeout first
-                if (GetTime() - m_node_sync.GetLastBump() > MASTERNODE_SYNC_TIMEOUT_SECONDS) {
+                static constexpr int64_t MASTERNODE_SYNC_GOVERNANCE_MAX_DURATION{10 * MASTERNODE_SYNC_TIMEOUT_SECONDS};
+                if (GetTime() - m_node_sync.GetLastBump() > MASTERNODE_SYNC_TIMEOUT_SECONDS ||
+                    GetTime() - m_node_sync.GetAssetStartTime() > MASTERNODE_SYNC_GOVERNANCE_MAX_DURATION) {
                     LogPrint(BCLog::MNSYNC, "Sync Tick -- nTick %d asset_id %d -- timeout\n", nTick, asset_id);
                     if (attempt == 0) {
                         LogPrintf("Sync Tick -- WARNING: failed to sync %s\n", m_node_sync.GetAssetName());

@@ -757,7 +757,7 @@ bool CGovernanceManager::MasternodeRateCheck(const CGovernanceObject& govobj, bo
 
     fRateCheckBypassed = false;
 
-    if (!m_mn_sync.IsSynced() || !fRateChecksEnabled) {
+    if (!fRateChecksEnabled) {
         return true;
     }
 
