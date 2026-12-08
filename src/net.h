@@ -86,6 +86,9 @@ static const int MAX_OUTBOUND_FULL_RELAY_CONNECTIONS = 8;
 static const int MAX_ADDNODE_CONNECTIONS = 8;
 /** Eviction protection time for incoming connections  */
 static const auto INBOUND_EVICTION_PROTECTION_TIME{1s};
+/** Maximum unverified inbound connections protected from eviction per netgroup and globally */
+static constexpr size_t MAX_UNVERIFIED_EVICTION_PROTECTED_PER_NETGROUP{2};
+static constexpr size_t MAX_UNVERIFIED_EVICTION_PROTECTED_TOTAL{16};
 /** Maximum number of block-relay-only outgoing connections */
 static const int MAX_BLOCK_RELAY_ONLY_CONNECTIONS = 2;
 /** Maximum number of onion connections we will try harder to connect to / protect from eviction */
