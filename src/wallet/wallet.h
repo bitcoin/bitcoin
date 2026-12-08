@@ -432,9 +432,12 @@ private:
     /**
      * Catch wallet up to current chain, scanning new blocks, updating the best
      * block locator and m_last_block_processed, and registering for
-     * notifications about new blocks and transactions.
+     * notifications about new blocks and transactions. Disconnects the
+     * notifications again if it fails.
      */
     static bool AttachChain(const std::shared_ptr<CWallet>& wallet, interfaces::Chain& chain, bool rescan_required, bilingual_str& error, std::vector<bilingual_str>& warnings);
+    //! Implementation of AttachChain, called with cs_wallet held.
+    static bool AttachChainLocked(const std::shared_ptr<CWallet>& wallet, interfaces::Chain& chain, bool rescan_required, bilingual_str& error, std::vector<bilingual_str>& warnings) EXCLUSIVE_LOCKS_REQUIRED(wallet->cs_wallet);
 
     static NodeClock::time_point GetDefaultNextResend();
 
