@@ -1,3 +1,7 @@
+;; Copyright (c) The Bitcoin Core developers
+;; Distributed under the MIT software license, see the accompanying
+;; file COPYING or https://opensource.org/license/mit.
+
 (use-modules (gnu packages bison)
              ((gnu packages compression) #:select (xz zip))
              (gnu packages gawk)
