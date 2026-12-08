@@ -2252,9 +2252,12 @@ void CWallet::ClearInMemoryTxStateForTest()
 {
     AssertLockHeld(cs_wallet);
     mapWallet.clear();
+    mapWallet.rehash(0);
     wtxOrdered.clear();
     mapTxSpends.clear();
+    mapTxSpends.rehash(0);
     m_txos.clear();
+    m_txos.rehash(0);
     m_locked_coins.clear();
     nOrderPosNext = 0;
 }
@@ -2489,7 +2492,7 @@ void ReserveDestination::KeepDestination()
 void ReserveDestination::ReturnDestination()
 {
     if (nIndex != -1) {
-        m_spk_man->ReturnDestination(nIndex, fInternal, address);
+        m_spk_man->ReturnDestination(nIndex);
     }
     nIndex = -1;
     address = CNoDestination();
