@@ -10,6 +10,14 @@
 
 #include <algorithm>
 
+// A build without the optimized SHA-256 code of crypto/ has no hashers either.
+#if defined(DISABLE_OPTIMIZED_SHA256)
+#undef ENABLE_SSE41
+#undef ENABLE_X86_SHANI
+#undef ENABLE_AVX2
+#undef ENABLE_ARM_SHANI
+#endif
+
 #if defined(__linux__) && defined(ENABLE_ARM_SHANI)
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
