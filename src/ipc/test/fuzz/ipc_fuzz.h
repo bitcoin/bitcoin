@@ -118,6 +118,11 @@ public:
         return value;
     }
 
+    void consumeBlock(CBlock) {}
+    void consumeTransaction(CTransactionRef) {}
+    void consumeCoinbaseTx(node::CoinbaseTx) {}
+    void consumeUniValue(UniValue) {}
+    void consumeBlockRef(interfaces::BlockRef) {}
     void initThreadMap() {}
 
     void callCallback(IpcFuzzCallback& callback, const CTransactionRef& tx, const CBlock& block)

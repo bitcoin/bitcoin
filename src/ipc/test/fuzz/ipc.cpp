@@ -8,11 +8,13 @@
 #include <ipc/test/fuzz/ipc_fuzz.capnp.h>
 #include <ipc/test/fuzz/ipc_fuzz.capnp.proxy.h>
 #include <ipc/test/fuzz/ipc_fuzz.h>
+#include <kj/async.h>
 #include <kj/memory.h>
 #include <mp/proxy-io.h>
 #include <mp/proxy.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <streams.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
@@ -21,10 +23,16 @@
 #include <util/check.h>
 
 #include <bit>
+#include <algorithm>
+#include <exception>
 #include <future>
+#include <ios>
 #include <memory>
+#include <span>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 CBlock ConsumeBlock(FuzzedDataProvider& fuzzed_data_provider)
@@ -35,6 +43,46 @@ CBlock ConsumeBlock(FuzzedDataProvider& fuzzed_data_provider)
         if (!tx.vin.empty()) block.vtx.push_back(MakeTransactionRef(tx));
     }
     return block;
+}
+
+template <typename T>
+bool Decodes(std::span<const uint8_t> data)
+{
+    try {
+        SpanReader reader{data};
+        ParamsStream stream{reader, TX_WITH_WITNESS};
+        T value;
+        stream >> value;
+        return true;
+    } catch (const std::ios_base::failure&) {
+        return false;
+    }
+}
+
+// Coinbase with raw bytes in the fields read from serialized data. The first
+// payload is the witness and the rest are required outputs.
+std::vector<std::vector<uint8_t>> ConsumeCoinbasePayloads(FuzzedDataProvider& fuzzed_data_provider)
+{
+    std::vector<std::vector<uint8_t>> payloads{ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 64)};
+    LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 4) {
+        payloads.push_back(ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 256));
+    }
+    return payloads;
+}
+
+bool DecodesCoinbaseTx(const std::vector<std::vector<uint8_t>>& payloads)
+{
+    return Decodes<uint256>(payloads[0]) && std::all_of(payloads.begin() + 1, payloads.end(), Decodes<CTxOut>);
+}
+
+template <typename Builder>
+void BuildCoinbaseTx(Builder builder, const std::vector<std::vector<uint8_t>>& payloads)
+{
+    builder.setWitness(kj::arrayPtr(payloads[0].data(), payloads[0].size()));
+    auto outputs{builder.initRequiredOutputs(payloads.size() - 1)};
+    for (size_t i{1}; i < payloads.size(); ++i) {
+        outputs.set(i - 1, kj::arrayPtr(payloads[i].data(), payloads[i].size()));
+    }
 }
 
 class FuzzCallback final : public IpcFuzzCallback
@@ -90,6 +138,29 @@ public:
         });
         m_client = client_future.get();
         m_client->initThreadMap();
+    }
+
+    // Send raw bytes, bypassing ProxyClient serialization. The server should
+    // only accept them if they decode locally.
+    template <typename MakeRequest>
+    void sendRequest(bool expect_success, MakeRequest make_request, std::string_view error = {})
+    {
+        std::promise<void> done;
+        auto future{done.get_future()};
+        m_client->m_context.loop->sync([&] {
+            auto request{make_request(m_client->m_client)};
+            m_client->m_context.loop->m_task_set->add(request.send().then(
+                [&](auto&&) {
+                    if (expect_success) return done.set_value();
+                    done.set_exception(std::make_exception_ptr(std::runtime_error{"server accepted an invalid payload"}));
+                },
+                [&](kj::Exception&& exception) {
+                    if (!expect_success && exception.getType() == kj::Exception::Type::FAILED &&
+                        std::string_view{exception.getDescription().cStr()}.ends_with(error)) return done.set_value();
+                    done.set_exception(std::make_exception_ptr(std::runtime_error{exception.getDescription().cStr()}));
+                }));
+        });
+        future.get();
     }
 
     ~IpcFuzzSetup()
@@ -218,6 +289,49 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                 FuzzCallback callback{block};
                 ipc.m_client->callCallback(callback, block.vtx[0], block);
                 assert(callback.m_calls == 1);
+            },
+            [&] {
+                const auto payload{ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 4096)};
+                ipc.sendRequest(Decodes<CBlock>(payload), [&](auto& client) {
+                    auto request{client.consumeBlockRequest()};
+                    request.setArg(kj::arrayPtr(payload.data(), payload.size()));
+                    return request;
+                });
+            },
+            [&] {
+                // Empty data is read as a null transaction.
+                const auto payload{ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 4096)};
+                const bool valid{payload.empty() || Decodes<CMutableTransaction>(payload)};
+                ipc.sendRequest(valid, [&](auto& client) {
+                    auto request{client.consumeTransactionRequest()};
+                    request.setArg(kj::arrayPtr(payload.data(), payload.size()));
+                    return request;
+                });
+            },
+            [&] {
+                const auto payloads{ConsumeCoinbasePayloads(fuzzed_data_provider)};
+                ipc.sendRequest(DecodesCoinbaseTx(payloads), [&](auto& client) {
+                    auto request{client.consumeCoinbaseTxRequest()};
+                    BuildCoinbaseTx(request.initArg(), payloads);
+                    return request;
+                });
+            },
+            [&] {
+                const auto json{fuzzed_data_provider.ConsumeRandomLengthString(512)};
+                UniValue value;
+                ipc.sendRequest(value.read(json), [&](auto& client) {
+                    auto request{client.consumeUniValueRequest()};
+                    request.setArg(kj::StringPtr{json.c_str(), json.size()});
+                    return request;
+                }, "std::exception: invalid JSON received over IPC");
+            },
+            [&] {
+                const auto hash{ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 64)};
+                ipc.sendRequest(Decodes<uint256>(hash), [&](auto& client) {
+                    auto request{client.consumeBlockRefRequest()};
+                    request.initArg().setHash(kj::arrayPtr(hash.data(), hash.size()));
+                    return request;
+                });
             });
     }
 }
