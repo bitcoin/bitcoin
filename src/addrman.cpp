@@ -1146,9 +1146,18 @@ int AddrManImpl::CheckAddrman() const
         return -20;
     }
     for (const auto& [net, count] : m_network_counts) {
-        if (local_counts[net].n_new != count.n_new || local_counts[net].n_tried != count.n_tried) {
+        if (const auto it{local_counts.find(net)}; it != local_counts.end()) {
+            if (it->second.n_new != count.n_new || it->second.n_tried != count.n_tried) {
+                return -21;
+            }
+            local_counts.erase(it);
+        } else if (count.n_new != 0 || count.n_tried != 0) {
             return -21;
         }
+    }
+
+    if (!local_counts.empty()) {
+        return -22;
     }
 
     return 0;
