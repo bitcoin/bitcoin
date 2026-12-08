@@ -1868,6 +1868,9 @@ bool CConnman::AttemptToEvictConnection()
     return WithNodeMutable(*node_id_to_evict, [](CNode* pnode){
         LogPrint(BCLog::NET_NETCONN, "selected %s connection for eviction peer=%d; disconnecting\n", pnode->ConnectionTypeAsString(), pnode->GetId());
         pnode->fDisconnect = true;
+        // Nothing is owed to an evicted peer, so skip the linger: until its socket is closed it still counts as
+        // inbound, and every connection accepted in the meantime would evict one more peer than needed.
+        pnode->nDisconnectLingerTime = SteadyClock::now();
         return true;
     }).value_or(false);
 }
