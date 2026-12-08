@@ -859,6 +859,11 @@ void CSpecialTxProcessor::UpdatedMNListTip(gsl::not_null<const CBlockIndex*> pin
 
 void CSpecialTxProcessor::RebuildMNHFSignals(const CBlockIndex* pindex) { m_mnhfman.RebuildSignals(pindex); }
 
+void CSpecialTxProcessor::DiscardDeterministicMNBlocks(const CBlockIndex* pindex, const CBlockIndex* pindex_below)
+{
+    m_dmnman.DiscardBlocks(pindex, pindex_below);
+}
+
 bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const CChain& chain, const CBlock& block,
                                                    const CBlockIndex* pindex, SpecialTxRules rules,
                                                    const CCoinsViewCache& view, CAmount blockSubsidy, bool fJustCheck,

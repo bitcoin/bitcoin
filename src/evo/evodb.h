@@ -159,9 +159,10 @@ public:
     /**
      * Write immutable block-derived data, accepting an identical existing value.
      * V must have canonical serialization: its bytes must be a pure function of
-     * its logical content. Audited call-site types are CDeterministicMNListDiff,
-     * CDeterministicMNList, AbstractEHFManager::Signals, the mined-commitment
-     * pair, and CCreditPool.
+     * its logical content. Audited call-site types are
+     * AbstractEHFManager::Signals, the mined-commitment pair, and CCreditPool.
+     * Masternode lists and their diffs are not: they carry ids that depend on
+     * how the node derived the parent list.
      * TODO(assumeutxo): WriteDerived spot-checks are not the holistic base-state
      * comparison required at snapshot completion.
      */

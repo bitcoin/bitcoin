@@ -5175,6 +5175,7 @@ VerifyDBResult CVerifyDB::VerifyDB(
         // Each successful ConnectBlock leaves the effective scheme set globally so
         // subsequent iterations see it. The outer bls_scheme_guard restores the
         // original scheme when VerifyDB returns (the chain tip isn't advanced here).
+        const CBlockIndex* const pindex_undone{pindex};
         while (pindex != chainstate.m_chain.Tip()) {
             const int percentageDone = std::max(1, std::min(99, 100 - (int)(((double)(chainstate.m_chain.Height() - pindex->nHeight)) / (double)nCheckDepth * 50)));
             if (reportDone < percentageDone / 10) {
@@ -5195,6 +5196,10 @@ VerifyDBResult CVerifyDB::VerifyDB(
             }
             if (ShutdownRequested()) return VerifyDBResult::INTERRUPTED;
         }
+        // Reconnecting cached each block's masternode list as numbered by this run, which can
+        // differ from the stored records that the rollback keeps.
+        dbTx->Rollback();
+        chainstate.ChainHelper().special_tx->DiscardDeterministicMNBlocks(pindex, pindex_undone);
     }
 
     LogPrintf("Verification: No coin database inconsistencies in last %i blocks (%i transactions)\n", block_count, nGoodTransactions);

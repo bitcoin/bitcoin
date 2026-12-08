@@ -118,6 +118,8 @@ public:
     /** Passthrough to CMNHFManager::RebuildSignals */
     void RebuildMNHFSignals(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
+    void DiscardDeterministicMNBlocks(const CBlockIndex* pindex, const CBlockIndex* pindex_below);
+
 private:
     friend class CMNListBuilder;
 

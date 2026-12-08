@@ -17,7 +17,6 @@
 #include <masternode/meta.h>
 #include <node/blockstorage.h>
 #include <script/standard.h>
-#include <shutdown.h>
 #include <stats/client.h>
 #include <uint256.h>
 #include <util/helpers.h>
@@ -714,22 +713,11 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block, gsl::not_null<co
         oldList = GetListForBlockInternal(pindex->pprev);
         diff = oldList.BuildDiff(newList);
 
-        // A WriteDerived mismatch is local EvoDB corruption, not a statement
-        // about the block: abort the node with M_ERROR instead of marking the
-        // block consensus-invalid and punishing the peer that relayed it.
-        if (!m_evoDb.WriteDerived(std::make_pair(DB_LIST_DIFF, newList.GetBlockHash()), diff)) {
-            const std::string msg = strprintf("CDeterministicMNManager::%s -- EvoDB list diff mismatch for block %s",
-                                              __func__, newList.GetBlockHash().ToString());
-            AbortNode(msg);
-            return state.Error(msg);
-        }
+        // A block that is connected again can number its masternodes differently from the records
+        // its earlier connection left behind, so these replace them instead of comparing.
+        m_evoDb.Write(std::make_pair(DB_LIST_DIFF, newList.GetBlockHash()), diff);
         if ((nHeight % DISK_SNAPSHOT_PERIOD) == 0 || pindex->pprev == m_initial_snapshot_index) {
-            if (!m_evoDb.WriteDerived(std::make_pair(DB_LIST_SNAPSHOT, newList.GetBlockHash()), newList)) {
-                const std::string msg = strprintf("CDeterministicMNManager::%s -- EvoDB list snapshot mismatch for block %s",
-                                                  __func__, newList.GetBlockHash().ToString());
-                AbortNode(msg);
-                return state.Error(msg);
-            }
+            m_evoDb.Write(std::make_pair(DB_LIST_SNAPSHOT, newList.GetBlockHash()), newList);
             mnListsCache.insert_or_assign(newList.GetBlockHash(), newList);
             LogPrintf("CDeterministicMNManager::%s -- Wrote snapshot. nHeight=%d, mapCurMNs.allMNsCount=%d\n",
                 __func__, nHeight, newList.GetCounts().total());
@@ -753,7 +741,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block, gsl::not_null<co
         }
 
         diff.nHeight = pindex->nHeight;
-        mnListDiffsCache.emplace(pindex->GetBlockHash(), diff);
+        mnListDiffsCache.insert_or_assign(pindex->GetBlockHash(), diff);
         mnListsCache.insert_or_assign(newList.GetBlockHash(), newList);
     } catch (const std::exception& e) {
         LogPrintf("CDeterministicMNManager::%s -- internal error: %s\n", __func__, e.what());
@@ -783,6 +771,15 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block, gsl::not_null<co
         LogPrintf("CDeterministicMNManager::%s -- DIP3 is enforced now. nHeight=%d\n", __func__, nHeight);
     }
     return true;
+}
+
+void CDeterministicMNManager::DiscardBlocks(const CBlockIndex* pindex, const CBlockIndex* pindex_below)
+{
+    LOCK(cs);
+    for (; pindex != pindex_below; pindex = pindex->pprev) {
+        mnListsCache.erase(pindex->GetBlockHash());
+        mnListDiffsCache.erase(pindex->GetBlockHash());
+    }
 }
 
 bool CDeterministicMNManager::UndoBlock(gsl::not_null<const CBlockIndex*> pindex, MNListUpdates& updatesRet)

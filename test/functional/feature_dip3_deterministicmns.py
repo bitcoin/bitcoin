@@ -45,9 +45,9 @@ class DIP3Test(BitcoinTestFramework):
         self.start_controller_node()
         self.import_deterministic_coinbase_privkeys()
 
-    def start_controller_node(self):
+    def start_controller_node(self, extra_args=()):
         self.log.info("starting controller node")
-        self.start_node(0, extra_args=self.extra_args)
+        self.start_node(0, extra_args=self.extra_args + list(extra_args))
         for node in self.nodes[1:]:
             if node is not None and node.process is not None:
                 self.connect_nodes(node.index, 0)
@@ -256,6 +256,36 @@ class DIP3Test(BitcoinTestFramework):
         assert new_voting_address_from_rpc == new_voting_address
         # make sure payoutAddress is the same as before
         assert old_dmnState["payoutAddress"] == new_dmnState["payoutAddress"]
+
+        self.log.info("a registration block connected again after a restart numbers its masternode differently")
+        # A masternode whose collateral is spent in its registration block advances the registration
+        # counter without leaving a list diff, so a restart rebuilds the list with a lower counter.
+        short_lived_mn: MasternodeInfo = self.prepare_mn(node, self.num_initial_mn + 2, 'mn-short-lived')
+        self.register_fund_mn(node, short_lived_mn)
+        self.spend_mn_collateral(short_lived_mn)
+        self.generate(node, 1)
+        assert_equal(node.getrawmempool(), [])
+        self.assert_mnlists(mns)
+        late_mn: MasternodeInfo = self.prepare_mn(node, self.num_initial_mn + 3, 'mn-late')
+        self.register_fund_mn(node, late_mn)
+        registration_block = self.generate(node, 1)[0]
+        mns.append(late_mn)
+        node.invalidateblock(registration_block)
+        self.stop_node(0)
+        self.start_controller_node()
+        node.reconsiderblock(registration_block)
+        assert_equal(node.getbestblockhash(), registration_block)
+        self.assert_mnlists(mns)
+
+        self.log.info("a block built after -checklevel=4 reconnected both blocks refers to the stored numbering")
+        self.stop_node(0)
+        self.start_controller_node(["-checklevel=4"])
+        payee = node.getnewaddress()
+        self.update_mn_payee(late_mn, payee)
+        self.stop_node(0)
+        self.start_controller_node()
+        self.assert_mnlists(mns)
+        assert_equal(node.protx('info', late_mn.proTxHash)['state']['payoutAddress'], payee)
 
     def prepare_mn(self, node, idx, alias) -> MasternodeInfo:
         mn = MasternodeInfo(evo=False, legacy=(not softfork_active(node, 'v19')))

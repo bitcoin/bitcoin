@@ -804,6 +804,10 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs, ::cs_main);
     bool UndoBlock(gsl::not_null<const CBlockIndex*> pindex, MNListUpdates& updatesRet) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
+    /** Drop the cached list and diff of a block and of its ancestors above pindex_below, in one step so
+     *  that no lookup in between combines a discarded block's stored records with one still cached. */
+    void DiscardBlocks(const CBlockIndex* pindex, const CBlockIndex* pindex_below) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+
     void UpdatedBlockTip(gsl::not_null<const CBlockIndex*> pindex) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     CDeterministicMNList GetListForBlock(gsl::not_null<const CBlockIndex*> pindex) EXCLUSIVE_LOCKS_REQUIRED(!cs) {
