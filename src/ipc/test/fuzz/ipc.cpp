@@ -11,19 +11,32 @@
 #include <kj/memory.h>
 #include <mp/proxy-io.h>
 #include <mp/proxy.h>
+#include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 #include <test/util/setup_common.h>
+#include <univalue.h>
 #include <util/check.h>
 
+#include <bit>
 #include <future>
 #include <memory>
 #include <stdexcept>
 #include <thread>
 
 namespace {
+CBlock ConsumeBlock(FuzzedDataProvider& fuzzed_data_provider)
+{
+    CBlock block{ConsumeDeserializable<CBlockHeader>(fuzzed_data_provider).value_or(CBlockHeader{})};
+    LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 4) {
+        const CMutableTransaction tx{ConsumeTransaction(fuzzed_data_provider, std::nullopt)};
+        if (!tx.vin.empty()) block.vtx.push_back(MakeTransactionRef(tx));
+    }
+    return block;
+}
+
 class IpcFuzzSetup
 {
 public:
@@ -98,39 +111,16 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
         CallOneOf(
             fuzzed_data_provider,
             [&] {
-                static constexpr int MIN_ADD{-1'000'000};
-                static constexpr int MAX_ADD{1'000'000};
-                const int a = fuzzed_data_provider.ConsumeIntegralInRange<int>(MIN_ADD, MAX_ADD);
-                const int b = fuzzed_data_provider.ConsumeIntegralInRange<int>(MIN_ADD, MAX_ADD);
-                assert(ipc.m_client->add(a, b) == a + b);
+                const interfaces::BlockRef ref{ConsumeUInt256(fuzzed_data_provider), fuzzed_data_provider.ConsumeIntegral<int>()};
+                assert(Equal(ipc.m_client->passBlockRef(ref), ref));
             },
             [&] {
-                COutPoint outpoint{Txid::FromUint256(ConsumeUInt256(fuzzed_data_provider)),
-                                   fuzzed_data_provider.ConsumeIntegral<uint32_t>()};
-                COutPoint expected{outpoint.hash, outpoint.n ^ 0xFFFFFFFFu};
-                assert(ipc.m_client->passOutPoint(outpoint) == expected);
-            },
-            [&] {
-                std::vector<uint8_t> value = ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 512);
-                std::vector<uint8_t> expected{value.rbegin(), value.rend()};
-                assert(ipc.m_client->passVectorUint8(value) == expected);
-            },
-            [&] {
-                CScript script{ConsumeScript(fuzzed_data_provider)};
-                // Scripts much larger than a block can exceed the capnp traversal
-                // limit, and no real caller sends one.
-                if (script.size() > MAX_BLOCK_SERIALIZED_SIZE) {
+                const CBlock block{ConsumeBlock(fuzzed_data_provider)};
+                if (GetSerializeSize(TX_WITH_WITNESS(block)) > MAX_BLOCK_SERIALIZED_SIZE) {
                     good_data = false;
                     return;
                 }
-                CScript expected{script};
-                expected << OP_NOP;
-                assert(ipc.m_client->passScript(script) == expected);
-            },
-            [&] {
-                UniValue value;
-                if (!value.read(fuzzed_data_provider.ConsumeRandomLengthString(512))) return;
-                assert(ipc.m_client->passUniValue(value).write() == value.write());
+                assert(Equal(ipc.m_client->passBlock(block), block));
             },
             [&] {
                 const CMutableTransaction mutable_tx = ConsumeTransaction(fuzzed_data_provider, std::nullopt);
@@ -141,6 +131,53 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                     return;
                 }
                 assert(ipc.m_client->passTransaction(tx)->Equals(*tx));
+            },
+            [&] {
+                const CBlock block{ConsumeBlock(fuzzed_data_provider)};
+                if (GetSerializeSize(TX_WITH_WITNESS(block)) > MAX_BLOCK_SERIALIZED_SIZE) {
+                    good_data = false;
+                    return;
+                }
+                // Null entries are sent as empty data.
+                std::vector<CTransactionRef> txs{block.vtx};
+                for (auto& tx : txs) {
+                    if (fuzzed_data_provider.ConsumeBool()) tx = nullptr;
+                }
+                assert(Equal(ipc.m_client->passTransactions(txs), txs));
+            },
+            [&] {
+                UniValue value;
+                if (!value.read(fuzzed_data_provider.ConsumeRandomLengthString(512))) return;
+                assert(ipc.m_client->passUniValue(value).write() == value.write());
+            },
+            [&] {
+                node::BlockCreateOptions options;
+                options.use_mempool = fuzzed_data_provider.ConsumeBool();
+                options.block_reserved_weight = fuzzed_data_provider.ConsumeIntegral<uint64_t>();
+                options.coinbase_output_max_additional_sigops = fuzzed_data_provider.ConsumeIntegral<size_t>();
+                assert(Equal(ipc.m_client->passCreateOptions(options), options));
+            },
+            [&] {
+                node::BlockWaitOptions options;
+                // Use raw bits so NaN and negative timeouts are sent too.
+                options.timeout = MillisecondsDouble{std::bit_cast<double>(fuzzed_data_provider.ConsumeIntegral<uint64_t>())};
+                options.fee_threshold = fuzzed_data_provider.ConsumeIntegral<CAmount>();
+                assert(Equal(ipc.m_client->passWaitOptions(options), options));
+            },
+            [&] {
+                node::CoinbaseTx coinbase{};
+                coinbase.version = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+                coinbase.sequence = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+                const auto prefix{ConsumeRandomLengthByteVector(fuzzed_data_provider, 100)};
+                coinbase.script_sig_prefix = CScript(prefix.begin(), prefix.end());
+                if (fuzzed_data_provider.ConsumeBool()) coinbase.witness = ConsumeUInt256(fuzzed_data_provider);
+                coinbase.block_reward_remaining = fuzzed_data_provider.ConsumeIntegral<CAmount>();
+                LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 4) {
+                    const auto script{ConsumeRandomLengthByteVector(fuzzed_data_provider, 100)};
+                    coinbase.required_outputs.emplace_back(fuzzed_data_provider.ConsumeIntegral<CAmount>(), CScript(script.begin(), script.end()));
+                }
+                coinbase.lock_time = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+                assert(Equal(ipc.m_client->passCoinbaseTx(coinbase), coinbase));
             });
     }
 }
