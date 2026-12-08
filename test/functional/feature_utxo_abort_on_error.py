@@ -23,7 +23,10 @@ except ImportError:
 
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
-from test_framework.util import assert_equal
+from test_framework.util import (
+    assert_equal,
+    assert_raises_rpc_error,
+)
 from test_framework.wallet import MiniWallet
 
 
@@ -87,6 +90,10 @@ class UTXOAbortOnErrorTest(BitcoinTestFramework):
         # Individual coin values are not read at startup; only block validation
         # touches them. The node starts cleanly regardless of the tampered entry.
         assert_equal(node0.getblockcount(), COINBASE_MATURITY + 1)
+
+        self.log.info("dumptxoutset with rollback must fail instead of skipping the unserializable entry")
+        assert_raises_rpc_error(-32603, "Unable to read UTXO set",
+                                node0.dumptxoutset, "rollback.dat", rollback=COINBASE_MATURITY)
 
         # Now spend the corrupted UTXO
         self.log.info("node1 broadcasts the spend and mines a block")
