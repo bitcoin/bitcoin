@@ -306,6 +306,7 @@ jobs:
     needs: record-frozen-commit
     runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || 'ubuntu-latest' }}
     if: *PULL_FILTER
+    timeout-minutes: 120
 
     env:
       FILE_ENV: './ci/test/00_setup_env_win64.sh'
@@ -356,6 +357,7 @@ jobs:
     name: 'Windows, test cross-built'
     runs-on: windows-2022
     needs: [windows-cross, record-frozen-commit]
+    timeout-minutes: 120
 
     env:
       PYTHONUTF8: 1
