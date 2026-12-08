@@ -25,7 +25,9 @@
 #include <mp/util.h>
 #include <ratio> // IWYU pragma: keep
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 
@@ -87,7 +89,7 @@ public:
               };
               m_loop_ref.emplace(loop);
               FooImplementation foo;
-              ListenConnections<messages::FooInterface>(loop, listener.release(), foo, max_connections);
+              m_listener = ListenConnections<messages::FooInterface>(loop, listener.release(), foo, max_connections);
               ready_promise.set_value();
               loop.loop();
           })
@@ -133,9 +135,26 @@ public:
         KJ_REQUIRE(matched);
     }
 
+    void StopListening()
+    {
+        (**m_loop_ref).sync([&] {
+            m_listener->stop();
+        });
+    }
+
+    bool IsStopped()
+    {
+        bool stopped{false};
+        (**m_loop_ref).sync([&] {
+            stopped = m_listener->stopped();
+        });
+        return stopped;
+    }
+
     UnixListener listener;
     std::promise<void> ready_promise;
     std::optional<EventLoopRef> m_loop_ref;
+    std::shared_ptr<Listener> m_listener;
     Mutex counter_mutex;
     std::condition_variable counter_cv;
     size_t connected_count MP_GUARDED_BY(counter_mutex) {0};
@@ -191,6 +210,34 @@ KJ_TEST("ListenConnections enforces a local connection limit")
     auto client3 = std::make_unique<ClientSetup>(server.listener.MakeConnectedSocket());
     server.WaitForConnectedCount(3);
     KJ_EXPECT(client3->client->add(3, 4) == 7);
+}
+
+KJ_TEST("ListenConnections resumes after a local disconnect")
+{
+    // A connection closed locally (here by erasing it from the incoming-
+    // connection list) must still free the listener's slot so the listener
+    // resumes accepting. The counter decrement runs as an addSyncCleanup cleanup;
+    // if it were in the onDisconnect handler it would be canceled by the
+    // local close and the slot would stay stuck.
+    ListenSetup server(/*max_connections=*/1);
+
+    auto client1 = std::make_unique<ClientSetup>(server.listener.MakeConnectedSocket());
+    server.WaitForConnectedCount(1);
+    KJ_EXPECT(client1->client->add(1, 2) == 3);
+
+    auto client2 = std::make_unique<ClientSetup>(server.listener.MakeConnectedSocket());
+    (**server.m_loop_ref).sync([] {});
+    KJ_EXPECT(server.ConnectedCount() == 1);
+
+    // Close the first connection locally on the event loop thread.
+    EventLoop& loop{**server.m_loop_ref};
+    loop.sync([&] {
+        KJ_REQUIRE(loop.m_incoming_connections.size() == 1);
+        loop.m_incoming_connections.pop_front();
+    });
+
+    server.WaitForConnectedCount(2);
+    KJ_EXPECT(client2->client->add(2, 3) == 5);
 }
 
 KJ_TEST("ListenConnections accepts multiple connections")
@@ -258,6 +305,61 @@ KJ_TEST("ListenConnections handles a client that disconnects before being accept
     KJ_REQUIRE(!accept_error_seen());
 #endif
     KJ_EXPECT(server.DisconnectedCount() == (accept_error_seen() ? 0 : 1));
+}
+
+KJ_TEST("ListenConnections stop closes socket and keeps existing connections")
+{
+    ListenSetup server;
+    auto client = std::make_unique<ClientSetup>(server.listener.MakeConnectedSocket());
+    server.WaitForConnectedCount(1);
+    KJ_EXPECT(client->client->add(1, 2) == 3);
+
+    KJ_EXPECT(!server.IsStopped());
+    server.StopListening();
+    KJ_EXPECT(server.IsStopped());
+
+    // Listening socket is closed, so new connections are refused.
+    KJ_EXPECT(server.listener.TryConnect() == -1);
+
+    // Existing client connection continues to work until closed.
+    KJ_EXPECT(client->client->add(2, 3) == 5);
+
+    // Calling stop() again is a safe no-op.
+    server.StopListening();
+    KJ_EXPECT(server.ConnectedCount() == 1);
+}
+
+KJ_TEST("ListenConnections stop at connection limit does not resume accepting")
+{
+    ListenSetup server(/*max_connections=*/1);
+    auto client1 = std::make_unique<ClientSetup>(server.listener.MakeConnectedSocket());
+    server.WaitForConnectedCount(1);
+    KJ_EXPECT(client1->client->add(1, 2) == 3);
+
+    // Connect a second client into the kernel backlog while at capacity.
+    auto client2 = std::make_unique<ClientSetup>(server.listener.MakeConnectedSocket());
+    (**server.m_loop_ref).sync([] {});
+    KJ_EXPECT(server.ConnectedCount() == 1);
+
+    // Stop listening while at capacity, then disconnect client1.
+    server.StopListening();
+    client1.reset();
+    server.WaitForDisconnectedCount(1);
+    (**server.m_loop_ref).sync([] {});
+
+    // Disconnecting client1 must not resume accepting client2 or new clients.
+    KJ_EXPECT(server.ConnectedCount() == 1);
+    KJ_EXPECT(server.listener.TryConnect() == -1);
+
+    // client2 was dropped from the backlog when the socket was closed, so it
+    // sees a disconnect instead of waiting forever.
+    try {
+        client2->client->add(1, 2);
+        KJ_EXPECT(false);
+    } catch (const std::runtime_error& e) {
+        std::string_view reason{e.what()};
+        KJ_EXPECT(reason == "IPC client method called after disconnect." || reason == "IPC client method call interrupted by disconnect.");
+    }
 }
 
 } // namespace
