@@ -9,6 +9,7 @@
 
 #include <QHash>
 #include <QMenu>
+#include <QPointer>
 #include <QSet>
 #include <QSortFilterProxyModel>
 #include <QString>
@@ -119,7 +120,7 @@ private:
     QAction* m_action_rotate_keys{nullptr};
     QAction* m_action_standby{nullptr};
     QAction* m_action_filter_owner{nullptr};
-    WalletModel* walletModel{nullptr};
+    QPointer<WalletModel> walletModel;
     //! Whether the v24 rules were active the last time the node was asked
     bool m_v24_active{false};
 
