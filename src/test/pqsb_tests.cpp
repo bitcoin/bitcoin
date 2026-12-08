@@ -7,6 +7,7 @@
 #include <addresstype.h>
 #include <arith_uint256.h>
 #include <core_io.h>
+#include <crypto/common.h>
 #include <hash.h>
 #include <key.h>
 #include <policy/policy.h>
@@ -364,7 +365,7 @@ BOOST_AUTO_TEST_CASE(near_any)
     // The search without branches finds a point within the bound exactly if there is one, for every number of
     // points that a lock can have.
     constexpr uint64_t MAX{std::numeric_limits<uint64_t>::max()};
-    for (size_t size{1}; size <= 2 * pqsb::MAX_COMMITMENTS; ++size) {
+    for (size_t size{0}; size <= 2 * pqsb::MAX_COMMITMENTS; ++size) {
         std::vector<uint64_t> sorted(size);
         for (uint64_t& point : sorted) point = m_rng.randbool() ? m_rng.rand64() : m_rng.randbool() ? m_rng.randrange<uint64_t>(64) : MAX - m_rng.randrange<uint64_t>(64);
         std::ranges::sort(sorted);
@@ -440,11 +441,41 @@ BOOST_AUTO_TEST_CASE(prefilter_hashers)
             }
         }
         // Many places of the locktime in a block came up, with one and with two blocks left to hash, and nonces
-        // on both sides of the test.
+        // on both sides of the test. The test prefilter_tails goes through every place.
         BOOST_CHECK_GT(first_places.size(), 32U);
         BOOST_CHECK_EQUAL(second_places.size(), 1U);
         BOOST_CHECK(two_blocks > 0 && shared_second > 0 && shared_second < two_blocks);
         BOOST_CHECK(passed > 100 && failed > 100);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(prefilter_tails)
+{
+    // A hasher computes the double SHA256 of a message wherever its nonce lies in a block, with one and with two
+    // blocks left to hash, and whatever follows the nonce. A lock has one such place in the hash after its first
+    // OP_CODESEPARATOR, so this goes through all of them without one.
+    constexpr std::array<uint32_t, 4> EDGES{0, 1, 0x80000000, std::numeric_limits<uint32_t>::max()};
+    for (const pqsb::prefilter::Hasher* hasher : pqsb::prefilter::Hashers()) {
+        BOOST_TEST_MESSAGE("hasher " << hasher->name);
+        size_t two_blocks{0}, shared_second{0};
+        for (size_t before{0}; before < 3 * 64; ++before) {
+            for (size_t after{0}; after <= 48; ++after) {
+                const auto prefix{m_rng.randbytes(before)};
+                const auto suffix{m_rng.randbytes(after)};
+                const auto tail{pqsb::prefilter::MakeTail(prefix, suffix, m_rng.randbool() ? hasher : nullptr)};
+                two_blocks += tail.count == 2;
+                shared_second += tail.shared_second;
+                std::array<uint32_t, pqsb::prefilter::MAX_LANES> nonces;
+                for (uint32_t& nonce : nonces) nonce = m_rng.randbool() ? m_rng.rand32() : EDGES[m_rng.randrange(EDGES.size())];
+                std::array<uint64_t, 4 * pqsb::prefilter::MAX_LANES> limbs{};
+                hasher->hash(tail, nonces.data(), limbs.data());
+                for (size_t i{0}; i < hasher->lanes; ++i) {
+                    const uint256 expected{(HashWriter{} << std::span{prefix} << nonces[i] << std::span{suffix}).GetHash()};
+                    for (size_t limb{0}; limb < 4; ++limb) BOOST_CHECK_EQUAL(limbs[4 * i + limb], ReadBE64(expected.begin() + 24 - 8 * limb));
+                }
+            }
+        }
+        BOOST_CHECK(two_blocks > 0 && shared_second > 0 && shared_second < two_blocks);
     }
 }
 

@@ -72,8 +72,8 @@ std::optional<Selection> Select(const Params& params, std::span<const uint32_t> 
 //! the script accepts.
 uint64_t CountArrangements(const Params& params, std::span<const uint32_t> opened, std::span<const uint32_t> pins);
 
-//! Whether a value of `sorted`, which is ascending and not empty, differs from `value` by at most `bound`. No branch
-//! depends on the values.
+//! Whether a value of `sorted`, which is ascending, differs from `value` by at most `bound`. The comparisons with the
+//! values are written without branches, because a branch predictor cannot guess them. This is not constant time.
 bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound);
 
 /**
