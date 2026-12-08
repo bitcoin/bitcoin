@@ -8,7 +8,9 @@ and remove old versions as necessary (at a minimum when SeedsServiceFlags()
 changes its default return value, as those are the services which seeds are added
 to addrman with).
 
-Update `MIN_BLOCKS` in  `makeseeds.py` and the `-m`/`--minblocks` arguments below, as needed.
+Update `MIN_BLOCKS` in `makeseeds.py` and the `-m`/`--minblocks` arguments
+below to the lowest reported peer height to include. Normally, use the
+approximate chain height from 30 days before generating the list.
 
 The seeds compiled into the release are created from achow101's DNS seed,
 willcl-ark's crawler, and community-generated ASmap data. Run the following
