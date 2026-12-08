@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -85,6 +86,66 @@ void BuildCoinbaseTx(Builder builder, const std::vector<std::vector<uint8_t>>& p
     }
 }
 
+// Read a response from the raw server. The client should only accept it if
+// it decodes locally.
+template <typename Call>
+void ReceivePayload(bool expect_success, Call call)
+{
+    try {
+        call();
+    } catch (const std::ios_base::failure&) {
+        if (expect_success) throw;
+        return;
+    } catch (const std::runtime_error& e) {
+        if (expect_success || std::string_view{e.what()} != "invalid JSON received over IPC") throw;
+        return;
+    }
+    if (!expect_success) throw std::runtime_error{"client accepted an invalid payload"};
+}
+
+class MalformedResponseServer final : public test::fuzz::messages::IpcFuzzInterface::Server
+{
+public:
+    explicit MalformedResponseServer(std::shared_ptr<std::vector<std::vector<uint8_t>>> payloads) : m_payloads{std::move(payloads)} {}
+
+    kj::Promise<void> passBlock(PassBlockContext context) override
+    {
+        const auto& payload{m_payloads->at(0)};
+        context.getResults().setResult(kj::arrayPtr(payload.data(), payload.size()));
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> passTransaction(PassTransactionContext context) override
+    {
+        const auto& payload{m_payloads->at(0)};
+        context.getResults().setResult(kj::arrayPtr(payload.data(), payload.size()));
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> passCoinbaseTx(PassCoinbaseTxContext context) override
+    {
+        BuildCoinbaseTx(context.getResults().initResult(), *m_payloads);
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> passUniValue(PassUniValueContext context) override
+    {
+        const auto& payload{m_payloads->at(0)};
+        std::ranges::copy(payload, context.getResults().initResult(payload.size()).begin());
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> passBlockRef(PassBlockRefContext context) override
+    {
+        const auto& payload{m_payloads->at(0)};
+        context.getResults().initResult().setHash(kj::arrayPtr(payload.data(), payload.size()));
+        return kj::READY_NOW;
+    }
+
+private:
+    std::shared_ptr<std::vector<std::vector<uint8_t>>> m_payloads;
+};
+
 class FuzzCallback final : public IpcFuzzCallback
 {
 public:
@@ -109,8 +170,10 @@ public:
     IpcFuzzSetup()
     {
         std::promise<std::unique_ptr<mp::ProxyClient<test::fuzz::messages::IpcFuzzInterface>>> client_promise;
+        std::promise<std::unique_ptr<mp::ProxyClient<test::fuzz::messages::IpcFuzzInterface>>> response_client_promise;
         auto client_future{client_promise.get_future()};
-        m_loop_thread = std::thread([&client_promise, impl = m_impl] {
+        auto response_client_future{response_client_promise.get_future()};
+        m_loop_thread = std::thread([&client_promise, &response_client_promise, impl = m_impl, payloads = m_response_payloads] {
             mp::EventLoop loop("ipc-fuzz", [](mp::LogMessage message) {
                 if (message.level == mp::Log::Raise) throw std::runtime_error(message.message);
             });
@@ -134,9 +197,29 @@ public:
             (void)client_connection.release();
 
             client_promise.set_value(std::move(client_proxy));
+
+            auto response_pipe = loop.m_io_context.provider->newTwoWayPipe();
+            auto response_server_connection = std::make_unique<mp::Connection>(
+                loop,
+                kj::mv(response_pipe.ends[0]),
+                [payloads](mp::Connection&) {
+                    return capnp::Capability::Client(kj::heap<MalformedResponseServer>(payloads));
+                });
+            response_server_connection->onDisconnect([&] { response_server_connection.reset(); });
+
+            auto response_client_connection = std::make_unique<mp::Connection>(loop, kj::mv(response_pipe.ends[1]));
+            auto response_client = std::make_unique<mp::ProxyClient<test::fuzz::messages::IpcFuzzInterface>>(
+                response_client_connection->m_rpc_system->bootstrap(mp::ServerVatId().vat_id)
+                    .castAs<test::fuzz::messages::IpcFuzzInterface>(),
+                response_client_connection.get(),
+                /* destroy_connection= */ true);
+            (void)response_client_connection.release();
+
+            response_client_promise.set_value(std::move(response_client));
             loop.loop();
         });
         m_client = client_future.get();
+        m_response_client = response_client_future.get();
         m_client->initThreadMap();
     }
 
@@ -166,11 +249,14 @@ public:
     ~IpcFuzzSetup()
     {
         m_client.reset();
+        m_response_client.reset();
         if (m_loop_thread.joinable()) m_loop_thread.join();
     }
 
     std::shared_ptr<IpcFuzzImplementation> m_impl{std::make_shared<IpcFuzzImplementation>()};
     std::unique_ptr<mp::ProxyClient<test::fuzz::messages::IpcFuzzInterface>> m_client;
+    std::shared_ptr<std::vector<std::vector<uint8_t>>> m_response_payloads{std::make_shared<std::vector<std::vector<uint8_t>>>()};
+    std::unique_ptr<mp::ProxyClient<test::fuzz::messages::IpcFuzzInterface>> m_response_client;
 
 private:
     std::thread m_loop_thread;
@@ -332,6 +418,34 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                     request.initArg().setHash(kj::arrayPtr(hash.data(), hash.size()));
                     return request;
                 });
+            },
+            [&] {
+                auto& payloads{*ipc.m_response_payloads};
+                payloads = {ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 4096)};
+                ReceivePayload(Decodes<CBlock>(payloads[0]), [&] { (void)ipc.m_response_client->passBlock({}); });
+            },
+            [&] {
+                auto& payloads{*ipc.m_response_payloads};
+                payloads = {ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 4096)};
+                const bool valid{payloads[0].empty() || Decodes<CMutableTransaction>(payloads[0])};
+                ReceivePayload(valid, [&] { (void)ipc.m_response_client->passTransaction(nullptr); });
+            },
+            [&] {
+                auto& payloads{*ipc.m_response_payloads};
+                payloads = ConsumeCoinbasePayloads(fuzzed_data_provider);
+                ReceivePayload(DecodesCoinbaseTx(payloads), [&] { (void)ipc.m_response_client->passCoinbaseTx({}); });
+            },
+            [&] {
+                auto& payloads{*ipc.m_response_payloads};
+                const auto json{fuzzed_data_provider.ConsumeRandomLengthString(512)};
+                payloads = {std::vector<uint8_t>(json.begin(), json.end())};
+                UniValue value;
+                ReceivePayload(value.read(json), [&] { (void)ipc.m_response_client->passUniValue({}); });
+            },
+            [&] {
+                auto& payloads{*ipc.m_response_payloads};
+                payloads = {ConsumeRandomLengthByteVector<uint8_t>(fuzzed_data_provider, 64)};
+                ReceivePayload(Decodes<uint256>(payloads[0]), [&] { (void)ipc.m_response_client->passBlockRef({}); });
             });
     }
 }
