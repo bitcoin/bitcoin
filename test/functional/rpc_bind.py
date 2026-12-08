@@ -114,7 +114,7 @@ class RPCBindTest(BitcoinTestFramework):
     def run_optional_ipv6_bind_test(self):
         self.log.info('Check that the node starts on IPv4 when the default IPv6 RPC address is already owned')
         with socket.create_server(('::1', self.defaultport), family=socket.AF_INET6):
-            with self.nodes[0].assert_debug_log([f"Binding RPC on address [::1]:{self.defaultport} failed:"]):
+            with self.nodes[0].assert_debug_log([f"Binding RPC on address '[::1]:{self.defaultport}' failed:"]):
                 self.start_node(0, ['-disablewallet', '-nolisten'])
             assert_equal(set(get_bind_addrs(self.nodes[0].process.pid)), {(addr_to_hex('127.0.0.1'), self.defaultport)})
             self.stop_node(0)
@@ -125,10 +125,10 @@ class RPCBindTest(BitcoinTestFramework):
         # so bind() fails with EADDRNOTAVAIL rather than EADDRINUSE.
         extra_args = ['-disablewallet', '-nolisten', '-rpcallowip=127.0.0.1', '-rpcbind=127.0.0.1', '-rpcbind=192.0.2.1']
         with self.nodes[0].assert_debug_log(expected_msgs=[
-            f"Binding RPC on address 127.0.0.1 port {self.defaultport}",
-            f"Binding RPC on address 192.0.2.1:{self.defaultport} failed:",
+            f"Binding RPC on address '127.0.0.1:{self.defaultport}'",
+            f"Binding RPC on address '192.0.2.1:{self.defaultport}' failed:",
         ], unexpected_msgs=[
-            f"Binding RPC on address 127.0.0.1:{self.defaultport} failed:"
+            f"Binding RPC on address '127.0.0.1:{self.defaultport}' failed:"
         ]):
             self.start_node(0, extra_args)
             self.stop_node(0)
@@ -137,7 +137,7 @@ class RPCBindTest(BitcoinTestFramework):
         self.log.info('Check that startup succeeds when an explicit RPC address is not numeric')
         extra_args = ['-disablewallet', '-nolisten', '-rpcallowip=127.0.0.1', '-rpcbind=127.0.0.1', '-rpcbind=localhost']
         with self.nodes[0].assert_debug_log(
-            [f"Could not bind RPC on address localhost port {self.defaultport}: Address lookup failed."],
+            [f"Could not lookup RPC bind address 'localhost' port {self.defaultport} (only numeric addresses are allowed)."],
         ):
             self.start_node(0, extra_args)
             self.stop_node(0)
