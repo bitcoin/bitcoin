@@ -1,0 +1,18 @@
+test: don't use glibc FPE extensions on RISC-V
+
+RISC-V can't trap on floating-point exceptions, and glibc only provides
+stubs for feenableexcept/fedisableexcept, which cause linker warnings.
+
+See https://github.com/boostorg/test/issues/345.
+
+--- a/libs/test/include/boost/test/execution_monitor.hpp
++++ b/libs/test/include/boost/test/execution_monitor.hpp
+@@ -73,7 +73,7 @@
+ #elif !defined(BOOST_SEH_BASED_SIGNAL_HANDLING) && !defined(UNDER_CE)
+   #if !defined(BOOST_NO_FENV_H) && !defined(BOOST_CLANG) && \
+       defined(__GLIBC__) && defined(__USE_GNU) && \
+-      !(defined(__UCLIBC__) || defined(__nios2__) || defined(__microblaze__))
++      !(defined(__UCLIBC__) || defined(__nios2__) || defined(__microblaze__) || defined(__riscv))
+   //! Indicates that floating point exception handling is supported for the
+   //! non SEH version of it, for the GLIBC extensions only
+   // see discussions on the related topic: https://svn.boost.org/trac/boost/ticket/11756
