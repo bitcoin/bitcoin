@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
+#include <consensus/amount.h>
 #include <consensus/validation.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
@@ -10,12 +11,14 @@
 #include <node/types.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
+#include <primitives/transaction_identifier.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <script/solver.h>
 #include <validation.h>
 #include <validationinterface.h>
 
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -200,6 +203,20 @@ BOOST_FIXTURE_TEST_CASE(invalidArguments, TestChain100Setup)
     const auto tx{MakeTransactionRef(CMutableTransaction{})};
     BOOST_CHECK(!chain->broadcastTransaction(tx, /*max_tx_fee=*/0, CFeeRate{0}, static_cast<node::TxBroadcast>(255), err));
     BOOST_CHECK_EQUAL(err, "Invalid broadcast method 255");
+}
+
+BOOST_FIXTURE_TEST_CASE(getTransactionAncestryNotInMempool, TestChain100Setup)
+{
+    // All outputs should be set for a transaction that is not in the mempool,
+    // because an IPC server can pass pointers to uninitialized values for the
+    // optional ones and send them back to the client.
+    size_t ancestors{1}, cluster_count{1}, ancestor_size{1};
+    CAmount ancestor_fees{1};
+    m_node.chain->getTransactionAncestry(Txid::FromUint256(m_rng.rand256()), ancestors, cluster_count, &ancestor_size, &ancestor_fees);
+    BOOST_CHECK_EQUAL(ancestors, 0U);
+    BOOST_CHECK_EQUAL(cluster_count, 0U);
+    BOOST_CHECK_EQUAL(ancestor_size, 0U);
+    BOOST_CHECK_EQUAL(ancestor_fees, 0);
 }
 
 BOOST_FIXTURE_TEST_CASE(throwingNotifications, TestChain100Setup)

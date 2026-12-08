@@ -211,6 +211,7 @@ public:
                                       std::string& err_string) = 0;
 
     //! Calculate mempool ancestor and cluster counts for the given transaction.
+    //! All outputs are set to 0 if the transaction is not in the mempool.
     virtual void getTransactionAncestry(const Txid& txid, size_t& ancestors, size_t& cluster_count, size_t* ancestorsize = nullptr, CAmount* ancestorfees = nullptr) = 0;
 
     //! For each outpoint, calculate the fee-bumping cost to spend this outpoint at the specified
