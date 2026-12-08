@@ -11,6 +11,7 @@
 #include <chain.h>
 #include <checkqueue.h>
 #include <coins.h>
+#include <coinsspents.h>
 #include <consensus/amount.h>
 #include <cuckoocache.h>
 #include <deploymentstatus.h>
@@ -485,6 +486,9 @@ public:
     //! This view wraps access to the leveldb instance and handles read errors gracefully.
     CCoinsViewErrorCatcher m_catcherview GUARDED_BY(cs_main);
 
+    //! Holds spent coins compacted out of m_cacheview until the next flush or sync.
+    CoinsViewSpents m_spentsview GUARDED_BY(cs_main);
+
     //! This is the top layer of the cache hierarchy - it keeps as many coins in memory as
     //! can fit per the dbcache setting.
     std::unique_ptr<CCoinsViewCache> m_cacheview GUARDED_BY(cs_main);
@@ -518,8 +522,12 @@ constexpr int64_t LargeCoinsCacheThreshold(int64_t total_space) noexcept
 {
     // No periodic flush needed if at least this much space is free
     constexpr int64_t MAX_BLOCK_COINSDB_USAGE_BYTES{int64_t(10_MiB)};
-    return std::max((total_space * 9) / 10,
-                    total_space - MAX_BLOCK_COINSDB_USAGE_BYTES);
+    // A spent-coin compaction run can raise cache usage within a single block
+    // by 36 bytes per compacted entry (up to ~3.5% of the cache), so cap the
+    // trigger at 95%.
+    return std::min((total_space * 95) / 100,
+                    std::max((total_space * 9) / 10,
+                             total_space - MAX_BLOCK_COINSDB_USAGE_BYTES));
 }
 
 //! Chainstate assumeutxo validity.
@@ -616,6 +624,9 @@ public:
     //! Initialize the in-memory coins cache (to be done after the health of the on-disk database
     //! is verified).
     void InitCoinsCache(size_t cache_size_bytes) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Enable spent-coin compaction in the coins tip, scaled to its maximum size.
+    void UpdateCompactSpents() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! @returns whether or not the CoinsViews object has been fully initialized and we can
     //!          safely flush this object to disk.
