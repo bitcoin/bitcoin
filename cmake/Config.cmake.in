@@ -31,3 +31,14 @@ foreach(_comp ${${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS})
   endif()
   include("${CMAKE_CURRENT_LIST_DIR}/${_comp}Targets.cmake")
 endforeach()
+
+if ("Bin" IN_LIST ${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)
+  # Set MP_INCLUDE_DIR to the include directory of the installed package, so
+  # target_capnp_sources passes it to mpgen as an import path for
+  # mp/proxy.capnp. Otherwise mpgen would only search the include path compiled
+  # into it, which is wrong if the package was installed with a different
+  # --prefix or moved after installing (#134). Builds that include
+  # libmultiprocess as a subdirectory set MP_INCLUDE_DIR in CMakeLists.txt.
+  get_target_property(_mp_include_dir Libmultiprocess::mpgen INTERFACE_INCLUDE_DIRECTORIES)
+  set_property(GLOBAL PROPERTY MP_INCLUDE_DIR "${_mp_include_dir}")
+endif()
