@@ -12,8 +12,10 @@
 #include <streams.h>
 #include <univalue.h>
 
+#include <cassert>
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 inline bool Equal(const interfaces::BlockRef& a, const interfaces::BlockRef& b)
@@ -61,14 +63,62 @@ inline bool Equal(const node::CoinbaseTx& a, const node::CoinbaseTx& b)
 class IpcFuzzImplementation
 {
 public:
-    interfaces::BlockRef passBlockRef(interfaces::BlockRef ref) { return ref; }
-    CBlock passBlock(CBlock block) { return block; }
-    CTransactionRef passTransaction(CTransactionRef tx) { return tx; }
-    std::vector<CTransactionRef> passTransactions(std::vector<CTransactionRef> txs) { return txs; }
-    node::BlockCreateOptions passCreateOptions(node::BlockCreateOptions options) { return options; }
-    node::BlockWaitOptions passWaitOptions(node::BlockWaitOptions options) { return options; }
-    node::CoinbaseTx passCoinbaseTx(node::CoinbaseTx coinbase) { return coinbase; }
-    UniValue passUniValue(UniValue value) { return value; }
+    interfaces::BlockRef passBlockRef(interfaces::BlockRef ref)
+    {
+        assert(Equal(ref, m_expected_block_ref));
+        return ref;
+    }
+
+    CBlock passBlock(CBlock block)
+    {
+        assert(Equal(block, m_expected_block));
+        return block;
+    }
+
+    CTransactionRef passTransaction(CTransactionRef tx)
+    {
+        assert(tx->Equals(*m_expected_transaction));
+        return tx;
+    }
+
+    std::vector<CTransactionRef> passTransactions(std::vector<CTransactionRef> txs)
+    {
+        assert(Equal(txs, m_expected_transactions));
+        return txs;
+    }
+
+    node::BlockCreateOptions passCreateOptions(node::BlockCreateOptions options)
+    {
+        assert(Equal(options, m_expected_create_options));
+        return options;
+    }
+
+    node::BlockWaitOptions passWaitOptions(node::BlockWaitOptions options)
+    {
+        assert(Equal(options, m_expected_wait_options));
+        return options;
+    }
+
+    node::CoinbaseTx passCoinbaseTx(node::CoinbaseTx coinbase)
+    {
+        assert(Equal(coinbase, m_expected_coinbase_tx));
+        return coinbase;
+    }
+
+    UniValue passUniValue(UniValue value)
+    {
+        assert(value.write() == m_expected_univalue);
+        return value;
+    }
+
+    interfaces::BlockRef m_expected_block_ref;
+    CBlock m_expected_block;
+    CTransactionRef m_expected_transaction;
+    std::vector<CTransactionRef> m_expected_transactions;
+    node::BlockCreateOptions m_expected_create_options;
+    node::BlockWaitOptions m_expected_wait_options;
+    node::CoinbaseTx m_expected_coinbase_tx{};
+    std::string m_expected_univalue;
 };
 
 #endif // BITCOIN_IPC_TEST_FUZZ_IPC_FUZZ_H

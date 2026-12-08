@@ -44,7 +44,7 @@ public:
     {
         std::promise<std::unique_ptr<mp::ProxyClient<test::fuzz::messages::IpcFuzzInterface>>> client_promise;
         auto client_future{client_promise.get_future()};
-        m_loop_thread = std::thread([&client_promise] {
+        m_loop_thread = std::thread([&client_promise, impl = m_impl] {
             mp::EventLoop loop("ipc-fuzz", [](mp::LogMessage message) {
                 if (message.level == mp::Log::Raise) throw std::runtime_error(message.message);
             });
@@ -54,8 +54,7 @@ public:
                 loop,
                 kj::mv(pipe.ends[0]),
                 [&](mp::Connection& connection) {
-                    auto server_proxy = kj::heap<mp::ProxyServer<test::fuzz::messages::IpcFuzzInterface>>(
-                        std::make_shared<IpcFuzzImplementation>(), connection);
+                    auto server_proxy = kj::heap<mp::ProxyServer<test::fuzz::messages::IpcFuzzInterface>>(impl, connection);
                     return capnp::Capability::Client(kj::mv(server_proxy));
                 });
             server_connection->onDisconnect([&] { server_connection.reset(); });
@@ -80,6 +79,7 @@ public:
         if (m_loop_thread.joinable()) m_loop_thread.join();
     }
 
+    std::shared_ptr<IpcFuzzImplementation> m_impl{std::make_shared<IpcFuzzImplementation>()};
     std::unique_ptr<mp::ProxyClient<test::fuzz::messages::IpcFuzzInterface>> m_client;
 
 private:
@@ -112,6 +112,7 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
             fuzzed_data_provider,
             [&] {
                 const interfaces::BlockRef ref{ConsumeUInt256(fuzzed_data_provider), fuzzed_data_provider.ConsumeIntegral<int>()};
+                ipc.m_impl->m_expected_block_ref = ref;
                 assert(Equal(ipc.m_client->passBlockRef(ref), ref));
             },
             [&] {
@@ -120,6 +121,7 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                     good_data = false;
                     return;
                 }
+                ipc.m_impl->m_expected_block = block;
                 assert(Equal(ipc.m_client->passBlock(block), block));
             },
             [&] {
@@ -130,6 +132,7 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                     good_data = false;
                     return;
                 }
+                ipc.m_impl->m_expected_transaction = tx;
                 assert(ipc.m_client->passTransaction(tx)->Equals(*tx));
             },
             [&] {
@@ -143,11 +146,13 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                 for (auto& tx : txs) {
                     if (fuzzed_data_provider.ConsumeBool()) tx = nullptr;
                 }
+                ipc.m_impl->m_expected_transactions = txs;
                 assert(Equal(ipc.m_client->passTransactions(txs), txs));
             },
             [&] {
                 UniValue value;
                 if (!value.read(fuzzed_data_provider.ConsumeRandomLengthString(512))) return;
+                ipc.m_impl->m_expected_univalue = value.write();
                 assert(ipc.m_client->passUniValue(value).write() == value.write());
             },
             [&] {
@@ -155,6 +160,7 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                 options.use_mempool = fuzzed_data_provider.ConsumeBool();
                 options.block_reserved_weight = fuzzed_data_provider.ConsumeIntegral<uint64_t>();
                 options.coinbase_output_max_additional_sigops = fuzzed_data_provider.ConsumeIntegral<size_t>();
+                ipc.m_impl->m_expected_create_options = options;
                 assert(Equal(ipc.m_client->passCreateOptions(options), options));
             },
             [&] {
@@ -162,6 +168,7 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                 // Use raw bits so NaN and negative timeouts are sent too.
                 options.timeout = MillisecondsDouble{std::bit_cast<double>(fuzzed_data_provider.ConsumeIntegral<uint64_t>())};
                 options.fee_threshold = fuzzed_data_provider.ConsumeIntegral<CAmount>();
+                ipc.m_impl->m_expected_wait_options = options;
                 assert(Equal(ipc.m_client->passWaitOptions(options), options));
             },
             [&] {
@@ -177,6 +184,7 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                     coinbase.required_outputs.emplace_back(fuzzed_data_provider.ConsumeIntegral<CAmount>(), CScript(script.begin(), script.end()));
                 }
                 coinbase.lock_time = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+                ipc.m_impl->m_expected_coinbase_tx = coinbase;
                 assert(Equal(ipc.m_client->passCoinbaseTx(coinbase), coinbase));
             });
     }
