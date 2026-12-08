@@ -14,6 +14,7 @@
 #ifdef WIN32
 #include <compat/compat.h>
 #include <util/check.h>
+#include <util/fs.h>
 #include <windows.h>
 #else
 #include <sys/stat.h>
@@ -43,10 +44,53 @@ std::string ShellEscape(const std::string& arg)
 #endif
 
 #if HAVE_SYSTEM
+#ifdef WIN32
+namespace {
+int RunCommandWindows(const std::string& strCommand)
+{
+    // Convert the UTF-8 command to UTF-16 with the same helper used for paths.
+    const std::wstring command{fs::PathFromString(strCommand).wstring()};
+
+    // Run the command through the same interpreter the C runtime's system()
+    // uses, but create the child with bInheritHandles=FALSE. With the default
+    // (TRUE) the child inherits every inheritable handle held by bitcoind,
+    // including the debug.log file handle, and Windows refuses to delete those
+    // files until the child exits. See issue #28529.
+    wchar_t comspec[MAX_PATH];
+    const DWORD comspec_len{GetEnvironmentVariableW(L"ComSpec", comspec, MAX_PATH)};
+    const std::wstring interpreter{comspec_len > 0 && comspec_len < MAX_PATH
+                                       ? std::wstring(comspec, comspec_len)
+                                       : std::wstring(L"cmd.exe")};
+
+    std::wstring cmdline{L"\"" + interpreter + L"\" /c " + command};
+
+    STARTUPINFOW startup_info{};
+    startup_info.cb = sizeof(startup_info);
+    PROCESS_INFORMATION process_info{};
+
+    if (!CreateProcessW(/*lpApplicationName=*/nullptr, cmdline.data(), nullptr, nullptr, /*bInheritHandles=*/FALSE,
+                        /*dwCreationFlags=*/0, /*lpEnvironment=*/nullptr, /*lpCurrentDirectory=*/nullptr,
+                        &startup_info, &process_info)) {
+        return -1;
+    }
+    CloseHandle(process_info.hThread);
+    WaitForSingleObject(process_info.hProcess, INFINITE);
+    DWORD exit_code{0};
+    const BOOL got_exit_code{GetExitCodeProcess(process_info.hProcess, &exit_code)};
+    CloseHandle(process_info.hProcess);
+    return got_exit_code ? static_cast<int>(exit_code) : -1;
+}
+} // namespace
+#endif
+
 void runCommand(const std::string& strCommand)
 {
     if (strCommand.empty()) return;
+#ifdef WIN32
+    int nErr = RunCommandWindows(strCommand);
+#else
     int nErr = ::system(strCommand.c_str());
+#endif
     if (nErr) {
         LogWarning("runCommand error: system(%s) returned %d", strCommand, nErr);
     }
