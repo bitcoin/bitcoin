@@ -51,6 +51,16 @@ size_t CCoinsViewCache::DynamicMemoryUsage() const {
         (m_spents_view ? m_spents_view->DynamicMemoryUsage() : 0);
 }
 
+size_t CCoinsViewCache::UsedMemoryUsage() const
+{
+    // The node layout is implementation defined; assume a next pointer and no cached hash.
+    constexpr size_t node_bytes{sizeof(CoinsCachePair) + sizeof(void*)};
+    return cacheCoins.size() * node_bytes +
+        memusage::MallocUsage(sizeof(void*) * cacheCoins.bucket_count()) +
+        cachedCoinsUsage +
+        (m_spents_view ? m_spents_view->DynamicMemoryUsage() : 0);
+}
+
 size_t CCoinsViewCache::GetDirtyCount() const noexcept
 {
     return m_dirty_count + (m_spents_view ? m_spents_view->Size() : 0);
