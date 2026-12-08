@@ -138,8 +138,8 @@ the `CookieAuthFile` specified in the Tor configuration. In some cases this is
 preconfigured and the creation of an onion service is automatic. Don't forget to
 use the `-debug=tor` bitcoind configuration option to enable Tor debug logging.
 
-If a permissions problem is seen in the debug log, e.g. `tor: Authentication
-cookie /run/tor/control.authcookie could not be opened (check permissions)`, it
+If a permissions problem is seen in the debug log, e.g. `tor: could not read tor
+cookie file /run/tor/control.authcookie: open: Permission denied (13)`, it
 can be resolved by adding both the user running Tor and the user running
 bitcoind to the same Tor group and setting permissions appropriately.
 
