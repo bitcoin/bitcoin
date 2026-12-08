@@ -99,7 +99,7 @@ Limbs ToLimbs(const uint256& digest)
 }
 
 //! Most significant 64 bits of twice the difference of two digests modulo the order, give or take one.
-uint64_t ChallengePrefix(const Limbs& before, const Limbs& after)
+uint64_t ChallengePrefix(std::span<const uint64_t, 4> before, std::span<const uint64_t, 4> after)
 {
     uint64_t limbs[4];
     bool borrow{false};
@@ -399,6 +399,7 @@ Signer::Midstates Signer::Prepare(uint32_t sequence) const
 
 bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound)
 {
+    if (sorted.empty()) return false;
     // The number of values below this one, by a binary search that multiplies where it would branch.
     const uint64_t* base{sorted.data()};
     for (size_t size{sorted.size()}; size > 1;) {
@@ -417,7 +418,7 @@ bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound)
 bool Signer::Near(uint32_t position, uint64_t prefix) const
 {
     // Which half a binary search goes on in depends on the secret scalars and is as good as random, so a branch
-    // would be mispredicted every other time, and how long the search takes would tell about the scalars.
+    // would be mispredicted every other time.
     return NearAny(m_prefixes, prefix, m_ranges[position].coarse);
 }
 
@@ -433,17 +434,24 @@ std::pair<Limbs, Limbs> Signer::FirstHashes(const Midstates& midstates, uint32_t
 void Signer::FirstHashes(const Midstates& midstates, std::span<const uint32_t> locktimes, std::span<Limbs> before, std::span<Limbs> after) const
 {
     Assert(m_hasher && locktimes.size() == m_hasher->lanes && before.size() == locktimes.size() && after.size() == locktimes.size());
-    m_hasher->hash(midstates.tails[0], locktimes.data(), before.data()->data());
-    m_hasher->hash(midstates.tails[1], locktimes.data(), after.data()->data());
+    std::array<uint64_t, 4 * prefilter::MAX_LANES> limbs;
+    for (const auto& [tail, digests] : {std::pair{&midstates.tails[0], before}, std::pair{&midstates.tails[1], after}}) {
+        m_hasher->hash(*tail, locktimes.data(), limbs.data());
+        for (size_t i{0}; i < digests.size(); ++i) std::copy_n(limbs.begin() + 4 * i, 4, digests[i].begin());
+    }
 }
 
 void Signer::Prefilter(const Midstates& midstates, std::span<const uint32_t> locktimes, std::span<bool> may_solve) const
 {
-    std::array<Limbs, prefilter::MAX_LANES> before, after;
+    // A hasher writes the four limbs of every digest one after the other.
+    std::array<uint64_t, 4 * prefilter::MAX_LANES> before, after;
     const size_t lanes{locktimes.size()};
-    Assert(lanes <= prefilter::MAX_LANES && may_solve.size() == lanes);
-    FirstHashes(midstates, locktimes, std::span{before}.first(lanes), std::span{after}.first(lanes));
-    for (size_t i{0}; i < lanes; ++i) may_solve[i] = Near(0, ChallengePrefix(before[i], after[i]));
+    Assert(m_hasher && lanes == m_hasher->lanes && lanes <= prefilter::MAX_LANES && may_solve.size() == lanes);
+    m_hasher->hash(midstates.tails[0], locktimes.data(), before.data());
+    m_hasher->hash(midstates.tails[1], locktimes.data(), after.data());
+    for (size_t i{0}; i < lanes; ++i) {
+        may_solve[i] = Near(0, ChallengePrefix(std::span{before}.subspan(4 * i).first<4>(), std::span{after}.subspan(4 * i).first<4>()));
+    }
 }
 
 bool Signer::CheckHasher() const
