@@ -5,7 +5,7 @@
 '''
 Script to generate list of seed nodes for kernel/chainparams.cpp.
 
-This script expects three text files in the directory that is passed as an
+This script expects the following text files in the directory that is passed as an
 argument:
 
     nodes_main.txt

@@ -3,7 +3,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #
-# Generate seeds.txt from Pieter's DNS seeder
+# Filter script for generated seeds.txt from https://github.com/sipa/bitcoin-seeder
 #
 
 import argparse
