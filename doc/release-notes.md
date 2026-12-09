@@ -3,8 +3,8 @@
 This is a new patch version release. It stops a masternode from casting extra
 governance votes once `v24` is active, fixes several denial-of-service issues
 in the InstantSend, CoinJoin, governance, DKG and peer connection code,
-tightens two ChainLock checks in block validation, and fixes two crashes in
-the GUI.
+tightens two ChainLock checks in block validation, and fixes a node abort and
+two crashes in the GUI.
 
 Like v24.0.0 to v24.0.5, this release carries the `v24` network upgrade (hard
 fork), which is **mandatory** for all nodes: every node must run v24.0.0 or
@@ -117,6 +117,12 @@ could be used to disturb a node or a quorum.
   could leave a full masternode unable to accept connections from its quorum
   peers. A masternode also closes an evicted connection at once, so a burst of
   new connections no longer evicts more peers than it replaces.
+
+## Masternode list database
+
+- Fixed a node aborting with `EvoDB list diff mismatch` when it connects a
+  block for the second time, for example after `invalidateblock`. After a
+  restart such a node aborted again on every start. (#8362)
 
 ## GUI
 
