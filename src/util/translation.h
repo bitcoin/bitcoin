@@ -72,7 +72,10 @@ template <unsigned num_params>
 struct BilingualFmt {
     const ConstevalFormatString<num_params> original;
     TranslatedLiteral lit;
-    consteval BilingualFmt(TranslatedLiteral l) : original{l.original}, lit{l} {}
+    consteval BilingualFmt(TranslatedLiteral l) : original{l.original}, lit{l}
+    {
+        if constexpr (num_params == 0) throw "Format string has no arguments, use the translated string directly";
+    }
 };
 } // namespace util
 
