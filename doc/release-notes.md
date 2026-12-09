@@ -1,23 +1,26 @@
-# Dash Core version v24.0.5
+# Dash Core version v24.0.6
 
-This is a new patch version release. It changes how nodes treat transactions
-with an InstantSend lock when the mempool is full, makes an InstantSend lock
-cost more as locked transactions fill the mempool, and raises the default
-mempool size limit.
+This is a new patch version release. It stops a masternode from casting extra
+governance votes once `v24` is active, fixes several denial-of-service issues
+in the InstantSend, CoinJoin, governance, DKG and peer connection code,
+tightens two ChainLock checks in block validation, and fixes two crashes in
+the GUI.
 
-Like v24.0.0 to v24.0.3, this release carries the `v24` network upgrade (hard
+Like v24.0.0 to v24.0.5, this release carries the `v24` network upgrade (hard
 fork), which is **mandatory** for all nodes: every node must run v24.0.0 or
-later before the hard fork activates. Upgrading to v24.0.5 is recommended for
-all nodes, and strongly recommended for masternodes, miners, exchanges and
-payment processors. There is no v24.0.4 release: v24.0.5 takes its place. The
+later before the hard fork activates. Upgrading to v24.0.6 is strongly
+recommended for all nodes. Masternodes, miners and nodes that follow
+governance should upgrade before `v24` activates (see "Governance" below). The
 upgrade itself and everything else introduced in v24 are described in the
 [v24.0.0 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.0.md),
 the fixes for `v24` activation in the
 [v24.0.1 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.1.md),
 the memory leak fix in the
 [v24.0.2 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.2.md),
-and further fixes in the
-[v24.0.3 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.3.md).
+further fixes in the
+[v24.0.3 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.3.md),
+and the changes to InstantSend locks in a full mempool in the
+[v24.0.5 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.5.md).
 
 Please report bugs using the issue tracker at GitHub:
 
@@ -32,21 +35,21 @@ shut down (which might take a few minutes for older versions), then run the
 installer (on Windows) or just copy over /Applications/Dash-Qt (on Mac) or
 dashd/dash-qt (on Linux).
 
-Upgrading from v24.0.0, v24.0.1, v24.0.2 or v24.0.3 needs no further steps,
-with one exception: a masternode that sets `-maxmempool` below 500 refuses to
-start (see "Mempool size limit" below). Remove the setting or raise it to at
-least 500 before upgrading. If you are upgrading from v23.1.x or older, read
-"How to Upgrade" in the
+Upgrading from v24.0.5 needs no further steps. Upgrading from v24.0.0,
+v24.0.1, v24.0.2 or v24.0.3 needs none either, with one exception: a
+masternode that sets `-maxmempool` below 500 refuses to start since v24.0.5.
+Remove the setting or raise it to at least 500 before upgrading. If you are
+upgrading from v23.1.x or older, read "How to Upgrade" in the
 [v24.0.0 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.0.md)
 first: the first start migrates the address, spent and timestamp indexes, and
 some settings changed.
 
 ## Downgrade warning
 
-### Downgrade to v24.0.0, v24.0.1, v24.0.2 or v24.0.3
+### Downgrade to v24.0.0, v24.0.1, v24.0.2, v24.0.3 or v24.0.5
 
-Downgrading to v24.0.0, v24.0.1, v24.0.2 or v24.0.3 is possible and needs no
-special steps.
+Downgrading to v24.0.0, v24.0.1, v24.0.2, v24.0.3 or v24.0.5 is possible and
+needs no special steps.
 
 ### Downgrade to a version < v24.0.0
 
@@ -56,96 +59,80 @@ activation has caveats. See "Downgrade warning" in the
 
 # Release Notes
 
-## InstantSend-locked transactions in a full mempool
+## Governance
 
-- A node now keeps a transaction with an InstantSend lock in its mempool when
-  the mempool is full, along with the unconfirmed transactions it spends from.
-  Previously a full mempool evicted transactions by feerate alone, so it could
-  evict a locked transaction, and the node then dropped the lock as well.
-  (#8199)
-- A node now keeps an InstantSend lock when its transaction leaves the mempool
-  for any reason. The lock stays until the transaction is ChainLocked or a
-  conflicting transaction is. A second lock on an input that already has one
-  is not stored. (#8199)
-- A transaction whose InstantSend lock is already known is accepted below the
-  mempool's rolling minimum feerate. The minimum relay fee still applies.
-  (#8199)
-- Because locked transactions are no longer evicted, the mempool can grow past
-  `-maxmempool` when locked transactions alone need more room. To bound this,
-  a masternode stops signing InstantSend locks for unconfirmed transactions
-  while locked transactions take up more than 250 MB of its mempool (half of
-  the default `-maxmempool`, or half of its own limit if that is lower).
-  Transactions left out are locked once they are mined. ChainLocks are not
-  affected. While the mempool holds a large backlog of locked transactions,
-  new transactions may therefore get their InstantSend lock only when they
-  are mined. (#8199)
-- A lock that a node dropped before it was upgraded is not recovered by the
-  upgrade.
+- A masternode can no longer vote with anything but its own collateral. Once
+  `v24` is active, a masternode can register Tor, I2P and domain addresses.
+  Such an address could be passed off as a collateral outpoint of that
+  masternode, which let it cast one more governance vote for each such
+  address and sign superblock triggers under that outpoint. Votes and
+  triggers are now accepted only for the outpoint that is the masternode's
+  collateral.
+- v24.0.0 to v24.0.5 still accept and relay such votes once `v24` is active,
+  and they count them. Masternodes, miners and nodes that follow governance
+  should therefore run v24.0.6 before `v24` activates. A v24.0.6 node ignores
+  these votes when an older node relays them and does not penalize that node.
+- The limit on how many superblock triggers a masternode may create now also
+  applies while a node is still syncing governance data.
+- A superblock trigger for an invalid height, or for a height more than two
+  superblock cycles ahead, is rejected on every network. A trigger that has
+  expired is no longer stored.
+- Syncing governance data at startup now takes at most five minutes. A node
+  that has not received everything by then finishes the sync and keeps
+  requesting the remaining votes afterwards, as it already did when a sync
+  stalled.
 
-## Mempool size limit
+## ChainLocks
 
-- The default `-maxmempool` is now 500 MB, up from 300 MB. Unused mempool
-  memory is shared with the UTXO cache, so a node running with the defaults
-  can use up to 200 MB more memory than before. A node that is short on memory
-  can set `-maxmempool` lower, unless it is a masternode.
-- Masternodes must not use a stricter relay policy than the default, and that
-  check follows the new default: a masternode started with `-maxmempool` below
-  500 refuses to start.
+- A block's coinbase names the best ChainLock its miner knew. A node that knows
+  a ChainLock for the same height skips verifying that signature again; it now
+  does so only if its own ChainLock is for the same block, not merely for the
+  same height.
+- A node skips checking the payments of a superblock that a ChainLock covers.
+  It now skips them only for the blocks on the ChainLocked chain, no longer for
+  every block at or below the ChainLocked height.
+- Both changes make a node check what a node without that ChainLock already
+  checks. No valid block is rejected.
 
-## InstantSend lock fee
+## Denial-of-service fixes
 
-- Relay and mempool acceptance do not change: a transaction has to pay the
-  minimum relay fee and, while a mempool is full, that mempool's rolling
-  minimum fee, and unlocked transactions paying little are still the first to
-  be evicted from a full mempool. What changes is which unconfirmed
-  transactions masternodes lock: as locked transactions take up more of a
-  masternode's mempool, it signs locks only for transactions paying a higher
-  feerate.
+These issues do not affect consensus rules or put funds at risk, but each one
+could be used to disturb a node or a quorum.
 
-  | Locked transactions in the mempool | Feerate needed for a lock |
-  |---|---|
-  | below 24 MB | the minimum relay fee (1 duff/B by default) |
-  | from 24 MB | 2 times that |
-  | from 48 MB | 4 times |
-  | from 72 MB | 8 times |
-  | from 96 MB | 16 times |
-  | from 120 MB | 32 times |
-  | from 144 MB | 64 times |
-  | from 168 MB | 128 times |
-  | from 192 MB | 256 times |
-  | from 216 MB | 512 times |
-  | from 240 MB | 1024 times |
+- InstantSend locks waiting for signature verification are now limited to
+  16 MiB in total. The limit was 1024 locks before, and a lock for a
+  transaction with very many inputs is large, so a peer could make a node hold
+  close to 2 GB of unverified locks.
+- A CoinJoin collateral must now have exactly one input and one output, which
+  is what every wallet creates. A masternode looked up every input of a
+  collateral it was sent, so a peer could stall it with a collateral that had
+  tens of thousands of inputs.
+- A member of a DKG that sent no contribution can no longer get other members
+  excluded from the quorum by complaining about them. One such member could
+  make a DKG fail.
+- An active masternode briefly protects new inbound connections from eviction
+  so that another masternode has time to authenticate. That protection is now
+  limited to 2 connections per network group and 16 in total, and to at most a
+  quarter of the inbound slots. Without a limit, a flood of idle connections
+  could leave a full masternode unable to accept connections from its quorum
+  peers. A masternode also closes an evicted connection at once, so a burst of
+  new connections no longer evicts more peers than it replaces.
 
-  Above 250 MB of locked transactions, no locks are signed until they are
-  mined, as described above.
-- A transaction left out is still locked once it is mined, and it is locked
-  earlier if it pays enough once blocks have lowered the feerate needed. As
-  before, miners include a transaction without a lock only once they have
-  known it for ten minutes.
-- Fee deltas count, and a CoinJoin mixing transaction carries one of 0.1 DASH,
-  so mixing transactions are locked as before until locked transactions take
-  up 216 MB. From there the largest ones (above about 19 kB, and above about
-  9 kB from 240 MB) are left out too. Asset unlocks, whose fee Platform sets,
-  are locked whatever they pay.
-- `getmempoolinfo` has a new field, `instantsendminfee`: the feerate a
-  masternode with this mempool needs for a lock. A wallet that wants a payment
-  locked while many locked transactions wait to be mined should pay at least
-  that. The field stays at 1024 times the minimum relay fee above 250 MB of
-  locked transactions, where paying it no longer gets a lock before the
-  transaction is mined. Wallet fee estimation does not change.
-- A transaction whose input a quorum has already locked to it is accepted
-  below the rolling minimum fee, as a transaction with a known InstantSend
-  lock already is.
+## GUI
 
-## Wallet
+- Fixed a crash on shutdown while blocks are still being connected. (#8369)
+- Fixed a crash in the transaction list when a transaction with many wallet
+  outputs arrives while the wallet is syncing. (#8311)
+- On macOS, context menus in the Light and Dark themes no longer show light
+  pixels outside their rounded corners. (#8239)
 
-- Migrating a large legacy wallet to a descriptor wallet with `migratewallet`
-  or the GUI "Migrate Wallet" action is much faster. Wallets with many non-HD
-  keys or a long transaction history could take hours on earlier v24.0
-  releases and now finish in seconds to minutes. Descriptor wallets with many
-  descriptors also detect their transactions faster. (#8294)
+## Startup
 
-# v24.0.5 Change log
+- A node that synced from an empty data directory no longer scans every stored
+  masternode list on its first restart. Near the chain tip that scan took
+  minutes. `-forceevodbrepair` still runs it. (#8316)
+
+# v24.0.6 Change log
 
 See detailed [set of changes][set-of-changes].
 
@@ -153,6 +140,7 @@ See detailed [set of changes][set-of-changes].
 
 Thanks to everyone who directly contributed to this release:
 
+- Dmitriy Korniychuk
 - Konstantin Akimov
 - PastaPastaPasta
 
@@ -162,6 +150,7 @@ As well as everyone that submitted issues and reviewed pull requests.
 
 These releases are considered obsolete. Old release notes can be found here:
 
+- [v24.0.5](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.5.md) released Dec/3/2026
 - [v24.0.3](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.3.md) released Nov/23/2026
 - [v24.0.2](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.2.md) released Nov/14/2026
 - [v24.0.1](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.1.md) released Nov/13/2026
@@ -234,4 +223,4 @@ These releases are considered obsolete. Old release notes can be found here:
 - [v0.10.x](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-0.10.0.md) released Sep/25/2014
 - [v0.9.x](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-0.9.0.md) released Mar/13/2014
 
-[set-of-changes]: https://github.com/dashpay/dash/compare/v24.0.3...dashpay:v24.0.5
+[set-of-changes]: https://github.com/dashpay/dash/compare/v24.0.5...dashpay:v24.0.6
