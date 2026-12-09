@@ -154,7 +154,7 @@ jobs:
 
       - name: Install Homebrew packages
         env:
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 # Possibly faster installs and less dependency install conflicts
         run: |
           # A workaround for "The `brew link` step did not complete successfully" error.
           brew install --quiet python@3 || brew link --overwrite python@3
@@ -472,6 +472,11 @@ jobs:
       - *ANNOTATION_PR_NUMBER
 
       - *CHECKOUT_FROZEN
+
+      - name: Install uv
+        env:
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 # Possibly faster installs and less dependency install conflicts
+        run: brew install --quiet uv
 
       - name: Download macOS arm64 binaries
         uses: actions/download-artifact@v8
