@@ -330,6 +330,21 @@ BOOST_AUTO_TEST_CASE(psbt_merge_only_same_version)
     BOOST_CHECK(!psbt_v2.Merge(psbt_v0));
 }
 
+BOOST_AUTO_TEST_CASE(psbt_unsigned_txid)
+{
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+    PartiallySignedTransaction psbt(mtx, /*version=*/2);
+    const std::optional<Txid> unique_id{psbt.GetUniqueID()};
+    const Txid txid{mtx.GetHash()};
+    BOOST_CHECK(psbt.GetUnsignedTxid() == txid);
+
+    // Unlike the unique ID, the txid commits to input sequences
+    psbt.inputs[0].sequence = CTxIn::MAX_SEQUENCE_NONFINAL;
+    BOOST_CHECK(psbt.GetUnsignedTxid() != txid);
+    BOOST_CHECK(psbt.GetUniqueID() == unique_id);
+}
+
 BOOST_AUTO_TEST_CASE(psbt_merge_fallback_locktime)
 {
     CMutableTransaction mtx;
