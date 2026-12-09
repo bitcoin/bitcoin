@@ -115,7 +115,7 @@ jobs:
     # one for the branch push and one for the pull request.
     # This can be avoided by setting SKIP_BRANCH_PUSH=true as a custom env variable
     # in Github repository settings.
-    if: ${{ vars.SKIP_BRANCH_PUSH != 'true' || github.event_name == 'pull_request' }}
+    if: &PULL_FILTER ${{ vars.SKIP_BRANCH_PUSH != 'true' || github.event_name == 'pull_request' }}
 
     timeout-minutes: 120
 
@@ -196,7 +196,7 @@ jobs:
     name: ${{ matrix.job-name }}
     runs-on: windows-2025-vs2026
 
-    if: ${{ vars.SKIP_BRANCH_PUSH != 'true' || github.event_name == 'pull_request' }}
+    if: *PULL_FILTER
 
     env:
       PYTHONUTF8: 1
@@ -306,7 +306,8 @@ jobs:
     name: 'Windows-cross to x86_64'
     needs: record-frozen-commit
     runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || 'ubuntu-latest' }}
-    if: ${{ vars.SKIP_BRANCH_PUSH != 'true' || github.event_name == 'pull_request' }}
+    if: *PULL_FILTER
+    timeout-minutes: 120
 
     env:
       FILE_ENV: './ci/test/00_setup_env_win64.sh'
@@ -315,7 +316,8 @@ jobs:
     steps:
       - *ANNOTATION_PR_NUMBER
 
-      - name: Checkout
+      - &CHECKOUT_FROZEN
+        name: Checkout
         uses: actions/checkout@v6
         with:
           ref: ${{ needs.record-frozen-commit.outputs.commit }}
@@ -357,6 +359,7 @@ jobs:
     name: 'Windows, test cross-built'
     runs-on: windows-2022
     needs: [windows-cross, record-frozen-commit]
+    timeout-minutes: 120
 
     env:
       PYTHONUTF8: 1
@@ -365,10 +368,7 @@ jobs:
     steps:
       - *ANNOTATION_PR_NUMBER
 
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.record-frozen-commit.outputs.commit }}
+      - *CHECKOUT_FROZEN
 
       - name: Download built executables
         uses: actions/download-artifact@v8
@@ -398,10 +398,104 @@ jobs:
         run: |
           py -3 .github/ci-windows-cross.py run_functional_tests
 
+  macos-cross-arm64:
+    name: 'macOS-cross to arm64'
+    needs: record-frozen-commit
+    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || 'ubuntu-latest' }}
+    if: *PULL_FILTER
+    timeout-minutes: 120
+
+    env:
+      DANGER_CI_ON_HOST_FOLDERS: 1
+      FILE_ENV: './ci/test/00_setup_env_mac_cross.sh'
+
+    steps:
+      - *ANNOTATION_PR_NUMBER
+
+      - *CHECKOUT_FROZEN
+
+      - name: Configure environment
+        uses: ./.github/actions/configure-environment
+
+      - name: Restore caches
+        id: restore-cache
+        uses: ./.github/actions/cache/restore
+        with:
+          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+
+      - name: Configure Docker
+        uses: ./.github/actions/configure-docker
+        with:
+          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+
+      - name: Clear unnecessary files
+        if: ${{ github.repository != 'bitcoin/bitcoin' }} # Only needed on GHA runners
+        uses: ./.github/actions/clear-files
+
+      - name: CI script
+        run: ./ci/test_run_all.sh
+
+      - name: Save caches
+        uses: ./.github/actions/cache/save
+        with:
+          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+
+      - name: Archive macOS arm64 binaries
+        run: |
+          tar -cf macos-arm64-binaries.tar \
+            --directory="${BASE_BUILD_DIR}" \
+            --exclude='bin/fuzz' \
+            bin \
+            lib/libbitcoinkernel.dylib \
+            src/secp256k1/bin \
+            src/univalue/object \
+            src/univalue/unitester \
+            test/config.ini
+
+      - name: Upload macOS arm64 binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64-binaries-${{ github.run_id }}
+          path: macos-arm64-binaries.tar
+          if-no-files-found: error
+
+  macos-cross-arm64-native:
+    name: 'macOS arm64, test cross-built'
+    needs: [macos-cross-arm64, record-frozen-commit]
+    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-macos-26-arm64-6x' || 'macos-26' }}
+    timeout-minutes: 120
+
+    env:
+      TEST_RUNNER_TIMEOUT_FACTOR: 40
+
+    steps:
+      - *ANNOTATION_PR_NUMBER
+
+      - *CHECKOUT_FROZEN
+
+      - name: Download macOS arm64 binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-arm64-binaries-${{ github.run_id }}
+
+      - name: Unpack cross-built binaries
+        run: python3 .github/ci-macos-cross.py unpack_binaries
+
+      - name: Prepare macOS test environment
+        run: python3 .github/ci-macos-cross.py prepare_tests
+
+      - name: Run unit tests
+        run: python3 .github/ci-macos-cross.py run_unit_tests
+
+      - name: Run functional tests
+        env:
+          TEST_RUNNER_EXTRA: "--timeout-factor=${{ env.TEST_RUNNER_TIMEOUT_FACTOR }} ${{ case(github.event_name == 'pull_request', '', '--extended') }}"
+        run: python3 .github/ci-macos-cross.py run_functional_tests
+
   ci-matrix:
     name: ${{ matrix.name }}
     runs-on: ${{ github.repository == 'bitcoin/bitcoin' && matrix.warp-runner || matrix.fallback-runner }}
-    if: ${{ vars.SKIP_BRANCH_PUSH != 'true' || github.event_name == 'pull_request' }}
+    if: *PULL_FILTER
     timeout-minutes: ${{ matrix.timeout-minutes }}
 
     env:
@@ -434,12 +528,6 @@ jobs:
             fallback-runner: 'ubuntu-24.04'
             timeout-minutes: 120
             file-env: './ci/test/00_setup_env_native_asan.sh'
-
-          - name: 'macOS-cross to arm64'
-            warp-runner: 'warp-ubuntu-latest-x64-4x'
-            fallback-runner: 'ubuntu-latest'
-            timeout-minutes: 120
-            file-env: './ci/test/00_setup_env_mac_cross.sh'
 
           - name: 'macOS-cross to x86_64'
             warp-runner: 'warp-ubuntu-latest-x64-4x'
@@ -570,7 +658,7 @@ jobs:
   lint:
     name: 'lint'
     runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-2x' || 'ubuntu-latest' }}
-    if: ${{ vars.SKIP_BRANCH_PUSH != 'true' || github.event_name == 'pull_request' }}
+    if: *PULL_FILTER
     timeout-minutes: 20
     env:
       CONTAINER_NAME: "bitcoin-linter"
