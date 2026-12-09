@@ -393,7 +393,8 @@ bool CGovernanceObject::ProcessVote(CMasternodeMetaMan& mn_metaman, bool fRateCh
     if (!dmn) {
         std::string msg{strprintf("CGovernanceObject::%s -- Masternode %s not found", __func__,
             vote.GetMasternodeOutpoint().ToStringShort())};
-        exception = CGovernanceException(msg, GOVERNANCE_EXCEPTION_PERMANENT_ERROR, 20);
+        const int penalty{tip_mn_list.IsCollateralAlias(vote.GetMasternodeOutpoint()) ? 0 : 20};
+        exception = CGovernanceException(msg, GOVERNANCE_EXCEPTION_PERMANENT_ERROR, penalty);
         return false;
     }
 

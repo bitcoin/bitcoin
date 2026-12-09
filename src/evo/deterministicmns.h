@@ -374,6 +374,13 @@ public:
     {
         return GetUniquePropertyMN(collateralOutpoint);
     }
+    //! Whether the outpoint reaches a masternode only through such a netInfo entry. Nodes before
+    //! v24.0.6 take it for that masternode's collateral, so they accept and relay what it signs.
+    [[nodiscard]] bool IsCollateralAlias(const COutPoint& outpoint) const
+    {
+        const auto dmn{GetUniquePropertyMN(outpoint)};
+        return dmn != nullptr && dmn->collateralOutpoint != outpoint;
+    }
     [[nodiscard]] CDeterministicMNCPtr GetMNByService(const CService& service) const;
     [[nodiscard]] CDeterministicMNCPtr GetMNByInternalId(uint64_t internalId) const;
     [[nodiscard]] CDeterministicMNCPtr GetMNPayee(gsl::not_null<const CBlockIndex*> pindexPrev) const;

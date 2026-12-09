@@ -473,18 +473,26 @@ BOOST_AUTO_TEST_CASE(netinfo_entries_cannot_vote_as_collateral)
     BOOST_REQUIRE_EQUAL(aliases.size(), 2U);
 
     CGovernanceObject proposal{MakeProposal(uint256::ONE)};
+    CGovernanceException exception;
     auto vote_from = [&](const COutPoint& outpoint) {
         CGovernanceVote vote{outpoint, proposal.GetHash(), VOTE_SIGNAL_FUNDING, VOTE_OUTCOME_YES};
         vote.SetTime(GetAdjustedTime());
         SignWithVotingKey(vote, voting_key);
-        CGovernanceException exception;
         return proposal.ProcessVote(*m_node.mn_metaman, /*fRateChecksEnabled=*/false, mn_list, vote, exception);
     };
 
     BOOST_CHECK(vote_from(dmn->collateralOutpoint));
     for (const auto& alias : aliases) {
+        // Nodes before v24.0.6 accept and relay these votes, so the relayer is not penalized.
+        BOOST_CHECK(mn_list.IsCollateralAlias(alias));
         BOOST_CHECK(!vote_from(alias));
+        BOOST_CHECK_EQUAL(exception.GetNodePenalty(), 0);
     }
+    const COutPoint unknown{uint256S("cc"), 0};
+    BOOST_CHECK(!mn_list.IsCollateralAlias(unknown));
+    BOOST_CHECK(!mn_list.IsCollateralAlias(dmn->collateralOutpoint));
+    BOOST_CHECK(!vote_from(unknown));
+    BOOST_CHECK_EQUAL(exception.GetNodePenalty(), 20);
     BOOST_CHECK_EQUAL(proposal.GetAbsoluteYesCount(mn_list, VOTE_SIGNAL_FUNDING), 1);
 }
 
