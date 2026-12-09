@@ -56,6 +56,7 @@ constexpr int MUSIG = 1 << 9; // This is a MuSig so key counts will have an extr
 constexpr int MUSIG_DERIVATION = 1 << 10; // MuSig with BIP 328 derivation from the aggregate key
 constexpr int MIXED_MUSIG = 1 << 11; // Both MuSig and normal key expressions are present
 constexpr int UNIQUE_XPUBS = 1 << 12; // Whether the xpub count should be of unique xpubs
+constexpr int BIP32_KEY = 1 << 13; // Key expression is BIP32: an xpub/xprv, or musig() of only xpubs/xprvs
 
 /** Compare two descriptors. If only one of them has a checksum, the checksum is ignored. */
 bool EqualDescriptor(std::string a, std::string b)
@@ -611,6 +612,42 @@ void CheckInferDescriptor(const std::string& script_hex, const std::string& expe
 
     std::unique_ptr<Descriptor> desc = InferDescriptor(script, provider);
     BOOST_CHECK_EQUAL(desc->ToString(), expected_desc + "#" + checksum);
+}
+
+void CheckParsePubkey(const std::string& prv, const std::string& pub, int flags, size_t expected_key_count = 1)
+{
+    FlatSigningProvider keys_priv, keys_pub;
+    std::string error;
+    const auto parse_priv{ParsePubkey(prv, keys_priv, error)};
+    BOOST_REQUIRE_MESSAGE(parse_priv.size() == 1, prv + ": " + error);
+    const auto parse_pub{ParsePubkey(pub, keys_pub, error)};
+    BOOST_REQUIRE_MESSAGE(parse_pub.size() == 1, pub + ": " + error);
+
+    // Private keys are extracted from the private version but not the public one
+    BOOST_CHECK_EQUAL(keys_priv.keys.empty(), prv == pub);
+    BOOST_CHECK(keys_pub.keys.empty());
+
+    for (const PubkeyProvider* p : {parse_priv.front().get(), parse_pub.front().get()}) {
+        BOOST_CHECK_EQUAL(p->ToString(PubkeyProvider::StringType::PUBLIC), pub);
+        BOOST_CHECK_EQUAL(p->IsRange(), (flags & RANGE) != 0);
+        BOOST_CHECK_EQUAL(p->IsBIP32(), (flags & BIP32_KEY) != 0);
+        BOOST_CHECK_EQUAL(p->GetKeyCount(), expected_key_count);
+    }
+
+    if (prv != pub) {
+        std::string prv_str;
+        BOOST_CHECK(parse_priv.front()->ToPrivateString(keys_priv, prv_str));
+        BOOST_CHECK_EQUAL(prv_str, prv);
+    }
+}
+
+void CheckUnparsablePubkey(const std::string& expr, const std::string& expected_error)
+{
+    FlatSigningProvider keys;
+    std::string error;
+    BOOST_CHECK_MESSAGE(ParsePubkey(expr, keys, error).empty(), expr);
+    BOOST_CHECK(keys.keys.empty());
+    BOOST_CHECK_EQUAL(error, expected_error);
 }
 
 }
@@ -1315,6 +1352,7 @@ BOOST_AUTO_TEST_CASE(descriptor_test)
     CheckUnparsable("tr(musig(xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc/<0;1>,xpub68NZiKmJWnxxS6aaHmn81bvJeTESw724CRDs6HbuccFQN9Ku14VQrADWgqbhhTHBaohPX4CjNLf9fq9MYo6oDaPPLPxSb7gwQN3ih19Zm4Y/<2;3>)/<3;4>)","tr(musig(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL/<0;1>,xpub68NZiKmJWnxxS6aaHmn81bvJeTESw724CRDs6HbuccFQN9Ku14VQrADWgqbhhTHBaohPX4CjNLf9fq9MYo6oDaPPLPxSb7gwQN3ih19Zm4Y/<2;3>)/<3;4>)", "tr(): musig(): Cannot have multipath participant keys if musig() is also multipath");
     CheckUnparsable("tr(musig()/0)", "tr(musig()/0)", "tr(): musig(): Must contain key expressions");
     CheckUnparsable("tr(musig(xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc/*,xpub68NZiKmJWnxxS6aaHmn81bvJeTESw724CRDs6HbuccFQN9Ku14VQrADWgqbhhTHBaohPX4CjNLf9fq9MYo6oDaPPLPxSb7gwQN3ih19Zm4Y/*)/0)","tr(musig(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL/*,xpub68NZiKmJWnxxS6aaHmn81bvJeTESw724CRDs6HbuccFQN9Ku14VQrADWgqbhhTHBaohPX4CjNLf9fq9MYo6oDaPPLPxSb7gwQN3ih19Zm4Y/*)/0)", "tr(): musig(): Cannot have ranged participant keys if musig() also has derivation");
+    CheckUnparsable("","rawtr(musig(02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9,03dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659)unexpected_chars)","rawtr(): Unexpected characters after musig() expression");
 
     // Fuzzer crash test cases
     CheckUnparsable("pk(musig(dd}uue/00/)k(", "pk(musig(dd}uue/00/)k(", "'pk(musig(dd}uue/00/)k(' is not a valid descriptor function");
@@ -1369,6 +1407,77 @@ BOOST_AUTO_TEST_CASE(descriptor_test)
     CheckUnparsable("sh(rawtr(L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1))", "sh(rawtr(03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd))", "Can only have rawtr at top level");
     // raw() is not allowed inside sh()
     CheckUnparsable("sh(raw(00))", "sh(raw(00))", "Can only have raw() at top level");
+}
+
+BOOST_AUTO_TEST_CASE(parse_pubkey_extended_keys)
+{
+    const std::string xpub{"xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL"};
+    const std::string xprv{"xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc"};
+    const std::string ranged{"[deadbeef/0h/0h/0]" + xpub + "/0/*"};
+
+    CheckParsePubkey(xprv, xpub, BIP32_KEY);
+    CheckParsePubkey(ranged, ranged, BIP32_KEY | RANGE);
+
+    FlatSigningProvider keys;
+    std::string error;
+    const auto with_origin{ParsePubkey(ranged, keys, error)};
+    BOOST_REQUIRE_MESSAGE(with_origin.size() == 1, error);
+    const auto info{with_origin.front()->GetOriginInfo()};
+    BOOST_REQUIRE(info.has_value());
+    BOOST_CHECK_EQUAL(HexStr(info->fingerprint), "deadbeef");
+    BOOST_CHECK(info->path == std::vector<uint32_t>({0x80000000, 0x80000000, 0}));
+
+    const auto bare{ParsePubkey(xpub, keys, error)};
+    BOOST_REQUIRE_MESSAGE(bare.size() == 1, error);
+    BOOST_CHECK(!bare.front()->GetOriginInfo().has_value());
+}
+
+BOOST_AUTO_TEST_CASE(parse_pubkey_raw_keys)
+{
+    const std::string pubkey{"03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd"};
+    const std::string xonly{"a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd"};
+    const std::string wif{"L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1"};
+    const std::string pubkey_with_origin{"[deadbeef/0h/0h/0]" + pubkey};
+
+    CheckParsePubkey(pubkey, pubkey, DEFAULT);
+    CheckParsePubkey(xonly, xonly, DEFAULT);
+    CheckParsePubkey(wif, xonly, DEFAULT); // P2TR key rules serialize WIF keys as x-only
+    CheckParsePubkey(pubkey_with_origin, pubkey_with_origin, DEFAULT);
+}
+
+BOOST_AUTO_TEST_CASE(parse_pubkey_musig)
+{
+    const std::string xpub{"xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL"};
+    const std::string xpub2{"xpub68NZiKmJWnxxS6aaHmn81bvJeTESw724CRDs6HbuccFQN9Ku14VQrADWgqbhhTHBaohPX4CjNLf9fq9MYo6oDaPPLPxSb7gwQN3ih19Zm4Y"};
+    const std::string pubkey{"03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd"};
+    const std::string musig{"musig(" + xpub + "," + xpub2 + ")"};
+    const std::string mixed_musig{"musig(" + xpub + "," + pubkey + ")"};
+
+    CheckParsePubkey(musig, musig, BIP32_KEY, /*expected_key_count=*/3);
+    CheckParsePubkey(mixed_musig, mixed_musig, DEFAULT, /*expected_key_count=*/3);
+}
+
+BOOST_AUTO_TEST_CASE(parse_pubkey_multipath)
+{
+    const std::string xpub_with_origin{"[deadbeef/0h/0h/0]xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL"};
+
+    FlatSigningProvider keys;
+    std::string error;
+    const auto providers{ParsePubkey(xpub_with_origin + "/<0;1>/*", keys, error)};
+    BOOST_REQUIRE_MESSAGE(providers.size() == 2, error);
+    BOOST_CHECK(keys.keys.empty());
+    for (size_t i = 0; i < providers.size(); ++i) {
+        BOOST_CHECK(providers[i]->IsBIP32());
+        BOOST_CHECK(providers[i]->IsRange());
+        BOOST_CHECK_EQUAL(providers[i]->ToString(PubkeyProvider::StringType::PUBLIC), xpub_with_origin + strprintf("/%d/*", i));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(parse_pubkey_invalid_keys)
+{
+    CheckUnparsablePubkey("04a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd5b8dec5235a0fa8722476c7709c02559e3aa73aa03918ba2d492eea75abea235", "Uncompressed keys are not allowed");
+    CheckUnparsablePubkey("5KYZdUEo39z3FPrtuX2QbbwGnNP5zTd7yyr2SC1j299sBCnWjss", "Uncompressed keys are not allowed");
+    CheckUnparsablePubkey("L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY2", "key 'L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY2' is not valid");
 }
 
 BOOST_AUTO_TEST_CASE(descriptor_literal_null_byte)
