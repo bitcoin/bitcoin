@@ -4,6 +4,7 @@
 
 #include <capnp/capability.h>
 #include <capnp/rpc.h>
+#include <consensus/consensus.h>
 #include <ipc/test/fuzz/ipc_fuzz.capnp.h>
 #include <ipc/test/fuzz/ipc_fuzz.capnp.proxy.h>
 #include <ipc/test/fuzz/ipc_fuzz.h>
@@ -92,7 +93,8 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
 {
     auto& ipc = *g_ipc;
     FuzzedDataProvider fuzzed_data_provider(buffer.data(), buffer.size());
-    LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 64) {
+    bool good_data{true};
+    LIMITED_WHILE (good_data && fuzzed_data_provider.ConsumeBool(), 64) {
         CallOneOf(
             fuzzed_data_provider,
             [&] {
@@ -115,6 +117,12 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
             },
             [&] {
                 CScript script{ConsumeScript(fuzzed_data_provider)};
+                // Scripts much larger than a block can exceed the capnp traversal
+                // limit, and no real caller sends one.
+                if (script.size() > MAX_BLOCK_SERIALIZED_SIZE) {
+                    good_data = false;
+                    return;
+                }
                 CScript expected{script};
                 expected << OP_NOP;
                 assert(ipc.m_client->passScript(script) == expected);
@@ -128,6 +136,10 @@ FUZZ_TARGET(ipc, .init = initialize_ipc)
                 const CMutableTransaction mutable_tx = ConsumeTransaction(fuzzed_data_provider, std::nullopt);
                 if (mutable_tx.vin.empty()) return;
                 const CTransactionRef tx = MakeTransactionRef(mutable_tx);
+                if (tx->ComputeTotalSize() > MAX_BLOCK_SERIALIZED_SIZE) {
+                    good_data = false;
+                    return;
+                }
                 assert(ipc.m_client->passTransaction(tx)->Equals(*tx));
             });
     }
