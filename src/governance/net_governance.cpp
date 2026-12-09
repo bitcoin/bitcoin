@@ -192,7 +192,8 @@ void NetGovernance::ProcessMessage(CNode& peer, const std::string& msg_type, CDa
 
         if (WITH_LOCK(::cs_main, return m_gov_manager.ProcessObject(peer.GetLogString(), nHash, govobj))) {
             WITH_LOCK(::cs_main, m_peer_manager->PeerForgetObjectRequest(CInv{MSG_GOVERNANCE_OBJECT, nHash}));
-        } else if (!m_gov_manager.GetMNManager().GetListAtChainTip().IsCollateralAlias(govobj.GetMasternodeOutpoint())) {
+        } else if (govobj.GetObjectType() != GovernanceObject::TRIGGER ||
+                   !m_gov_manager.GetMNManager().GetListAtChainTip().IsCollateralAlias(govobj.GetMasternodeOutpoint())) {
             // apply node's ban score
             m_peer_manager->PeerMisbehaving(peer.GetId(), 20);
         }
