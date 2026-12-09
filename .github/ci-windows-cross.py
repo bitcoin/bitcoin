@@ -147,6 +147,7 @@ def run_unit_tests():
         ["./bin/test_bitcoin-qt.exe"],
         # Intentionally run sequentially here, to catch test case failures caused by dirty global state from prior test cases:
         ["./bin/test_bitcoin.exe", "-l", "test_suite"],
+        ["./bin/test_kernel.exe"],
         ["./src/secp256k1/bin/exhaustive_tests.exe"],
         ["./src/secp256k1/bin/noverify_tests.exe"],
         ["./src/secp256k1/bin/tests.exe"],
