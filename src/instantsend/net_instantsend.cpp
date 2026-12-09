@@ -282,9 +282,10 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, C
         LogPrint(BCLog::INSTANTSEND, "NetInstantSend -- ISDLOCK txid=%s, islock=%s: received islock, peer=%d\n",
                  islock->txid.ToString(), hash.ToString(), from);
 
-        m_is_manager.EnqueueInstantSendLock(from, hash, std::move(islock));
-        // Enqueued locks count as AlreadyHave, no need to request them from anyone anymore.
-        WITH_LOCK(::cs_main, m_peer_manager->PeerForgetObjectRequest(CInv{MSG_ISDLOCK, hash}));
+        if (m_is_manager.EnqueueInstantSendLock(from, hash, std::move(islock))) {
+            // Enqueued locks count as AlreadyHave, no need to request them from anyone anymore.
+            WITH_LOCK(::cs_main, m_peer_manager->PeerForgetObjectRequest(CInv{MSG_ISDLOCK, hash}));
+        }
     }
 }
 

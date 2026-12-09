@@ -490,6 +490,30 @@ BOOST_AUTO_TEST_CASE(trivially_valid_input_cap)
     BOOST_CHECK(!oversized.TriviallyValid());
 }
 
+BOOST_FIXTURE_TEST_CASE(pending_lock_queue_is_bounded_in_bytes, TestingSetup)
+{
+    // A lock may pin as many inputs as fit in a block, so a limit on the number of queued locks
+    // alone lets a peer hold gigabytes of unverified locks.
+    auto& isman{*Assert(m_node.isman)};
+    const auto enqueue_largest_lock = [&](uint32_t id) {
+        auto islock{std::make_shared<instantsend::InstantSendLock>()};
+        islock->txid = uint256{static_cast<uint8_t>(id + 1)};
+        islock->inputs.assign(instantsend::InstantSendLock::MAX_INPUTS, COutPoint{islock->txid, 0});
+        const uint256 hash{islock->txid};
+        return isman.EnqueueInstantSendLock(/*from=*/0, hash, std::move(islock));
+    };
+
+    uint32_t queued{0};
+    while (queued < 64 && enqueue_largest_lock(queued)) ++queued;
+    BOOST_CHECK_GT(queued, 0U);
+    BOOST_CHECK_LE(queued * instantsend::InstantSendLock::MAX_INPUTS * sizeof(COutPoint), 16U * 1024 * 1024);
+    BOOST_CHECK(!enqueue_largest_lock(queued));
+
+    // Locks handed over for verification no longer count towards the limit
+    while (isman.FetchPendingLocks().m_pending_work) {}
+    BOOST_CHECK(enqueue_largest_lock(queued));
+}
+
 BOOST_AUTO_TEST_CASE(lock_inputs_of_asset_unlock)
 {
     // An asset unlock has no inputs; its lock pins the synthetic outpoint {DIP-27 request id, 0}
