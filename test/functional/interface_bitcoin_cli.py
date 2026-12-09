@@ -337,7 +337,7 @@ class TestBitcoinCli(BitcoinTestFramework):
             assert 'Balances' in cli_get_info_string
             for k, v in zip(wallets[1:], amounts[1:]):
                 assert_equal(Decimal(cli_get_info['Balances'][k]), v)
-            assert wallets[0] not in cli_get_info
+            assert wallets[0] not in cli_get_info['Balances']
 
             self.log.info("Test -getinfo after unloading all wallets except a non-default one returns its balance")
             self.nodes[0].unloadwallet(wallets[2])
