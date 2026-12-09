@@ -2020,4 +2020,38 @@ BOOST_AUTO_TEST_CASE(honest_session_always_covers_both_sides)
         BOOST_CHECK(counts.IsCovered());
     }
 }
+
+BOOST_FIXTURE_TEST_CASE(collateral_has_one_input_and_one_output, TestChain100Setup)
+{
+    FillableSigningProvider provider;
+    BOOST_REQUIRE(provider.AddKey(coinbaseKey));
+    const CScript p2pkh{GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()))};
+    // The first coinbase output is mature at this height, one more block matures the second
+    CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+
+    // Each one pays the collateral fee from mature coinbase outputs and passes every other check
+    const auto make_collateral = [&](size_t inputs, size_t outputs) {
+        CMutableTransaction tx;
+        CAmount value_in{0};
+        for (size_t i = 0; i < inputs; ++i) {
+            tx.vin.emplace_back(COutPoint{m_coinbase_txns[i]->GetHash(), 0});
+            value_in += m_coinbase_txns[i]->vout[0].nValue;
+        }
+        const CAmount value_out{value_in - CoinJoin::GetCollateralAmount()};
+        for (size_t i = 0; i < outputs; ++i) {
+            tx.vout.emplace_back(i == 0 ? value_out - CAmount(outputs - 1) * COIN : COIN, p2pkh);
+        }
+        for (size_t i = 0; i < inputs; ++i) {
+            BOOST_REQUIRE(SignSignature(provider, *m_coinbase_txns[i], tx, i, SIGHASH_ALL));
+        }
+        return CTransaction{tx};
+    };
+    const auto is_valid = [&](const CTransaction& tx) {
+        return CoinJoin::IsCollateralValid(*m_node.chainman, *m_node.isman, *m_node.mempool, tx);
+    };
+
+    BOOST_CHECK(is_valid(make_collateral(1, 1)));
+    BOOST_CHECK(!is_valid(make_collateral(2, 1)));
+    BOOST_CHECK(!is_valid(make_collateral(1, 2)));
+}
 BOOST_AUTO_TEST_SUITE_END()

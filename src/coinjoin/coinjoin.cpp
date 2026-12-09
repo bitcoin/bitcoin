@@ -460,13 +460,16 @@ bool ATMPIfSaneFee(ChainstateManager& chainman, const CTransactionRef& tx, bool 
 bool CoinJoin::IsCollateralValid(ChainstateManager& chainman, const llmq::CInstantSendManager& isman,
                                  const CTxMemPool& mempool, const CTransaction& txCollateral)
 {
-    if (txCollateral.vout.empty()) return false;
+    // Every wallet builds its collateral with one input and one output. Requiring that shape bounds
+    // the UTXO lookups made under cs_main for a transaction that any peer can send.
+    if (txCollateral.vin.size() != 1 || txCollateral.vout.size() != 1) return false;
     if (txCollateral.nLockTime != 0) return false;
 
     CAmount nValueIn = 0;
     CAmount nValueOut = 0;
 
     for (const auto& txout : txCollateral.vout) {
+        if (!MoneyRange(txout.nValue)) return false;
         nValueOut += txout.nValue;
 
         if (!txout.scriptPubKey.IsPayToPublicKeyHash() && !txout.scriptPubKey.IsUnspendable()) {
