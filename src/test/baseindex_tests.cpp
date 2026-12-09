@@ -340,7 +340,7 @@ BOOST_FIXTURE_TEST_CASE(index_prune_lock_target_met, PruneFlushSetup)
 
     // The same lock matters once usage exceeds the target again
     SetFirstBlockFileSize(600_MiB);
-    BOOST_CHECK_EQUAL(PruneAndCountFlushes(), 0); // TODO: Flush when pruning eligible files no longer meets the target
+    BOOST_CHECK_EQUAL(PruneAndCountFlushes(), 1);
     BOOST_CHECK(m_node.chain->haveBlockOnDisk(1));
 }
 

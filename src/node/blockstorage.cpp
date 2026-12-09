@@ -414,7 +414,7 @@ bool BlockManager::FindFilesToPrune(
              chain.GetRole(), target / 1_MiB, nCurrentUsage / 1_MiB,
              (int64_t(target) - int64_t(nCurrentUsage)) / int64_t(1_MiB),
              min_block_to_prune, last_block_can_prune, count);
-    return blocked_by_lock;
+    return blocked_by_lock && nCurrentUsage + nBuffer >= target;
 }
 
 void BlockManager::UpdatePruneLock(const std::string& name, const PruneLockInfo& lock_info) {
