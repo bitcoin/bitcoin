@@ -1,9 +1,9 @@
-v30.x Release Notes
+v30.6rc1 Release Notes
 ===================
 
-Bitcoin Core version v30.x is now available from:
+Bitcoin Core version v30.6rc1 is now available from:
 
-  <https://bitcoincore.org/bin/bitcoin-core-30.x/>
+  <https://bitcoincore.org/bin/bitcoin-core-30.6/test.rc1/>
 
 This release includes various bug fixes and performance
 improvements, as well as updated translations.
@@ -57,6 +57,7 @@ Notable changes
 
 - #37010 test: fix no-immediate-response check in p2p_orphan_handling.py
 - #37011 test: fix input check of bumped tx in wallet_spend_unconfirmed.py
+- #37172 test: fix unloaded wallet check in -getinfo test
 
 ### Doc
 
@@ -79,6 +80,7 @@ Thanks to everyone who directly contributed to this release:
 - hebasto
 - jeanpablo
 - jurraca
+- naturalflavo
 - Ryan Ofsky
 - Sebastian Falbesoner
 - Sjors Provoost
