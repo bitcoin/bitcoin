@@ -10,7 +10,7 @@ Dialog.
 There are two JSON-RPC endpoints on the server:
 
 1. `/`
-2. `/wallet/<walletname>/`
+2. `/wallet/<walletname>`
 
 ### `/` endpoint
 
@@ -18,15 +18,19 @@ This endpoint is always active.
 It can always service non-wallet requests and can service wallet requests when
 exactly one wallet is loaded.
 
-### `/wallet/<walletname>/` endpoint
+### `/wallet/<walletname>` endpoint
 
 This endpoint is only activated when the wallet component has been compiled in.
 It can service both wallet and non-wallet requests.
 It MUST be used for wallet requests when two or more wallets are loaded.
 
+Use the URL-encoded wallet name after `/wallet/`. For example, the endpoint for
+`desc-wallet` is `/wallet/desc-wallet`. A trailing slash would be treated as
+part of the wallet name.
+
 This is the endpoint used by bitcoin-cli when a `-rpcwallet=` parameter is passed in.
 
-Best practice would dictate using the `/wallet/<walletname>/` endpoint for ALL
+Best practice would dictate using the `/wallet/<walletname>` endpoint for ALL
 requests when multiple wallets are in use.
 
 ### Examples
