@@ -96,6 +96,15 @@ class LLMQDKGErrors(DashTestFramework):
         qh = self.mine_quorum(expected_contributions=3, expected_complaints=0, expected_justifications=0, expected_commitments=2, mninfos_valid=mninfos_valid)
         self.assert_member_valid(qh, self.mninfo[0].proTxHash, True)
 
+        self.log.info("Lets omit the contribution and lie about every other MN")
+        # Nobody justifies towards a member that sent no contribution, so its complaints stay open.
+        # They must not cost the other members their place in the quorum.
+        self.mninfo[0].get_node(self).quorum('dkgsimerror', 'commit-lie', 0)
+        self.mninfo[0].get_node(self).quorum('dkgsimerror', 'contribution-omit', 100)
+        self.mninfo[0].get_node(self).quorum('dkgsimerror', 'complain-lie', 100)
+        qh = self.mine_quorum(expected_contributions=2, expected_complaints=1, expected_commitments=2, mninfos_valid=mninfos_valid)
+        self.assert_member_valid(qh, self.mninfo[0].proTxHash, False)
+
     def test_qc(self):
         quorumHash = self.mine_quorum(skip_maturity=True)
         best = self.nodes[0].getbestblockhash()
