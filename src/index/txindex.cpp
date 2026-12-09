@@ -45,7 +45,15 @@ namespace {
 SipHasher13UJ ReadOrCreateTxidHasher(CDBWrapper& db)
 {
     std::pair<uint64_t, uint64_t> salt;
-    if (!db.Read(txindex::DB_TXID_HASH_SALT, salt)) {
+    const CDBWrapper::ReadStatus read{db.TryRead(txindex::DB_TXID_HASH_SALT, salt)};
+    if (!read) {
+        // Replacing an unreadable salt would make the hashed entries already in
+        // the database unreachable, so lookups would report indexed
+        // transactions as not found.
+        throw dbwrapper_error(strprintf("Unable to read the txindex hash salt (%s). Restart with -reindex to rebuild the index.",
+                                        read.error().err_msg));
+    }
+    if (!*read) {
         FastRandomContext rng{};
         salt = {rng.rand64(), rng.rand64()};
         db.Write(txindex::DB_TXID_HASH_SALT, salt, /*fSync=*/true);

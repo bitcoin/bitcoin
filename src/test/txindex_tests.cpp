@@ -21,6 +21,7 @@
 #include <script/script.h>
 #include <streams.h>
 #include <sync.h>
+#include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <test/util/validation.h>
 #include <util/byte_units.h>
@@ -254,6 +255,31 @@ BOOST_FIXTURE_TEST_CASE(txindex_legacy_fallback, TestChain100Setup)
     LookupTx(txindex, legacy_txid);
 
     StopIndex(txindex, m_node);
+}
+
+BOOST_FIXTURE_TEST_CASE(txindex_unreadable_salt, TestChain100Setup)
+{
+    const fs::path db_path{gArgs.GetDataDirNet() / "indexes" / "txindex"};
+    {
+        TxIndex txindex(interfaces::MakeChain(m_node), /*n_cache_size=*/1_MiB, /*f_memory=*/false);
+        BOOST_REQUIRE(txindex.Init());
+        txindex.Sync();
+        StopIndex(txindex, m_node);
+    }
+
+    // Overwrite the salt with a value too short to deserialize.
+    { CDBWrapper{DBParams{.path = db_path, .cache_bytes = 1_MiB}}.Write(txindex::DB_TXID_HASH_SALT, uint8_t{0}); }
+
+    // Reopening must fail rather than replace the salt, which would leave the
+    // hashed entries already written under the old salt unreachable.
+    BOOST_CHECK_EXCEPTION(TxIndex(interfaces::MakeChain(m_node), /*n_cache_size=*/1_MiB, /*f_memory=*/false),
+                          dbwrapper_error, HasReason{"Unable to read the txindex hash salt"});
+
+    // The unreadable salt is left as it was.
+    CDBWrapper db{DBParams{.path = db_path, .cache_bytes = 1_MiB}};
+    uint8_t stored_salt{1};
+    BOOST_CHECK(db.Read(txindex::DB_TXID_HASH_SALT, stored_salt));
+    BOOST_CHECK_EQUAL(stored_salt, 0);
 }
 
 BOOST_FIXTURE_TEST_CASE(txindex_locator_upgrade, TestChain100Setup)
