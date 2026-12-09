@@ -446,7 +446,7 @@ class WalletTest(BitcoinTestFramework):
         for mode in [True, False]:
             self.nodes[0]._rpc.ensure_ascii = mode
             # unicode check: Basic Multilingual Plane, Supplementary Plane respectively
-            for label in [u'рыба', u'𝅘𝅥𝅯']:
+            for label in ['рыба', '𝅘𝅥𝅯']:
                 addr = self.nodes[0].getnewaddress()
                 self.nodes[0].setlabel(addr, label)
                 test_address(self.nodes[0], addr, labels=[label])
