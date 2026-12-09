@@ -312,7 +312,7 @@ BOOST_FIXTURE_TEST_CASE(index_prune_lock_automatic, PruneFlushSetup)
     SetFirstBlockFileSize(original_size);
     BOOST_CHECK_EQUAL(PruneAndCountFlushes(), 0);
     SetFirstBlockFileSize(600_MiB);
-    BOOST_CHECK_EQUAL(PruneAndCountFlushes(), 0); // TODO: Flush again when the same lock starts blocking a new prune attempt
+    BOOST_CHECK_EQUAL(PruneAndCountFlushes(), 1);
 
     BOOST_REQUIRE(WITH_LOCK(cs_main, return m_blockman.DeletePruneLock("stuck")));
     BOOST_CHECK_EQUAL(PruneAndCountFlushes(), 1);

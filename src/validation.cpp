@@ -2824,6 +2824,8 @@ bool Chainstate::FlushStateToDisk(
                 if (m_blockman.FindFilesToPrune(setFilesToPrune, last_prune, *this, m_chainman)) {
                     fFlushForPrune = m_last_prune_lock_flush_height != last_prune;
                     m_last_prune_lock_flush_height = last_prune;
+                } else {
+                    m_last_prune_lock_flush_height.reset();
                 }
                 m_blockman.m_check_for_pruning = false;
             }
