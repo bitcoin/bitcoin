@@ -59,7 +59,7 @@ public:
         return fd;
     }
 
-    int MakeConnectedSocket() const
+    int TryConnect() const
     {
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         KJ_REQUIRE(fd >= 0);
@@ -68,7 +68,17 @@ public:
         addr.sun_family = AF_UNIX;
         KJ_REQUIRE(m_path.size() < sizeof(addr.sun_path));
         std::strncpy(addr.sun_path, m_path.c_str(), sizeof(addr.sun_path) - 1);
-        KJ_REQUIRE(connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+            close(fd);
+            return -1;
+        }
+        return fd;
+    }
+
+    int MakeConnectedSocket() const
+    {
+        int fd = TryConnect();
+        KJ_REQUIRE(fd >= 0);
         return fd;
     }
 
