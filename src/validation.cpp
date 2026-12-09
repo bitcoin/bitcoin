@@ -2821,7 +2821,10 @@ bool Chainstate::FlushStateToDisk(
             } else {
                 LOG_TIME_MILLIS_WITH_CATEGORY("find files to prune", BCLog::BENCH);
 
-                m_blockman.FindFilesToPrune(setFilesToPrune, last_prune, *this, m_chainman);
+                if (m_blockman.FindFilesToPrune(setFilesToPrune, last_prune, *this, m_chainman)) {
+                    fFlushForPrune = m_last_prune_lock_flush_height != last_prune;
+                    m_last_prune_lock_flush_height = last_prune;
+                }
                 m_blockman.m_check_for_pruning = false;
             }
             if (!setFilesToPrune.empty()) {
