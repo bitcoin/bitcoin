@@ -83,10 +83,7 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
         for node in self.nodes[:2]:
             with node.assert_debug_log([], unexpected_msgs=['flush mode=FORCE_SYNC']):
                 assert_equal(node.pruneblockchain(0), -1)
-            with node.assert_debug_log(
-                ['limited pruning to height 689'],
-                unexpected_msgs=['flush mode=FORCE_SYNC'],  # TODO: Flush before manual pruning with indexes enabled
-            ):
+            with node.assert_debug_log(['flush mode=FORCE_SYNC', 'limited pruning to height 689']):
                 pruneheight_new = node.pruneblockchain(400)
                 # the prune heights used here and below are magic numbers that are determined by the
                 # thresholds at which block files wrap, so they depend on disk serialization and default block file size.
