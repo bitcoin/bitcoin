@@ -69,9 +69,9 @@ distros, please see: https://repology.org/project/guix/versions
 
 ### Debian / Ubuntu
 
-Currently, the `guix` package is no longer present in recent Debian or Ubuntu
-repositories. Any other installation option mentioned in this document may be
-used.
+The `guix` package is not present in all recent Debian or Ubuntu releases.
+Where it is unavailable, or only an old version is packaged, any other
+installation option mentioned in this document may be used.
 
 If you previously installed `guix` via `apt`, you can remove it with:
 ```sh
@@ -200,7 +200,7 @@ the environment variables of your current shell session.
 ```sh
 # Help Guile v3.0.x find packages in /usr/local
 export GUILE_LOAD_PATH="/usr/local/share/guile/site/3.0${GUILE_LOAD_PATH:+:}$GUILE_LOAD_PATH"
-export GUILE_LOAD_COMPILED_PATH="/usr/local/lib/guile/3.0/site-ccache${GUILE_LOAD_COMPILED_PATH:+:}$GUILE_COMPILED_LOAD_PATH"
+export GUILE_LOAD_COMPILED_PATH="/usr/local/lib/guile/3.0/site-ccache${GUILE_LOAD_COMPILED_PATH:+:}$GUILE_LOAD_COMPILED_PATH"
 ```
 
 Note that these environment variables are used to check for packages during
@@ -282,26 +282,26 @@ packages in Debian at the time of writing.
 
 Start by cloning Guix:
 
-```
+```sh
 git clone https://codeberg.org/guix/guix.git
 cd guix
 ```
 
 You will likely want to build the latest release.
-At the time of writing (November 2023), the latest release was `v1.4.0`.
+At the time of writing (December 2026), the latest release was `v1.5.0`.
 
-```
+```sh
 git branch -a -l 'origin/version-*'  # check for the latest release
 git checkout <latest-release>
 ```
 
 Bootstrap the build system:
-```
+```sh
 ./bootstrap
 ```
 
 Configure with the recommended `--localstatedir` flag:
-```
+```sh
 ./configure --localstatedir=/var
 ```
 
@@ -312,13 +312,13 @@ the last paragraph of this
 details.
 
 Build Guix (this will take a while):
-```
+```sh
 make -j$(nproc)
 ```
 
 Install Guix:
 
-```
+```sh
 sudo make install
 ```
 
@@ -409,7 +409,7 @@ goes for `$HOME/.guix-profile/bin`, `guix install`, and installed packages.
 Helpfully, after a `guix pull` or `guix install`, a message will be printed like
 so:
 
-```
+```sh
 hint: Consider setting the necessary environment variables by running:
 
      GUIX_PROFILE="$HOME/.guix-profile"
@@ -568,7 +568,7 @@ checklist.
 2. `guix describe` should not print `guix describe: error: failed to determine
    origin`, but rather something like:
 
-   ```
+   ```sh
    Generation 38   Feb 22 2021 16:39:31    (current)
      guix f350df4
        repository URL: https://codeberg.org/guix/guix.git
@@ -584,7 +584,7 @@ checklist.
 
 When you see a build failure like below:
 
-```
+```sh
 building /gnu/store/...-foo-3.6.12.drv...
 / 'check' phasenote: keeping build directory `/tmp/guix-build-foo-3.6.12.drv-0'
 builder for `/gnu/store/...-foo-3.6.12.drv' failed with exit code 1
@@ -697,14 +697,14 @@ start over.
 
    You may check for relevant users and groups using:
 
-   ```
+   ```sh
    getent passwd | grep guix
    getent group | grep guix
    ```
 
    Then, you may remove users and groups using:
 
-   ```
+   ```sh
    sudo userdel <user>
    sudo groupdel <group>
    ```
