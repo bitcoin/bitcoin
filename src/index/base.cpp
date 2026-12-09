@@ -480,11 +480,7 @@ void BaseIndex::SetBestBlockIndex(const CBlockIndex* block)
 {
     assert(!m_chainstate->m_blockman.IsPruneMode() || AllowPrune());
 
-    if (AllowPrune()) {
-        node::PruneLockInfo prune_lock;
-        prune_lock.height_first = block ? block->nHeight : 0;
-        WITH_LOCK(::cs_main, m_chainstate->m_blockman.UpdatePruneLock(GetName(), prune_lock));
-    }
+    UpdatePruneLock(block);
 
     // Intentionally set m_best_block_index as the last step in this function,
     // after updating prune locks above, and after making any other references
@@ -493,4 +489,12 @@ void BaseIndex::SetBestBlockIndex(const CBlockIndex* block)
     // BlockConnected notification and safely assume that prune locks are
     // updated and that the index object is safe to delete.
     m_best_block_index = block;
+}
+
+void BaseIndex::UpdatePruneLock(const CBlockIndex* block)
+{
+    if (AllowPrune()) {
+        LOCK(::cs_main);
+        m_chainstate->m_blockman.UpdatePruneLock(GetName(), {.height_first = block ? block->nHeight : 0});
+    }
 }
