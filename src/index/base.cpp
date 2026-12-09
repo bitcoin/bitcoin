@@ -132,9 +132,10 @@ bool BaseIndex::Init()
         }
         SetBestBlockIndex(locator_index);
     }
+    const CBlockIndex* start_block = m_best_block_index.load();
+    UpdatePruneLock(start_block);
 
     // Child init
-    const CBlockIndex* start_block = m_best_block_index.load();
     if (!CustomInit(start_block ? std::make_optional(interfaces::BlockRef{start_block->GetBlockHash(), start_block->nHeight}) : std::nullopt)) {
         return false;
     }
@@ -239,6 +240,8 @@ void BaseIndex::Sync()
                 pindex_next = NextSyncBlock(pindex, m_chainstate->m_chain);
                 if (!pindex_next) {
                     m_synced = true;
+                    // The index ignores flush notifications until it is synced, so allow another pruning flush
+                    m_chainstate->RetryPruneLockFlush();
                     break;
                 }
             }
@@ -293,8 +296,9 @@ void BaseIndex::Commit()
         CDBBatch batch(GetDB());
         ok = CustomCommit(batch);
         if (ok) {
-            GetDB().WriteBestBlock(batch, GetLocator(*m_chain, m_best_block_index.load()->GetBlockHash()));
+            GetDB().WriteBestBlock(batch, GetLocator(*m_chain, index_tip->GetBlockHash()));
             GetDB().WriteBatch(batch);
+            UpdatePruneLock(index_tip);
         }
     }
     if (!ok) {
@@ -480,14 +484,7 @@ void BaseIndex::SetBestBlockIndex(const CBlockIndex* block)
 {
     assert(!m_chainstate->m_blockman.IsPruneMode() || AllowPrune());
 
-    UpdatePruneLock(block);
-
-    // Intentionally set m_best_block_index as the last step in this function,
-    // after updating prune locks above, and after making any other references
-    // to *this, so the BlockUntilSyncedToCurrentChain function (which checks
-    // m_best_block_index as an optimization) can be used to wait for the last
-    // BlockConnected notification and safely assume that prune locks are
-    // updated and that the index object is safe to delete.
+    // Set the best block last so BlockUntilSyncedToCurrentChain can use it to wait until the index is safe to delete
     m_best_block_index = block;
 }
 

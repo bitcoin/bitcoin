@@ -2949,6 +2949,15 @@ void Chainstate::PruneAndFlush()
     }
 }
 
+void Chainstate::RetryPruneLockFlush()
+{
+    AssertLockHeld(cs_main);
+    if (m_last_prune_lock_flush_height) {
+        m_last_prune_lock_flush_height.reset();
+        m_blockman.m_check_for_pruning = true;
+    }
+}
+
 static void UpdateTipLog(
     const ChainstateManager& chainman,
     const CCoinsViewCache& coins_tip,

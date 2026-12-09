@@ -364,7 +364,30 @@ BOOST_FIXTURE_TEST_CASE(index_prune_lock_uncommitted, PruneFlushSetup)
 
     BOOST_REQUIRE(index.Init());
     BOOST_CHECK_EQUAL(index.GetSummary().best_block_height, 0);
-    BOOST_CHECK(!m_node.chain->haveBlockOnDisk(1)); // TODO: Do not prune past the index's saved progress
+    BOOST_CHECK(m_node.chain->haveBlockOnDisk(1));
+    StopIndex(index, m_node);
+}
+
+BOOST_FIXTURE_TEST_CASE(index_prune_lock_after_catchup, PruneFlushSetup)
+{
+    mineBlocks(MIN_BLOCKS_TO_KEEP);
+    auto index{MakeCoinStatsIndex()};
+    BOOST_REQUIRE( index.Init());
+    BOOST_REQUIRE(!index.GetSummary().synced);
+    StartCountingFlushes();
+    SetFirstBlockFileSize(600_MiB);
+    BOOST_CHECK_EQUAL(PruneAndCountFlushes(), 1);
+
+    // The index ignores the first flush. Add an unflushed block before it catches up.
+    mineBlocks(1);
+    BOOST_REQUIRE(WITH_LOCK(cs_main, return m_chainstate.GetLastFlushedBlock() != m_chainstate.m_chain.Tip()));
+    index.Sync();
+    BOOST_REQUIRE(index.GetSummary().synced);
+
+    // Catch-up schedules a new check without an intervening block-file allocation
+    BOOST_CHECK_EQUAL(RunScheduledPruneAndCountFlushes(), 1);
+    BOOST_CHECK_EQUAL(PruneAndCountFlushes(), 1);
+    BOOST_CHECK(!m_node.chain->haveBlockOnDisk(1));
     StopIndex(index, m_node);
 }
 

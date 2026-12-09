@@ -758,6 +758,8 @@ public:
     //! if we pruned.
     void PruneAndFlush();
 
+    void RetryPruneLockFlush() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     /**
      * Find the best known block, and make it the tip of the block chain. The
      * result is either failure or an activated best chain. pblock is either
