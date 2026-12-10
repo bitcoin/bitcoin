@@ -250,7 +250,6 @@ mkdir -p "$outsigdir"
         for i in *.SHA256SUMS; do
             if [ ! -e "$i".asc ]; then
                 ${GPG} --detach-sign \
-                       --digest-algo sha256 \
                        --local-user "$gpg_key_name" \
                        --armor \
                        --output "$i".asc "$i"
