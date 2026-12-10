@@ -111,8 +111,9 @@ util::Result<std::string> ExportWatchOnlyWallet(const CWallet& wallet, const fs:
                 w_desc.cache = desc_info.cache;
             }
 
-            // Add to the watchonly wallet
-            auto spkm_res = watchonly_wallet->AddWalletDescriptor(w_desc, dummy_keys, /*label=*/"", /*internal=*/false);
+            // Suppress the receiving label normally added for single-address descriptors.
+            // The source wallet's address book is copied below, including its receiving labels.
+            auto spkm_res = watchonly_wallet->AddWalletDescriptor(w_desc, dummy_keys, /*label=*/"", /*internal=*/true);
             if (!spkm_res) {
                 return util::Error{util::ErrorString(spkm_res)};
             }

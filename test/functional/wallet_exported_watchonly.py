@@ -5,6 +5,7 @@
 
 import os
 
+from test_framework.address import key_to_p2wpkh
 from test_framework.descriptors import descsum_create
 from test_framework.key import H_POINT
 from test_framework.test_framework import BitcoinTestFramework
@@ -103,11 +104,22 @@ class WalletExportedWatchOnly(BitcoinTestFramework):
         send_addr = self.funder.getnewaddress()
         offline_wallet.setlabel(send_addr, "addrbook_send") # Sets purpose "send"
 
+        change_key, change_pubkey = generate_keypair(wif=True)
+        change_addr = key_to_p2wpkh(change_pubkey)
+        assert_equal(offline_wallet.importdescriptors([{
+            "desc": descsum_create(f"wpkh({change_key})"),
+            "timestamp": "now",
+            "internal": True,
+        }]), [{"success": True}])
+
         # Export the watchonly wallet file and load onto online node
         online_wallet = self.export_and_restore(offline_wallet, "addrbook_watchonly")
 
         # Verify the labels are in both wallets
         for wallet in [online_wallet, offline_wallet]:
+            change_info = wallet.getaddressinfo(change_addr)
+            assert_equal(change_info["ischange"], True)
+            assert_equal(change_info["labels"], [])
             for purpose in ["receive", "send"]:
                 label = f"addrbook_{purpose}"
                 assert_equal(wallet.listlabels(purpose), [label])
