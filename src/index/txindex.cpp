@@ -16,12 +16,12 @@
 #include <node/blockstorage.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
-#include <random.h>
 #include <serialize.h>
 #include <streams.h>
 #include <sync.h>
 #include <tinyformat.h>
 #include <uint256.h>
+#include <util/check.h>
 #include <util/fs.h>
 #include <util/log.h>
 #include <util/string.h>
@@ -41,19 +41,6 @@
 #include <utility>
 #include <vector>
 
-namespace {
-SipHasher13UJ ReadOrCreateTxidHasher(CDBWrapper& db)
-{
-    std::pair<uint64_t, uint64_t> salt;
-    if (!db.Read(txindex::DB_TXID_HASH_SALT, salt)) {
-        FastRandomContext rng{};
-        salt = {rng.rand64(), rng.rand64()};
-        db.Write(txindex::DB_TXID_HASH_SALT, salt, /*fSync=*/true);
-    }
-    return SipHasher13UJ{salt.first, salt.second};
-}
-} // namespace
-
 /** Access to the txindex database (indexes/txindex/) */
 class TxIndex::DB : public BaseIndex::DB
 {
@@ -63,8 +50,15 @@ public:
     /// Write a block of transaction positions to the DB.
     void WriteTxs(const interfaces::BlockInfo& block);
 
-    /// Used to hash the txid to compute the prefix.
-    const SipHasher13UJ m_hasher;
+    /// Used to hash the txid to compute the prefix. Populated by
+    /// ReadOrCreateTxidHasher() during CustomInit, null before that.
+    std::optional<SipHasher13UJ> m_hasher;
+
+    /// Read the salt used to hash txids, creating a new one only if none is
+    /// stored yet. Returns false if a stored salt exists but cannot be read,
+    /// which indicates corruption: replacing it would make every hashed
+    /// entry unreachable.
+    bool ReadOrCreateTxidHasher();
 
     /// Whether the database contains any legacy ('t' + txid) entries.
     const bool m_has_legacy;
@@ -90,9 +84,20 @@ TxIndex::DB::DB(size_t n_cache_size, bool f_memory, bool f_wipe) :
 
 TxIndex::DB::DB(size_t n_cache_size, bool f_memory, bool f_wipe, bool has_legacy) :
     BaseIndex::DB(TxIndexDBPath(), n_cache_size, f_memory, f_wipe, /*f_obfuscate=*/false, /*f_bloom=*/has_legacy),
-    m_hasher{ReadOrCreateTxidHasher(*this)},
     m_has_legacy{has_legacy}
 {}
+
+bool TxIndex::DB::ReadOrCreateTxidHasher()
+{
+    const auto salt{ReadOrCreateSalt(*this, txindex::DB_TXID_HASH_SALT)};
+    if (!salt) {
+        LogError("Cannot read salt in %s: %s; index may be corrupted",
+                 fs::PathToString(TxIndexDBPath()), salt.error());
+        return false;
+    }
+    m_hasher = SipHasher13UJ{salt.value().first, salt.value().second};
+    return true;
+}
 
 CBlockLocator TxIndex::DB::ReadBestBlock() const
 {
@@ -116,6 +121,8 @@ void TxIndex::DB::WriteTxs(const interfaces::BlockInfo& block)
     // keeps its original sequence number, so skip it to avoid duplicate entries.
     if (Exists(txindex::BlockHashKey{block.hash})) return;
 
+    const SipHasher13UJ& hasher{*Assert(m_hasher)};
+
     uint32_t block_seq{0};
     Read(txindex::DB_NEXT_BLOCK_SEQ, block_seq);
 
@@ -125,7 +132,7 @@ void TxIndex::DB::WriteTxs(const interfaces::BlockInfo& block)
     batch.Write(txindex::DB_NEXT_BLOCK_SEQ, block_seq + 1);
     uint32_t tx_offset_in_block{txindex::BLOCK_HEADER_SIZE + GetSizeOfCompactSize(block.data->vtx.size())};
     for (const auto& tx : block.data->vtx) {
-        const txindex::DBKey key{txindex::CreateKeyPrefix(m_hasher, tx->GetHash()),
+        const txindex::DBKey key{txindex::CreateKeyPrefix(hasher, tx->GetHash()),
                                  txindex::BlockTxPosition{block_seq, tx_offset_in_block}};
         batch.Write(key, txindex::EMPTY_VALUE);
         tx_offset_in_block += tx->ComputeTotalSize();
@@ -144,6 +151,11 @@ TxIndex::TxIndex(std::unique_ptr<interfaces::Chain> chain, size_t n_cache_size, 
 }
 
 TxIndex::~TxIndex() = default;
+
+bool TxIndex::CustomInit(const std::optional<interfaces::BlockRef>& /*block*/)
+{
+    return m_db->ReadOrCreateTxidHasher();
+}
 
 bool TxIndex::CustomAppend(const interfaces::BlockInfo& block)
 {
@@ -179,7 +191,7 @@ std::optional<TxIndexResult> TxIndex::FindTx(const Txid& tx_hash) const
     std::vector<Candidate> candidates;
     {
         std::unique_ptr<CDBIterator> it{m_db->NewIterator()};
-        const txindex::TxHashKeyPrefix prefix{txindex::CreateKeyPrefix(m_db->m_hasher, tx_hash)};
+        const txindex::TxHashKeyPrefix prefix{txindex::CreateKeyPrefix(*Assert(m_db->m_hasher), tx_hash)};
         txindex::DBKey key{prefix, {}};
         for (it->Seek(key); it->Valid() && it->GetKey(key) && key.hash_prefix == prefix; it->Next()) {
             uint256 candidate_block_hash;

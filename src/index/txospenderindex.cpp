@@ -15,7 +15,6 @@
 #include <node/blockstorage.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
-#include <random.h>
 #include <serialize.h>
 #include <streams.h>
 #include <tinyformat.h>
@@ -62,11 +61,17 @@ struct DBKey {
 TxoSpenderIndex::TxoSpenderIndex(std::unique_ptr<interfaces::Chain> chain, size_t n_cache_size, bool f_memory, bool f_wipe)
     : BaseIndex(std::move(chain), "txospenderindex", "txospenderidx"), m_db{std::make_unique<DB>(gArgs.GetDataDirNet() / "indexes" / "txospenderindex" / "db", n_cache_size, f_memory, f_wipe, /*f_obfuscate=*/false, /*f_bloom=*/false)}
 {
-    if (!m_db->Read("siphash_key", m_siphash_key)) {
-        FastRandomContext rng(false);
-        m_siphash_key = {rng.rand64(), rng.rand64()};
-        m_db->Write("siphash_key", m_siphash_key, /*fSync=*/ true);
+}
+
+bool TxoSpenderIndex::CustomInit(const std::optional<interfaces::BlockRef>& /*block*/)
+{
+    const auto salt{ReadOrCreateSalt(*m_db, "siphash_key")};
+    if (!salt) {
+        LogError("Cannot read spender index siphash key: %s; index may be corrupted", salt.error());
+        return false;
     }
+    m_siphash_key = salt.value();
+    return true;
 }
 
 interfaces::Chain::NotifyOptions TxoSpenderIndex::CustomOptions()

@@ -2,13 +2,18 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <common/args.h>
+#include <dbwrapper.h>
 #include <index/txospenderindex.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <test/util/validation.h>
+#include <util/byte_units.h>
 #include <validation.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <cstdint>
 
 BOOST_AUTO_TEST_SUITE(txospenderindex_tests)
 
@@ -72,6 +77,18 @@ BOOST_FIXTURE_TEST_CASE(txospenderindex_initial_sync, TestChain100Setup)
     }
 
     StopIndex(txospenderindex, m_node);
+}
+
+BOOST_FIXTURE_TEST_CASE(txospenderindex_corrupt_key_fails_init, TestChain100Setup)
+{
+    {
+        CDBWrapper db{DBParams{.path = gArgs.GetDataDirNet() / "indexes" / "txospenderindex" / "db", .cache_bytes = 1_MiB}};
+        db.Write("siphash_key", uint8_t{0});
+    }
+
+    TxoSpenderIndex index(interfaces::MakeChain(m_node), 1_MiB, /*f_memory=*/false);
+    BOOST_CHECK(!index.Init());
+    StopIndex(index, m_node);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

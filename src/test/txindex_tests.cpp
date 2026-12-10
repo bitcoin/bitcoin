@@ -352,4 +352,18 @@ BOOST_FIXTURE_TEST_CASE(txindex_reorg_keeps_stale_entries, TestChain100Setup)
     StopIndex(txindex, m_node);
 }
 
+BOOST_FIXTURE_TEST_CASE(txindex_corrupt_salt_fails_init, TestChain100Setup)
+{
+    // A stored salt that cannot be deserialized must abort initialization:
+    // rotating it would silently invalidate every hashed entry.
+    {
+        CDBWrapper db{DBParams{.path = gArgs.GetDataDirNet() / "indexes" / "txindex", .cache_bytes = 1_MiB}};
+        db.Write(txindex::DB_TXID_HASH_SALT, uint8_t{0});
+    }
+
+    TxIndex txindex(interfaces::MakeChain(m_node), /*n_cache_size=*/1_MiB, /*f_memory=*/false);
+    BOOST_CHECK(!txindex.Init());
+    StopIndex(txindex, m_node);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

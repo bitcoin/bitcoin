@@ -48,6 +48,8 @@ private:
     std::optional<TxIndexResult> FindLegacyTx(const Txid& tx_hash) const;
 
 protected:
+    bool CustomInit(const std::optional<interfaces::BlockRef>& block) override;
+
     bool CustomAppend(const interfaces::BlockInfo& block) override;
 
     BaseIndex::DB& GetDB() const override;

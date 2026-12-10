@@ -9,18 +9,22 @@
 #include <dbwrapper.h>
 #include <interfaces/chain.h>
 #include <kernel/cs_main.h>
+#include <random.h>
 #include <sync.h>
 #include <uint256.h>
+#include <util/expected.h>
 #include <util/fs.h>
 #include <util/threadinterrupt.h>
 #include <validationinterface.h>
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 class CBlock;
 class CBlockIndex;
@@ -179,5 +183,29 @@ public:
     /// Get a summary of the index and its state.
     IndexSummary GetSummary() const;
 };
+
+/**
+ * Read the 128-bit salt stored under `key`, creating and persisting a new
+ * random one if the key is absent.
+ *
+ * Returns the salt, or an error message if a stored value exists but cannot be
+ * read. Callers must treat the error as database corruption: replacing the
+ * salt would make every entry keyed with it unreachable.
+ */
+template <typename K>
+[[nodiscard]] util::Expected<std::pair<uint64_t, uint64_t>, std::string> ReadOrCreateSalt(CDBWrapper& db, const K& key)
+{
+    std::pair<uint64_t, uint64_t> salt;
+    const auto read{db.TryRead(key, salt)};
+    if (!read) {
+        return util::Unexpected{read.error().err_msg};
+    }
+    if (!read.value()) {
+        FastRandomContext rng{};
+        salt = {rng.rand64(), rng.rand64()};
+        db.Write(key, salt, /*fSync=*/true);
+    }
+    return salt;
+}
 
 #endif // BITCOIN_INDEX_BASE_H
