@@ -49,9 +49,7 @@ def prepare_tests():
     content = "\n".join(lines) + "\n"
     config_path.write_text(content)
     print(content)
-    # IPC functional tests (pycapnp) are skipped here to avoid installing
-    # Cap'n Proto via Homebrew on the test runner.
-    run([sys.executable, "-m", "pip", "install", "--user", "--break-system-packages", "pyzmq"])
+    run([sys.executable, str(workspace / "test" / "get_previous_releases.py")])
 
     dest = workspace / "unit_test_data"
     download_script_assets(dest)
@@ -82,7 +80,13 @@ def run_functional_tests():
     os.environ["DYLD_LIBRARY_PATH"] = str(workspace / "lib")
     num_procs = str(os.cpu_count())
     test_runner_cmd = [
-        sys.executable,
+        # Use uv (with .python-version) so a prebuilt pycapnp wheel is available without Homebrew Cap'n Proto.
+        "uv",
+        "run",
+        "--with",
+        "pycapnp",
+        "--with",
+        "pyzmq",
         str(workspace / "test" / "functional" / "test_runner.py"),
         "--jobs",
         num_procs,
@@ -107,6 +111,12 @@ def main():
     }
     parser.add_argument("step", choices=steps, help="CI step to perform.")
     args = parser.parse_args()
+
+    os.environ.setdefault(
+        "PREVIOUS_RELEASES_DIR",
+        str(Path.cwd() / "previous_releases"),
+    )
+
     steps[args.step]()
 
 

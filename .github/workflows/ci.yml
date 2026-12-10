@@ -154,7 +154,7 @@ jobs:
 
       - name: Install Homebrew packages
         env:
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 # Possibly faster installs and less dependency install conflicts
         run: |
           # A workaround for "The `brew link` step did not complete successfully" error.
           brew install --quiet python@3 || brew link --overwrite python@3
@@ -466,12 +466,18 @@ jobs:
     timeout-minutes: 120
 
     env:
+      PREVIOUS_RELEASES_DIR: ${{ github.workspace }}/previous_releases
       TEST_RUNNER_TIMEOUT_FACTOR: 40
 
     steps:
       - *ANNOTATION_PR_NUMBER
 
       - *CHECKOUT_FROZEN
+
+      - name: Install uv
+        env:
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1 # Possibly faster installs and less dependency install conflicts
+        run: brew install --quiet uv
 
       - name: Download macOS arm64 binaries
         uses: actions/download-artifact@v8
@@ -481,8 +487,25 @@ jobs:
       - name: Unpack cross-built binaries
         run: python3 .github/ci-macos-cross.py unpack_binaries
 
+      - name: Restore previous releases cache
+        id: previous-releases-cache
+        uses: ./.github/actions/cache/restore/internal
+        with:
+          path: ${{ env.PREVIOUS_RELEASES_DIR }}
+          key: ${{ github.job }}-previous-releases-${{ hashFiles('test/get_previous_releases.py') }}
+          restore-keys: ${{ github.job }}-previous-releases-
+          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+
       - name: Prepare macOS test environment
         run: python3 .github/ci-macos-cross.py prepare_tests
+
+      - name: Save previous releases cache
+        uses: ./.github/actions/cache/save/internal
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && steps.previous-releases-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.PREVIOUS_RELEASES_DIR }}
+          key: ${{ github.job }}-previous-releases-${{ hashFiles('test/get_previous_releases.py') }}
+          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
 
       - name: Run unit tests
         run: python3 .github/ci-macos-cross.py run_unit_tests

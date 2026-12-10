@@ -147,6 +147,7 @@ def run_unit_tests():
         ["./bin/test_bitcoin-qt.exe"],
         # Intentionally run sequentially here, to catch test case failures caused by dirty global state from prior test cases:
         ["./bin/test_bitcoin.exe", "-l", "test_suite"],
+        ["./bin/test_kernel.exe"],
         ["./src/secp256k1/bin/exhaustive_tests.exe"],
         ["./src/secp256k1/bin/noverify_tests.exe"],
         ["./src/secp256k1/bin/tests.exe"],
@@ -159,14 +160,17 @@ def run_unit_tests():
 
 def main():
     parser = argparse.ArgumentParser(description="Utility to run Windows CI steps.")
-    steps = list(map(lambda f: f.__name__, [
-        print_version,
-        check_imports,
-        check_manifests,
-        prepare_tests,
-        run_unit_tests,
-        run_functional_tests,
-    ]))
+    steps = {
+        f.__name__: f
+        for f in [
+            print_version,
+            check_imports,
+            check_manifests,
+            prepare_tests,
+            run_unit_tests,
+            run_functional_tests,
+        ]
+    }
     parser.add_argument("step", choices=steps, help="CI step to perform.")
     args = parser.parse_args()
 
@@ -175,7 +179,7 @@ def main():
         str(Path.cwd() / "previous_releases"),
     )
 
-    exec(f'{args.step}()')
+    steps[args.step]()
 
 
 if __name__ == "__main__":
