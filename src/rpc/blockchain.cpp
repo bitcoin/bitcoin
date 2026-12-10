@@ -3539,8 +3539,11 @@ static RPCMethod loadtxoutset()
         throw JSONRPCError(RPC_INTERNAL_ERROR, strprintf("Unable to load UTXO snapshot: %s. (%s)", util::ErrorString(activation_result).original, path.utf8string()));
     }
 
-    // Because we can't provide historical blocks during tip or background sync.
-    // Update local services to reflect we are a limited peer until we are fully sync.
+    CHECK_NONFATAL(node.validation_signals)->SyncWithValidationInterfaceQueue();
+    for (auto* index : node.indexes) index->StopForSnapshot();
+
+    // Because we can't provide historical blocks after loading a snapshot,
+    // update local services to reflect that we are a limited peer.
     node.connman->RemoveLocalServices(NODE_NETWORK);
     // Setting the limited state is usually redundant because the node can always
     // provide the last 288 blocks, but it doesn't hurt to set it.

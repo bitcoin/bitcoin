@@ -105,9 +105,6 @@ bool BaseIndex::Init()
 {
     AssertLockNotHeld(cs_main);
 
-    // May need reset if index is being restarted.
-    m_interrupt.reset();
-
     // m_chainstate member gives indexing code access to node internals. It is
     // removed in followup https://github.com/bitcoin/bitcoin/pull/24230
     m_chainstate = WITH_LOCK(::cs_main,
@@ -458,6 +455,16 @@ void BaseIndex::Stop()
 
     if (m_thread_sync.joinable()) {
         m_thread_sync.join();
+    }
+}
+
+void BaseIndex::StopForSnapshot()
+{
+    Interrupt();
+    Stop();
+    m_synced = false;
+    if (AllowPrune()) {
+        WITH_LOCK(::cs_main, m_chainstate->m_blockman.DeletePruneLock(GetName()));
     }
 }
 
