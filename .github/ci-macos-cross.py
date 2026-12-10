@@ -49,6 +49,7 @@ def prepare_tests():
     content = "\n".join(lines) + "\n"
     config_path.write_text(content)
     print(content)
+    run([sys.executable, str(workspace / "test" / "get_previous_releases.py")])
 
     dest = workspace / "unit_test_data"
     download_script_assets(dest)
@@ -110,6 +111,12 @@ def main():
     }
     parser.add_argument("step", choices=steps, help="CI step to perform.")
     args = parser.parse_args()
+
+    os.environ.setdefault(
+        "PREVIOUS_RELEASES_DIR",
+        str(Path.cwd() / "previous_releases"),
+    )
+
     steps[args.step]()
 
 
