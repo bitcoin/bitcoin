@@ -61,6 +61,23 @@ the script should be called from the git root folder as follows.
 git diff -U0 HEAD~1.. | ./contrib/devtools/clang-format-diff.py -p1 -i -v
 ```
 
+gen-autocompletion.py
+=====================
+
+A script to generate the Bash completion file for `bitcoin-cli` in ../completions/bash/bitcoin-cli.bash.
+Only Bash is supported at the moment. The RPC methods and their parameters are read from a temporary regtest
+`bitcoind` (`getopenrpcinfo`), and the options from `bitcoin-cli -help`, so `bitcoind` and `bitcoin-cli` must be
+built first, with the wallet enabled. This script is run during the release process to include an up-to-date
+completion file in the release.
+
+This script assumes a build directory named `build` as suggested by example build documentation.
+To use it with a different build directory, set `BUILDDIR`. To write the file to a different folder, set
+`COMPLETIONSDIR`. For example:
+
+```bash
+BUILDDIR=$PWD/my-build-dir COMPLETIONSDIR=$PWD/my-completion-dir contrib/devtools/gen-autocompletion.py
+```
+
 gen-manpages.py
 ===============
 
