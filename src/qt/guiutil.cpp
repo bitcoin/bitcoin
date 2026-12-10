@@ -901,7 +901,7 @@ void loadStyleSheet(bool fForceUpdate)
 
             for (const auto& file : vecFiles) {
                 QFile qFile(file);
-                if (!qFile.open(QFile::ReadOnly)) {
+                if (!qFile.open(QFile::ReadOnly | QFile::Text)) {
                     throw std::runtime_error(strprintf("%s: Failed to open file: %s", __func__, file.toStdString()));
                 }
 
