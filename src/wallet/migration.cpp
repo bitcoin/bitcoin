@@ -643,6 +643,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
     // fails to load.
     std::set<fs::path> wallet_files_to_remove;
     std::set<fs::path> wallet_empty_dirs_to_remove;
+    std::set<std::string> auxiliary_wallets_to_cleanup;
 
     // Helper to track wallet files and directories for cleanup on failure.
     // Only directories of wallets created during migration (not the main wallet) are tracked.
@@ -650,6 +651,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
         const auto files = wallet.GetDatabase().Files();
         wallet_files_to_remove.insert(files.begin(), files.end());
         if (wallet.GetName() != wallet_name) {
+            auxiliary_wallets_to_cleanup.insert(wallet.GetName());
             // If this isn’t the main wallet, mark its directory for removal.
             // This applies to the watch-only and solvable wallets.
             // Wallets stored directly as files in the top-level directory
@@ -714,6 +716,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
         // Make list of wallets to cleanup
         std::vector<std::shared_ptr<CWallet>> created_wallets;
         if (local_wallet) created_wallets.push_back(std::move(local_wallet));
+        if (res.wallet) created_wallets.push_back(std::move(res.wallet));
         if (res.watchonly_wallet) created_wallets.push_back(std::move(res.watchonly_wallet));
         if (res.solvables_wallet) created_wallets.push_back(std::move(res.solvables_wallet));
 
@@ -726,7 +729,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
         for (std::shared_ptr<CWallet>& w : created_wallets) {
             if (w->HaveChain()) {
                 // Unloading for wallets that were loaded for normal use
-                if (!RemoveWallet(context, w, /*load_on_start=*/false)) {
+                if (!RemoveWallet(context, w, /*load_on_start=*/std::nullopt)) {
                     error += _("\nUnable to cleanup failed migration");
                     return util::Error{error};
                 }
@@ -736,6 +739,10 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
                 assert(w.use_count() == 1);
                 w.reset();
             }
+        }
+
+        for (const auto& name : auxiliary_wallets_to_cleanup) {
+            UpdateWalletSetting(*context.chain, name, /*load_on_startup=*/false, warnings);
         }
 
         // First, delete the db files we have created throughout this process and nothing else
