@@ -473,8 +473,8 @@ class CScript(bytes):
             def coerce_iterable(iterable):
                 for instance in iterable:
                     yield cls.__coerce_instance(instance)
-            # Annoyingly on both python2 and python3 bytes.join() always
-            # returns a bytes instance even when subclassed.
+            # Annoyingly bytes.join() always returns a bytes instance even
+            # when subclassed.
             return super().__new__(cls, b''.join(coerce_iterable(value)))
 
     def raw_iter(self):

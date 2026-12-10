@@ -24,7 +24,7 @@ from typing import Optional
 
 # This is ported from the original macdeployqt with modifications
 
-class FrameworkInfo(object):
+class FrameworkInfo:
     def __init__(self):
         self.frameworkDirectory = ""
         self.frameworkName = ""
@@ -142,7 +142,7 @@ class FrameworkInfo(object):
 
         return info
 
-class ApplicationBundleInfo(object):
+class ApplicationBundleInfo:
     def __init__(self, path: str):
         self.path = path
         # for backwards compatibility reasons, this must remain as Bitcoin-Qt
@@ -152,7 +152,7 @@ class ApplicationBundleInfo(object):
         self.resourcesPath = os.path.join(path, "Contents", "Resources")
         self.pluginPath = os.path.join(path, "Contents", "PlugIns")
 
-class DeploymentInfo(object):
+class DeploymentInfo:
     def __init__(self):
         self.qtPath = None
         self.pluginPath = None

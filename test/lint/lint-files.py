@@ -34,7 +34,7 @@ ALLOWED_EXECUTABLE_SHEBANG = {
 }
 
 
-class FileMeta(object):
+class FileMeta:
     def __init__(self, file_spec: str):
         '''Parse a `git ls files --stage` output line.'''
         # 100755 5a150d5f8031fcd75e80a4dd9843afa33655f579 0       ci/test/00_setup_env.sh
