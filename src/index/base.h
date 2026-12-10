@@ -45,11 +45,6 @@ struct FormatString;
  * Base class for indices of blockchain data. This implements
  * CValidationInterface and ensures blocks are indexed sequentially according
  * to their position in the active chain.
- *
- * In the presence of multiple chainstates (i.e. if a UTXO snapshot is loaded),
- * only the background "IBD" chainstate will be indexed to avoid building the
- * index out of order. When the background chainstate completes validation, the
- * index will be reinitialized and indexing will continue.
  */
 class BaseIndex : public CValidationInterface
 {
@@ -175,6 +170,9 @@ public:
 
     /// Stops the instance from staying in sync with blockchain updates.
     void Stop();
+
+    /// Stop an index that cannot follow an active snapshot chainstate.
+    void StopForSnapshot();
 
     /// Get a summary of the index and its state.
     IndexSummary GetSummary() const;

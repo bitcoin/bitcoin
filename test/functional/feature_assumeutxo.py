@@ -48,7 +48,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         self.rpc_timeout = 120
         self.extra_args = [
             [],
-            ["-fastprune", "-prune=1"],
+            ["-fastprune", "-prune=1", "-blockfilterindex=1", "-coinstatsindex=1"],
             ["-persistmempool=0","-txindex=1", "-blockfilterindex=1", "-coinstatsindex=1"],
             []
         ]
@@ -309,6 +309,7 @@ class AssumeutxoTest(BitcoinTestFramework):
         assert_equal(loaded['coins_loaded'], SNAPSHOT_BASE_HEIGHT)
         assert_equal(loaded['base_height'], SNAPSHOT_BASE_HEIGHT)
         assert "backgroundvalidation" not in snapshot_node.getblockchaininfo()
+        assert all(not index['synced'] for index in snapshot_node.getindexinfo().values())
 
         snapshot_hash = loaded['tip_hash']
         coinbase = source.getblock(snapshot_hash, 2)['tx'][0]
@@ -336,13 +337,17 @@ class AssumeutxoTest(BitcoinTestFramework):
         assert self.has_blockfile(snapshot_node, "00000")
         assert self.has_blockfile(snapshot_node, "00001")
         assert not self.has_blockfile(snapshot_node, "00002")
+        assert snapshot_node.pruneblockchain(pause_height) >= START_HEIGHT
 
         self.connect_nodes(0, 1)
         self.sync_blocks(nodes=(source, snapshot_node))
         assert_equal(snapshot_node.getblockcount(), FINAL_HEIGHT)
+        assert_raises_rpc_error(-1, "Block not available (not fully downloaded)", snapshot_node.getblock, historical_hash)
 
-        self.restart_node(1, extra_args=self.extra_args[1])
+        self.restart_node(1, extra_args=self.extra_args[1], wait_for_full_init=False)
         assert_equal(snapshot_node.getblockcount(), FINAL_HEIGHT)
+        assert all(not index['synced'] for index in snapshot_node.getindexinfo().values())
+        assert_raises_rpc_error(-1, "Block not available (not fully downloaded)", snapshot_node.getblock, historical_hash)
 
         source.invalidateblock(source.getblockhash(SNAPSHOT_BASE_HEIGHT))
         fork = self.generate(source, FINAL_HEIGHT - SNAPSHOT_BASE_HEIGHT + 2, sync_fun=self.no_op)

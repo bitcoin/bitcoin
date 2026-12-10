@@ -522,14 +522,6 @@ constexpr int64_t LargeCoinsCacheThreshold(int64_t total_space) noexcept
                     total_space - MAX_BLOCK_COINSDB_USAGE_BYTES);
 }
 
-//! Chainstate assumeutxo validity.
-enum class Assumeutxo {
-    //! Every block in the chain has been validated.
-    VALIDATED,
-    //! The chainstate is based on an assumed UTXO snapshot rather than validation from genesis.
-    UNVALIDATED,
-};
-
 /**
  * Chainstate stores and provides an API to update our local knowledge of the
  * current best chain.
@@ -626,10 +618,6 @@ public:
     //! The current chain of blockheaders we consult and build on.
     //! @see CChain, CBlockIndex.
     CChain m_chain;
-
-    //! Assumeutxo state indicating whether the chainstate was validated from
-    //! genesis or is based on an assumed UTXO snapshot.
-    Assumeutxo m_assumeutxo GUARDED_BY(::cs_main);
 
     /**
      * The blockhash which is the base of the snapshot this chainstate was created from.
@@ -963,10 +951,6 @@ public:
     using Options = kernel::ChainstateManagerOpts;
 
     explicit ChainstateManager(const util::SignalInterrupt& interrupt, Options options, node::BlockManager::Options blockman_options);
-
-    //! Function to restart active indexes; set dynamically to avoid a circular
-    //! dependency on `base/index.cpp`.
-    std::function<void()> snapshot_download_completed = std::function<void()>();
 
     const CChainParams& GetParams() const { return m_options.chainparams; }
     const Consensus::Params& GetConsensus() const { return m_options.chainparams.GetConsensus(); }
@@ -1302,9 +1286,6 @@ public:
     //! Remove the chainstate and all on-disk artifacts.
     //! Used when reindex{-chainstate} is called during snapshot use.
     [[nodiscard]] bool DeleteChainstate(Chainstate& chainstate) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Get range of historical blocks to download.
-    std::optional<std::pair<const CBlockIndex*, const CBlockIndex*>> GetHistoricalBlockRange() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Call ActivateBestChain() on the active chainstate.
     util::Result<void> ActivateBestChains() LOCKS_EXCLUDED(::cs_main);
