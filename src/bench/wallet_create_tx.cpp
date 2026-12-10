@@ -68,23 +68,22 @@ void generateFakeBlock(const CChainParams& params,
 
     // Create block
     CBlock block;
-    CMutableTransaction coinbase_tx;
-    coinbase_tx.vin.resize(1);
-    coinbase_tx.vin[0].prevout.SetNull();
-    coinbase_tx.vout.resize(2);
-    coinbase_tx.vout[0].scriptPubKey = coinbase_out_script;
-    coinbase_tx.vout[0].nValue = 48 * COIN;
-    coinbase_tx.vin[0].scriptSig = CScript() << ++tip.tip_height << OP_0;
-    coinbase_tx.vout[1].scriptPubKey = coinbase_out_script; // extra output
-    coinbase_tx.vout[1].nValue = 1 * COIN;
-
+    std::vector<CTxOut> coinbase_outputs{
+        CTxOut{48 * COIN, coinbase_out_script},
+        CTxOut{1 * COIN, coinbase_out_script}, // extra output
+    };
     // Fill the coinbase with outputs that don't belong to the wallet in order to benchmark
     // AvailableCoins' behavior with unnecessary TXOs
     for (int i = 0; i < 50; ++i) {
-        coinbase_tx.vout.emplace_back(1 * COIN / 50, CScript(OP_TRUE));
+        coinbase_outputs.emplace_back(1 * COIN / 50, CScript(OP_TRUE));
     }
 
-    block.vtx = {MakeTransactionRef(std::move(coinbase_tx))};
+    block.vtx = {MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{}, CScript() << ++tip.tip_height << OP_0},
+        },
+        /*outputs=*/std::move(coinbase_outputs),
+    })};
 
     block.nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
     block.hashPrevBlock = tip.prev_block_hash;

@@ -33,19 +33,19 @@ static void CCoinsCaching(benchmark::Bench& bench)
     std::vector<CMutableTransaction> dummyTransactions =
         SetupDummyInputs(keystore, coins, {11 * COIN, 50 * COIN, 21 * COIN, 22 * COIN});
 
-    CMutableTransaction t1;
-    t1.vin = {
-        CTxIn{COutPoint{dummyTransactions[0].GetHash(), 1}, CScript{} << std::vector<unsigned char>(65, 0)},
-        CTxIn{COutPoint{dummyTransactions[1].GetHash(), 0}, CScript{} << std::vector<unsigned char>(65, 0) << std::vector<unsigned char>(33, 4)},
-        CTxIn{COutPoint{dummyTransactions[1].GetHash(), 1}, CScript{} << std::vector<unsigned char>(65, 0) << std::vector<unsigned char>(33, 4)},
-    };
-    t1.vout = {
-        CTxOut{90 * COIN, CScript{} << OP_1},
-        CTxOut{},
+    const CTransaction tx_1{
+        /*inputs=*/{
+            CTxIn{COutPoint{dummyTransactions[0].GetHash(), 1}, CScript{} << std::vector<unsigned char>(65, 0)},
+            CTxIn{COutPoint{dummyTransactions[1].GetHash(), 0}, CScript{} << std::vector<unsigned char>(65, 0) << std::vector<unsigned char>(33, 4)},
+            CTxIn{COutPoint{dummyTransactions[1].GetHash(), 1}, CScript{} << std::vector<unsigned char>(65, 0) << std::vector<unsigned char>(33, 4)},
+        },
+        /*outputs=*/{
+            CTxOut{90 * COIN, CScript{} << OP_1},
+            CTxOut{},
+        },
     };
 
     // Benchmark.
-    const CTransaction tx_1(t1);
     bench.run([&] {
         assert(ValidateInputsStandardness(tx_1, coins).IsValid());
     });

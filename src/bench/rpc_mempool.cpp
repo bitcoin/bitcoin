@@ -32,14 +32,14 @@ static void RpcMempool(benchmark::Bench& bench)
     LOCK2(cs_main, pool.cs);
 
     for (int i = 0; i < 1000; ++i) {
-        CMutableTransaction tx = CMutableTransaction();
-        tx.vin.resize(1);
-        tx.vin[0].scriptSig = CScript() << OP_1;
-        tx.vin[0].scriptWitness = CScriptWitness{{{1}}};
-        tx.vout.resize(1);
-        tx.vout[0].scriptPubKey = CScript() << OP_1 << OP_EQUAL;
-        tx.vout[0].nValue = i;
-        const CTransactionRef tx_r{MakeTransactionRef(tx)};
+        const CTransactionRef tx_r{MakeTransactionRef(CTransaction{
+            /*inputs=*/{
+                CTxIn{COutPoint{}, CScript{} << OP_1, CTxIn::SEQUENCE_FINAL, CScriptWitness{{{1}}}},
+            },
+            /*outputs=*/{
+                CTxOut{i, CScript{} << OP_1 << OP_EQUAL},
+            },
+        })};
         AddTx(tx_r, /*fee=*/i, pool);
     }
 
