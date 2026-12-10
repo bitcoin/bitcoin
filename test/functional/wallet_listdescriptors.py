@@ -37,6 +37,7 @@ class ListDescriptorsTest(BitcoinTestFramework):
         encrypted_wallet = self.nodes[0].get_wallet_rpc("encrypted")
         self.log.info("- With private=false, Works when locked.")
         encrypted_locked_output = encrypted_wallet.listdescriptors()
+        assert_equal(len(encrypted_locked_output["descriptors"]), 8)
         assert all("tprv" not in d["desc"] for d in encrypted_locked_output["descriptors"])
         self.log.info("- With private=false, output is equivalent when locked and unlocked.")
         with WalletUnlock(encrypted_wallet, self.default_wallet_pass):
