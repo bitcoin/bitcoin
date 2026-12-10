@@ -461,6 +461,16 @@ void BaseIndex::Stop()
     }
 }
 
+void BaseIndex::StopForSnapshot()
+{
+    Interrupt();
+    Stop();
+    m_synced = false;
+    if (AllowPrune()) {
+        WITH_LOCK(::cs_main, m_chainstate->m_blockman.DeletePruneLock(GetName()));
+    }
+}
+
 IndexSummary BaseIndex::GetSummary() const
 {
     IndexSummary summary{};

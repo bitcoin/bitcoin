@@ -1863,7 +1863,6 @@ Chainstate::Chainstate(
     : m_mempool(mempool),
       m_blockman(blockman),
       m_chainman(chainman),
-      m_assumeutxo(from_snapshot_blockhash ? Assumeutxo::UNVALIDATED : Assumeutxo::VALIDATED),
       m_from_snapshot_blockhash(from_snapshot_blockhash) {}
 
 fs::path Chainstate::StoragePath() const
@@ -6114,13 +6113,6 @@ std::pair<int, int> Chainstate::GetPruneRange(int last_height_can_prune) const
     int prune_end = std::min(last_height_can_prune, max_prune);
 
     return {0, prune_end};
-}
-
-std::optional<std::pair<const CBlockIndex*, const CBlockIndex*>> ChainstateManager::GetHistoricalBlockRange() const
-{
-    const Chainstate* chainstate{HistoricalChainstate()};
-    if (!chainstate) return {};
-    return std::make_pair(chainstate->m_chain.Tip(), chainstate->TargetBlock());
 }
 
 util::Result<void> ChainstateManager::ActivateBestChains()

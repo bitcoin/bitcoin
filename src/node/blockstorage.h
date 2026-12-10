@@ -255,9 +255,9 @@ private:
         const Chainstate& chain,
         ChainstateManager& chainman);
 
-    //! Since assumedvalid chainstates may be syncing a range of the chain that is very
-    //! far away from the normal/background validation process, we should segment blockfiles
-    //! for assumed chainstates. Otherwise, we might have wildly different height ranges
+    //! Since assumed-valid and inactive chainstates may cover very different
+    //! height ranges, block files are segmented for assumed chainstates.
+    //! Otherwise, we might have wildly different height ranges
     //! mixed into the same block files, which would impair our ability to prune
     //! effectively.
     //!
@@ -341,8 +341,7 @@ public:
      * suffers.
      *
      * This is set during ActivateSnapshot() or upon LoadBlockIndex() if a snapshot
-     * had been previously loaded. After the snapshot is validated, this is unset to
-     * restore normal LoadBlockIndex behavior.
+     * had been previously loaded.
      */
     std::optional<int> m_snapshot_height;
 
