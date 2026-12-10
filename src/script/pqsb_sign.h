@@ -76,6 +76,23 @@ uint64_t CountArrangements(const Params& params, std::span<const uint32_t> opene
 //! values are written without branches, because a branch predictor cannot guess them. This is not constant time.
 bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound);
 
+//! Number of the most significant bits of a value that give its bucket.
+inline constexpr int NEAR_BUCKET_BITS{16};
+
+/**
+ * The buckets of all values that differ from one of `points` by at most `bound`, modulo 2^64: bit b % 64 of
+ * word b / 64 is set for bucket b. Nearly all values that are far from every point are in none of them, which one
+ * look at a bit tells, where NearAny takes a step for every bit of the number of points.
+ */
+SecureVector<uint64_t> NearBuckets(std::span<const uint64_t> points, uint64_t bound);
+
+//! Whether the bucket of `value` is one of `buckets`. If it is not, no point is within the bound of the value.
+inline bool InNearBuckets(std::span<const uint64_t> buckets, uint64_t value)
+{
+    const uint64_t bucket{value >> (64 - NEAR_BUCKET_BITS)};
+    return (buckets[bucket / 64] >> (bucket % 64) & 1) != 0;
+}
+
 /**
  * Signs one input of a transaction in which only the nonce is left to choose. The nonce is nLockTime and the
  * nSequence of the input, as in the reference implementation, or the data of the last output, as in the paper.
@@ -110,6 +127,8 @@ class Signer
     SecureVector<uint64_t> m_prefixes;
     //! Distance to a point that solves a position.
     std::vector<Range> m_ranges;
+    //! Buckets of the prefixes that may solve the first position, if there is a hasher. Only the prefilter looks at them.
+    SecureVector<uint64_t> m_first_buckets;
     //! The script that a signature hash commits to: all of it, and what follows every OP_CODESEPARATOR.
     std::vector<CScript> m_codes;
     //! Signature hash up to the hash of the sequences.

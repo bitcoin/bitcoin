@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <limits>
 #include <numeric>
 #include <ranges>
@@ -390,6 +391,88 @@ BOOST_AUTO_TEST_CASE(near_any)
                 BOOST_CHECK_EQUAL(pqsb::NearAny(sorted, value, bound), expected);
             }
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(near_buckets)
+{
+    // The buckets of a set of points hold every value within the bound of a point, also where the window of a
+    // point wraps around, and they leave out what is far from all of them.
+    constexpr uint64_t MAX{std::numeric_limits<uint64_t>::max()};
+    constexpr uint64_t WIDTH{uint64_t{1} << (64 - pqsb::NEAR_BUCKET_BITS)};
+    // Sum, difference and distance modulo 2^64, by operations that do not wrap around.
+    const auto add{[](uint64_t a, uint64_t b) { return b > MAX - a ? b - (MAX - a) - 1 : a + b; }};
+    const auto subtract{[](uint64_t a, uint64_t b) { return a >= b ? a - b : MAX - (b - a) + 1; }};
+    const auto distance{[&](uint64_t a, uint64_t b) { return std::min(subtract(a, b), subtract(b, a)); }};
+    for (size_t size{0}; size <= 2 * pqsb::MAX_COMMITMENTS; size += 1 + size / 8) {
+        std::vector<uint64_t> points(size);
+        for (uint64_t& point : points) point = m_rng.randbool() ? m_rng.rand64() : m_rng.randbool() ? m_rng.randrange<uint64_t>(64) : MAX - m_rng.randrange<uint64_t>(64);
+        for (const uint64_t bound : {uint64_t{0}, uint64_t{2}, WIDTH - 1, WIDTH, WIDTH + 1, m_rng.rand64() >> 20, m_rng.rand64() >> 8, (MAX >> 1) - WIDTH, MAX >> 1, MAX}) {
+            const auto buckets{pqsb::NearBuckets(points, bound)};
+            BOOST_REQUIRE_EQUAL(buckets.size(), (size_t{1} << pqsb::NEAR_BUCKET_BITS) / 64);
+            std::vector<uint64_t> values{0, 1, MAX - 1, MAX, m_rng.rand64()};
+            for (const uint64_t point : points) {
+                // On both sides of a point, of the ends of its window and of the ends of the buckets there.
+                for (const uint64_t offset : {uint64_t{0}, uint64_t{1}, bound, add(bound, 1), add(bound, WIDTH)}) {
+                    for (const uint64_t value : {subtract(point, offset), add(point, offset)}) {
+                        values.insert(values.end(), {value, value & ~(WIDTH - 1), value | (WIDTH - 1)});
+                    }
+                }
+            }
+            for (const uint64_t value : values) {
+                const bool is_near{std::ranges::any_of(points, [&](uint64_t point) { return distance(point, value) <= bound; })};
+                if (is_near) BOOST_CHECK(pqsb::InNearBuckets(buckets, value));
+                // A value two buckets or more from every window is in none of their buckets.
+                const bool is_far{std::ranges::all_of(points, [&](uint64_t point) { return bound < MAX - 2 * WIDTH && distance(point, value) > bound + 2 * WIDTH; })};
+                if (is_far) BOOST_CHECK(!pqsb::InNearBuckets(buckets, value));
+            }
+        }
+    }
+    // One point with a narrow window takes one bucket, or two if the window lies across their border.
+    const auto count{[](const auto& buckets) { return std::accumulate(buckets.begin(), buckets.end(), 0, [](int sum, uint64_t word) { return sum + std::popcount(word); }); }};
+    BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 1>{5 * WIDTH + 100}, 50)), 1);
+    BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 1>{5 * WIDTH + 100}, 200)), 2);
+    BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 1>{100}, 200)), 2);
+    BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 1>{MAX - 100}, 200)), 2);
+    BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 0>{}, MAX)), 0);
+    BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 1>{0}, MAX)), 1 << pqsb::NEAR_BUCKET_BITS);
+}
+
+BOOST_AUTO_TEST_CASE(prefilter_first_position)
+{
+    // Every nonce that solves a lock passes the prefilter, and the prefilter turns nearly all others away. Which
+    // ones solve the lock tells Try, which does not look at the buckets of the prefilter. At this level a window
+    // at the first position is as wide as a bucket, so it lies across two of them.
+    constexpr uint32_t NONCES{1 << 16};
+    const CKey cosigner{GenerateRandomKey()}, seed{GenerateRandomKey()};
+    const pqsb::Params params{pqsb::MAX_COMMITMENTS, 58};
+    const pqsb::SecretKey key{params, seed};
+    const CTxOut spent{COIN, GetScriptForDestination(WitnessV0ScriptHash{pqsb::BuildScript({params, key.Commitments(), cosigner.GetPubKey()})})};
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(m_rng.rand256()), 1});
+    mtx.vout.emplace_back(COIN - 1000, GetScriptForDestination(WitnessV0KeyHash{cosigner.GetPubKey()}));
+    const pqsb::Signer exact{key, cosigner, mtx, 0, spent, /*output_nonce=*/false};
+    for (const pqsb::prefilter::Hasher* hasher : pqsb::prefilter::Hashers()) {
+        BOOST_TEST_MESSAGE("hasher " << hasher->name);
+        const size_t lanes{hasher->lanes};
+        const pqsb::Signer signer{key, cosigner, mtx, 0, spent, /*output_nonce=*/false, hasher};
+        const auto midstates{signer.Prepare(CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG | static_cast<uint32_t>(m_rng.randbits(31)))};
+        uint32_t solved{0}, passed{0};
+        for (uint32_t tried{0}; tried < NONCES; tried += static_cast<uint32_t>(lanes)) {
+            std::array<uint32_t, pqsb::prefilter::MAX_LANES> locktimes;
+            std::array<bool, pqsb::prefilter::MAX_LANES> may_solve;
+            std::iota(locktimes.begin(), locktimes.end(), LOCKTIME_THRESHOLD + tried);
+            signer.Prefilter(midstates, std::span{locktimes}.first(lanes), std::span{may_solve}.first(lanes));
+            for (size_t i{0}; i < lanes; ++i) {
+                passed += may_solve[i];
+                if (!exact.Try(midstates, locktimes[i])) continue;
+                ++solved;
+                BOOST_CHECK(may_solve[i]);
+            }
+        }
+        // About one nonce in 2^11.5 solves a lock of this level, and the first position lets about one in 290 through.
+        BOOST_CHECK_GT(solved, 0U);
+        BOOST_CHECK_LT(passed, NONCES / 100);
     }
 }
 

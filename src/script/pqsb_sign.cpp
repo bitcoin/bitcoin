@@ -58,6 +58,8 @@ const Num R_INVERSE{UintToArith256(uint256{"8eb3eaf183366f8dec875d3d1a86c367b75c
 constexpr uint32_t SIG_OVERHEAD{28};
 //! Number of nonces that a thread tries with one nSequence.
 constexpr uint64_t BATCH{1 << 14};
+//! Most by which twice the difference of the most significant limbs of two digests is off the prefix of the challenge.
+constexpr uint64_t FIRST_PREFIX_ERROR{2};
 
 Num FromBytes(std::span<const unsigned char> big_endian)
 {
@@ -351,6 +353,7 @@ Signer::Signer(const SecretKey& key, const CKey& cosigner, const CMutableTransac
         const auto [min, max]{ComponentRange(key.GetParams().SigLen(i))};
         m_ranges.push_back({min, max, (max >> 192).GetLow64() + 2});
     }
+    if (m_hasher) m_first_buckets = NearBuckets(m_prefixes, m_ranges[0].coarse + FIRST_PREFIX_ERROR);
 
     DataStream outputs;
     for (const CTxOut& txout : m_tx.vout) outputs << txout;
@@ -415,6 +418,25 @@ bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound)
     return static_cast<bool>(static_cast<int>(distance_above <= bound) | static_cast<int>(distance_below <= bound));
 }
 
+SecureVector<uint64_t> NearBuckets(std::span<const uint64_t> points, uint64_t bound)
+{
+    constexpr int SHIFT{64 - NEAR_BUCKET_BITS};
+    constexpr uint64_t COUNT{uint64_t{1} << NEAR_BUCKET_BITS}, WIDTH{uint64_t{1} << SHIFT};
+    SecureVector<uint64_t> buckets(COUNT / 64);
+    for (const uint64_t point : points) {
+        // The window of a point starts in the bucket of its lowest value and may wrap around. A window nearly as
+        // wide as all values together takes all buckets.
+        const uint64_t lowest{SubtractLimb(point, bound, /*borrow=*/false)};
+        const bool all{bound >= (uint64_t{1} << 63) - WIDTH};
+        const uint64_t last{all ? COUNT - 1 : ((lowest & (WIDTH - 1)) + 2 * bound) >> SHIFT};
+        for (uint64_t i{0}; i <= last; ++i) {
+            const uint64_t bucket{((lowest >> SHIFT) + i) % COUNT};
+            buckets[bucket / 64] |= uint64_t{1} << (bucket % 64);
+        }
+    }
+    return buckets;
+}
+
 bool Signer::Near(uint32_t position, uint64_t prefix) const
 {
     // Which half a binary search goes on in depends on the secret scalars and is as good as random, so a branch
@@ -450,7 +472,14 @@ void Signer::Prefilter(const Midstates& midstates, std::span<const uint32_t> loc
     m_hasher->hash(midstates.tails[0], locktimes.data(), before.data());
     m_hasher->hash(midstates.tails[1], locktimes.data(), after.data());
     for (size_t i{0}; i < lanes; ++i) {
-        may_solve[i] = Near(0, ChallengePrefix(std::span{before}.subspan(4 * i).first<4>(), std::span{after}.subspan(4 * i).first<4>()));
+        // Twice the difference of the most significant limbs alone is the prefix of the challenge up to
+        // FIRST_PREFIX_ERROR: the limbs below them take one from the difference or nothing, and give the lowest
+        // bit of its double. Its bucket tells about nearly every nonce that it does not solve the first position,
+        // so the limbs below and the search among the points are for the few that are left.
+        const uint64_t difference{SubtractLimb(after[4 * i + 3], before[4 * i + 3], /*borrow=*/false)};
+        const uint64_t approximate{(difference & (std::numeric_limits<uint64_t>::max() >> 1)) << 1};
+        may_solve[i] = InNearBuckets(m_first_buckets, approximate) &&
+                       Near(0, ChallengePrefix(std::span{before}.subspan(4 * i).first<4>(), std::span{after}.subspan(4 * i).first<4>()));
     }
 }
 
