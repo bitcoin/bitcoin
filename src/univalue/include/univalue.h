@@ -110,6 +110,7 @@ private:
 
     void checkType(const VType& expected) const;
     bool findKey(const std::string& key, size_t& retIdx) const;
+    void writeTo(std::string& out, unsigned int prettyIndent, unsigned int indentLevel) const;
     void writeArray(unsigned int prettyIndent, unsigned int indentLevel, std::string& s) const;
     void writeObject(unsigned int prettyIndent, unsigned int indentLevel, std::string& s) const;
     /// Internal parser: May leave this value in an invalid state on failure.

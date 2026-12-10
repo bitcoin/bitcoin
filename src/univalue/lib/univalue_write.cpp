@@ -8,31 +8,34 @@
 #include <string>
 #include <vector>
 
-static std::string json_escape(const std::string& inS)
+static void WriteQuoted(std::string& out, const std::string& value)
 {
-    std::string outS;
-    outS.reserve(inS.size() * 2);
-
-    for (unsigned int i = 0; i < inS.size(); i++) {
-        unsigned char ch = static_cast<unsigned char>(inS[i]);
-        const char *escStr = escapes[ch];
-
-        if (escStr)
-            outS += escStr;
-        else
-            outS += static_cast<char>(ch);
+    out.push_back('"');
+    size_t start{0};
+    for (size_t i{0}; i < value.size(); ++i) {
+        if (const char* escape = escapes[static_cast<unsigned char>(value[i])]) {
+            out.append(value, start, i - start);
+            out.append(escape);
+            start = i + 1;
+        }
     }
-
-    return outS;
+    out.append(value, start, std::string::npos);
+    out.push_back('"');
 }
 
-// NOLINTNEXTLINE(misc-no-recursion)
 std::string UniValue::write(unsigned int prettyIndent,
                             unsigned int indentLevel) const
 {
     std::string s;
     s.reserve(1024);
 
+    writeTo(s, prettyIndent, indentLevel);
+    return s;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+void UniValue::writeTo(std::string& s, unsigned int prettyIndent, unsigned int indentLevel) const
+{
     unsigned int modIndent = indentLevel;
     if (modIndent == 0)
         modIndent = 1;
@@ -48,7 +51,7 @@ std::string UniValue::write(unsigned int prettyIndent,
         writeArray(prettyIndent, modIndent, s);
         break;
     case VSTR:
-        s += "\"" + json_escape(val) + "\"";
+        WriteQuoted(s, val);
         break;
     case VNUM:
         s += val;
@@ -57,8 +60,6 @@ std::string UniValue::write(unsigned int prettyIndent,
         s += (val == "1" ? "true" : "false");
         break;
     }
-
-    return s;
 }
 
 static void indentStr(unsigned int prettyIndent, unsigned int indentLevel, std::string& s)
@@ -76,7 +77,7 @@ void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, s
     for (unsigned int i = 0; i < values.size(); i++) {
         if (prettyIndent)
             indentStr(prettyIndent, indentLevel, s);
-        s += values[i].write(prettyIndent, indentLevel + 1);
+        values[i].writeTo(s, prettyIndent, indentLevel + 1);
         if (i != (values.size() - 1)) {
             s += ',';
         }
@@ -99,10 +100,11 @@ void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, 
     for (unsigned int i = 0; i < keys.size(); i++) {
         if (prettyIndent)
             indentStr(prettyIndent, indentLevel, s);
-        s += "\"" + json_escape(keys[i]) + "\":";
+        WriteQuoted(s, keys[i]);
+        s.push_back(':');
         if (prettyIndent)
             s += ' ';
-        s += values.at(i).write(prettyIndent, indentLevel + 1);
+        values.at(i).writeTo(s, prettyIndent, indentLevel + 1);
         if (i != (values.size() - 1))
             s += ',';
         if (prettyIndent)

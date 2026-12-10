@@ -179,6 +179,23 @@ void unescape_unicode_test()
     assert(val[0].get_str() == "\xf0\x9d\x85\xa1");
 }
 
+void write_nested_strings_test()
+{
+    UniValue obj;
+    const std::string compact{R"({"k\"":["","a\u0000b\n\t\\z","hé"]})"};
+    assert(obj.read(compact));
+    assert(obj.write() == compact);
+    const std::string pretty{
+        "{\n"
+        "    \"k\\\"\": [\n"
+        "      \"\",\n"
+        "      \"a\\u0000b\\n\\t\\\\z\",\n"
+        "      \"hé\"\n"
+        "    ]\n"
+        "  }"};
+    assert(obj.write(2, 2) == pretty);
+}
+
 void no_nul_test()
 {
     char buf[] = "___[1,2,3]___";
@@ -193,6 +210,7 @@ int main(int argc, char* argv[])
     }
 
     unescape_unicode_test();
+    write_nested_strings_test();
     no_nul_test();
 
     return 0;
