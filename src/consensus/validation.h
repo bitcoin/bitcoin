@@ -11,10 +11,12 @@
 #include <primitives/transaction.h>
 #include <script/script.h>
 #include <serialize.h>
+#include <util/check.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 
@@ -70,7 +72,8 @@ enum class BlockValidationResult {
     BLOCK_MISSING_PREV,      //!< We don't have the previous block the checked one is built on
     BLOCK_INVALID_PREV,      //!< A block this one builds on is invalid
     BLOCK_TIME_FUTURE,       //!< block timestamp was > 2 hours in the future (or our clock is bad)
-    BLOCK_HEADER_LOW_WORK    //!< the block header may be on a too-little-work chain
+    BLOCK_HEADER_LOW_WORK,   //!< the block header may be on a too-little-work chain
+    BLOCK_PREV_NOT_TIP,      //!< The block's parent is not the current chain tip (block template / proposal checks only)
 };
 
 
@@ -93,9 +96,11 @@ private:
 
 public:
     bool Invalid(Result result,
-                 const std::string& reject_reason = "",
-                 const std::string& debug_message = "")
+                 std::string_view reject_reason,
+                 std::string_view debug_message = {})
     {
+        Assume(result != Result{});
+        Assume(!reject_reason.empty());
         m_result = result;
         m_reject_reason = reject_reason;
         m_debug_message = debug_message;
