@@ -9,6 +9,7 @@ import os
 
 from test_framework.address import (
     key_to_p2wpkh,
+    output_key_to_p2tr,
     script_to_p2wsh,
 )
 from test_framework.descriptors import descsum_create
@@ -304,6 +305,9 @@ class DecodeScriptTest(BitcoinTestFramework):
         def wsh_addr(script):
             return f"addr({script_to_p2wsh(bytes.fromhex(script))})"
 
+        def tr_addr(xonly):
+            return f"addr({output_key_to_p2tr(bytes.fromhex(xonly))})"
+
         p2pk_not_on_curve = push(not_on_curve) + "ac"
         multi_not_on_curve = "51" + push(not_on_curve) + "51ae"
         multi_valid_not_on_curve = "51" + push(valid) + push(not_on_curve) + "52ae"
@@ -313,6 +317,8 @@ class DecodeScriptTest(BitcoinTestFramework):
         p2pk_uncompressed = push(uncompressed) + "ac"
         multi_uncompressed = "51" + push(uncompressed) + "51ae"
         multi_valid_uncompressed = "51" + push(valid) + push(uncompressed) + "52ae"
+        p2tr_not_on_curve = "5120" + not_on_curve[2:]
+        p2tr_x_overflow = "5120" + x_overflow[2:]
 
         # script -> (desc, segwit desc). Uncompressed keys are invalid in P2WSH, so there is no segwit result.
         expected = {
@@ -350,6 +356,15 @@ class DecodeScriptTest(BitcoinTestFramework):
             ),
             multi_valid_uncompressed: (
                 f"raw({multi_valid_uncompressed})",
+                None,
+            ),
+            # P2TR output key. Witness programs are not wrapped again, so there is no segwit result.
+            p2tr_not_on_curve: (
+                tr_addr(not_on_curve[2:]),
+                None,
+            ),
+            p2tr_x_overflow: (
+                tr_addr(x_overflow[2:]),
                 None,
             ),
         }
