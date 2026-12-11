@@ -265,6 +265,8 @@ class BlockDataCopier:
                 else: # If no space in cache, seek forward
                     self.inF.seek(inLen, os.SEEK_CUR)
 
+        if self.outF is not None:
+            self.outF.truncate()
         print("Done (%i blocks written)" % (self.blkCountOut))
 
 if __name__ == '__main__':

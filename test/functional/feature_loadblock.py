@@ -70,12 +70,19 @@ class LoadblockTest(BitcoinTestFramework):
         subprocess.run([sys.executable, linearize_data_file, cfg_file],
                        check=True)
 
+        self.log.info("Rewrite the bootstrap file without its last block")
+        hash_list_path = Path(hash_list.name)
+        hashes = hash_list_path.read_text().splitlines(keepends=True)
+        hash_list_path.write_text("".join(hashes[:-1]))
+        subprocess.run([sys.executable, linearize_data_file, cfg_file], check=True)
+
         self.log.info("Restart second, unsynced node with bootstrap file")
         self.restart_node(1, extra_args=[f"-loadblock={bootstrap_file}"])
-        assert_equal(self.nodes[1].getblockcount(), 100)  # start_node is blocking on all block files being imported
+        expected_height = COINBASE_MATURITY - 1
+        assert_equal(self.nodes[1].getblockcount(), expected_height)  # start_node is blocking on all block files being imported
 
-        assert_equal(self.nodes[1].getblockchaininfo()['blocks'], 100)
-        assert_equal(self.nodes[0].getbestblockhash(), self.nodes[1].getbestblockhash())
+        assert_equal(self.nodes[1].getblockchaininfo()['blocks'], expected_height)
+        assert_equal(self.nodes[0].getblockhash(expected_height), self.nodes[1].getbestblockhash())
 
 
 if __name__ == '__main__':
