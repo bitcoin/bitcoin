@@ -2469,6 +2469,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 bool StartIndexBackgroundSync(NodeContext& node)
 {
     ChainstateManager& chainman = *Assert(node.chainman);
+    // TODO(#37193): Before starting indexes, check for required blocks pruned above the snapshot base during background validation
     const Chainstate& chainstate = WITH_LOCK(::cs_main, return chainman.ValidatedChainstate());
     const CChain& index_chain = chainstate.m_chain;
     const int current_height = WITH_LOCK(::cs_main, return index_chain.Height());

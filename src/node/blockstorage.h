@@ -248,6 +248,7 @@ private:
      *
      * @param[out]   setFilesToPrune   The set of file indices that can be unlinked will be returned
      * @param        last_prune        The last height we're able to prune, according to the prune locks
+     * @return Whether a lock prevented pruning an eligible file and usage plus the buffer is still at or above the target
      */
     [[nodiscard]] bool FindFilesToPrune(
         std::set<int>& setFilesToPrune,

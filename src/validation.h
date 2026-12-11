@@ -577,6 +577,7 @@ protected:
 
     std::optional<const char*> m_last_script_check_reason_logged GUARDED_BY(::cs_main){};
 
+    /// Last prune height where a lock triggered a chainstate flush
     std::optional<int> m_last_prune_lock_flush_height GUARDED_BY(::cs_main);
 
 public:
@@ -739,10 +740,10 @@ public:
      * Update the on-disk chain state.
      * The caches and indexes are flushed depending on the mode we're called with
      * if they're too large, if it's been a while since the last write,
-     * or always and in all cases if we're in prune mode and are deleting files.
+     * when pruning deletes files, or when automatic pruning requests a flush
+     * so an index can advance its prune lock.
      *
-     * If FlushStateMode::NONE is used, then FlushStateToDisk(...) won't do anything
-     * besides checking if we need to prune.
+     * FlushStateMode::NONE only checks pruning and flushes when pruning requires it.
      *
      * @returns true unless a system error occurred
      */
@@ -754,10 +755,10 @@ public:
     //! Flush all changes to disk.
     void ForceFlushStateToDisk(bool wipe_cache = true);
 
-    //! Prune blockfiles from the disk if necessary and then flush chainstate changes
-    //! if we pruned.
+    //! Check automatic pruning and flush if files are pruned or a prune lock requires it
     void PruneAndFlush();
 
+    //! Schedule another automatic pruning check if a lock-triggered flush is still recorded
     void RetryPruneLockFlush() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /**
