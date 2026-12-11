@@ -55,12 +55,12 @@ debug log about your I2P configuration and connections. Run `bitcoin-cli help
 logging` for more information.
 
 ```
--onlynet=i2p
+-outboundnet=i2p
 ```
 
 Make automatic outbound connections only to I2P addresses. Inbound and manual
 connections are not affected by this option. It can be specified multiple times
-to allow multiple networks, e.g. onlynet=onion, onlynet=i2p.
+to allow multiple networks, e.g. outboundnet=onion, outboundnet=i2p.
 
 I2P support was added to Bitcoin Core in version 22.0 and there may be fewer I2P
 peers than Tor or IP ones. Therefore, using I2P alone without other networks may
@@ -68,9 +68,9 @@ make a node more susceptible to [Sybil
 attacks](https://en.bitcoin.it/wiki/Weaknesses#Sybil_attack). You can use
 `bitcoin-cli -addrinfo` to see the number of I2P addresses known to your node.
 
-Another consideration with `onlynet=i2p` is that the initial blocks download
+Another consideration with `outboundnet=i2p` is that the initial blocks download
 phase when syncing up a new node can be very slow. This phase can be sped up by
-using other networks, for instance `onlynet=onion`, at the same time.
+using other networks, for instance `outboundnet=onion`, at the same time.
 
 In general, a node can be run with both onion and I2P hidden services (or
 any/all of IPv4/IPv6/onion/I2P/CJDNS), which can provide a potential fallback if

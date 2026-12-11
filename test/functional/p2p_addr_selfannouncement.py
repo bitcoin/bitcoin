@@ -78,7 +78,7 @@ class AddrSelfAnnouncementTest(BitcoinTestFramework):
         self.self_announcement_test(outbound=False, addrv2=True)
         self.self_announcement_test(outbound=True, addrv2=False)
         self.self_announcement_test(outbound=True, addrv2=True)
-        self.test_externalip_bypasses_onlynet()
+        self.test_externalip_bypasses_outboundnet()
 
     @staticmethod
     def inbound_connection_open_assertions(addr_receiver):
@@ -152,14 +152,14 @@ class AddrSelfAnnouncementTest(BitcoinTestFramework):
 
         self.nodes[0].disconnect_p2ps()
 
-    def test_externalip_bypasses_onlynet(self):
-        self.log.info("Test that -externalip onion is advertised despite -onlynet=ipv4")
-        self.restart_node(0, extra_args=["-onlynet=ipv4", f"-externalip={ONION_ADDR}"])
+    def test_externalip_bypasses_outboundnet(self):
+        self.log.info("Test that -externalip onion is advertised despite -outboundnet=ipv4")
+        self.restart_node(0, extra_args=["-outboundnet=ipv4", f"-externalip={ONION_ADDR}"])
 
         netinfo = self.nodes[0].getnetworkinfo()
 
         onion_net = next(n for n in netinfo["networks"] if n["name"] == "onion")
-        assert not onion_net["reachable"], "onion should not be reachable under -onlynet=ipv4"
+        assert not onion_net["reachable"], "onion should not be reachable under -outboundnet=ipv4"
 
         addrs = [a["address"] for a in netinfo["localaddresses"]]
         assert ONION_ADDR in addrs, f"onion address missing from localaddresses: {addrs}"
