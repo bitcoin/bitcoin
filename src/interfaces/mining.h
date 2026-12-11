@@ -37,8 +37,18 @@ class Block
 public:
     virtual ~Block() = default;
 
+    //! Return the block header.
+    virtual CBlockHeader header() = 0;
+
     //! Return the full block.
     virtual CBlock data() = 0;
+
+    /**
+     * Compute merkle path to the coinbase transaction
+     *
+     * @return merkle path ordered from the deepest
+     */
+    virtual std::vector<uint256> coinbaseMerklePath() = 0;
 };
 
 //! Block template interface
@@ -48,25 +58,27 @@ public:
     virtual ~BlockTemplate() = default;
 
     /**
-    * Block header. Its nTime is a suggested timestamp; submitSolution()
-    * takes the final one.
-    *
-    * @note On testnet3 and testnet4 a block more than 20 minutes after the
-    *       previous block MUST use the minimum difficulty. Never roll more
-    *       than 20 minutes past the previous block's time on these networks,
-    *       or the block is invalid (bad-diffbits).
-    *       waitNext() returns a minimum difficulty template once that point
-    *       is reached.
-    */
-    virtual CBlockHeader getBlockHeader() = 0;
-    /**
      * Return the template block. It contains a dummy coinbase transaction
      * that should not be used and may not match a transaction constructed from
      * getCoinbaseTx(). The template is unchanged by submitSolution().
      *
+     * The nTime in its header is a suggested timestamp; submitSolution()
+     * takes the final one.
+     *
      * The handle remains valid after the template is destroyed.
+     *
+     * @note On testnet3 and testnet4 a block more than 20 minutes after the
+     *       previous block MUST use the minimum difficulty. Never roll more
+     *       than 20 minutes past the previous block's time on these networks,
+     *       or the block is invalid (bad-diffbits).
+     *       waitNext() returns a minimum difficulty template once that point
+     *       is reached.
      */
     virtual std::unique_ptr<Block> block() = 0;
+
+    //! Deprecated older method preserved to return an explicit error for IPC
+    //! clients using mining.capnp @1.
+    [[noreturn]] virtual CBlockHeader getBlockHeaderOld1() { throw std::runtime_error("Old getBlockHeader (@1) not supported. Please update your client!"); }
 
     //! Deprecated older method preserved to return an explicit error for IPC
     //! clients using mining.capnp @2.
@@ -80,12 +92,9 @@ public:
     /** Return fields needed to construct a coinbase transaction */
     virtual node::CoinbaseTx getCoinbaseTx() = 0;
 
-    /**
-     * Compute merkle path to the coinbase transaction
-     *
-     * @return merkle path ordered from the deepest
-     */
-    virtual std::vector<uint256> getCoinbaseMerklePath() = 0;
+    //! Deprecated older method preserved to return an explicit error for IPC
+    //! clients using mining.capnp @6.
+    [[noreturn]] virtual std::vector<uint256> getCoinbaseMerklePathOld6() { throw std::runtime_error("Old getCoinbaseMerklePath (@6) not supported. Please update your client!"); }
 
     /**
      * Construct and broadcast a block from a copy of the template,
