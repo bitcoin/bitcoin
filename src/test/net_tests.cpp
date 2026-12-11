@@ -14,6 +14,7 @@
 #include <netbase.h>
 #include <netmessagemaker.h>
 #include <node/protocol_version.h>
+#include <protocol.h>
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
@@ -22,6 +23,7 @@
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <test/util/validation.h>
+#include <util/check.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <validation.h>
@@ -1840,6 +1842,103 @@ BOOST_AUTO_TEST_CASE(addlocal_onlynet_externalip)
         g_reachable_nets.Add(net);
     }
     fDiscover = discover_orig;
+}
+
+BOOST_AUTO_TEST_CASE(socket_error_tests)
+{
+    /**
+     * A mocked Sock derived from DynSock.
+     *
+     * Send() and Recv() fail with a recoverable error (WSAEWOULDBLOCK) on the first call,
+     * then succeed for all subsequent calls. This tests the retry logic for non-blocking
+     * socket failures.
+     */
+    class ErrorSock : public DynSock
+    {
+    public:
+        explicit ErrorSock(std::shared_ptr<Pipes> pipes) : DynSock{std::move(pipes)} {}
+        DynSock& operator=(Sock&&) override { AssertUnreachable(); }
+
+        ssize_t Send(const void* buf, size_t len, int flags) const override
+        {
+            if (!m_send_failed) {
+                m_send_failed = true;
+#ifdef WIN32
+                WSASetLastError(WSAEWOULDBLOCK);
+#else
+                errno = WSAEWOULDBLOCK;
+#endif
+                return -1;
+            }
+            return DynSock::Send(buf, len, flags);
+        }
+
+        ssize_t Recv(void* buf, size_t len, int flags) const override
+        {
+            if (!m_recv_failed) {
+                m_recv_failed = true;
+#ifdef WIN32
+                WSASetLastError(WSAEWOULDBLOCK);
+#else
+                errno = WSAEWOULDBLOCK;
+#endif
+                return -1;
+            }
+            return DynSock::Recv(buf, len, flags);
+        }
+
+        mutable bool m_send_failed{false};
+        mutable bool m_recv_failed{false};
+    };
+
+    auto& connman{static_cast<ConnmanTestMsg&>(*m_node.connman)};
+    auto pipes{std::make_shared<DynSock::Pipes>()};
+    auto sock{std::make_shared<ErrorSock>(pipes)};
+    auto pnode{std::make_unique<CNode>(/*id=*/0,
+                                       /*sock=*/sock,
+                                       /*addrIn=*/CAddress{},
+                                       /*nKeyedNetGroupIn=*/0,
+                                       /*nLocalHostNonceIn=*/0,
+                                       /*addrBindIn=*/CService{},
+                                       /*addrNameIn=*/"",
+                                       /*conn_type_in=*/ConnectionType::INBOUND,
+                                       /*inbound_onion=*/false,
+                                       /*network_key=*/0)};
+
+    // Initialize the peer connection.
+    CNode& node{*pnode};
+    m_node.peerman->InitializeNode(node, NODE_NONE);
+    connman.AddTestNode(*pnode.release());
+
+    // Queue the test message for sending via the socket.
+    // First send returns a recoverable error.
+    connman.PushMessage(&node, NetMsg::Make(NetMsgType::VERACK));
+    BOOST_REQUIRE(!node.fDisconnect);
+    BOOST_CHECK_EQUAL(WITH_LOCK(node.cs_vSend, return node.nSendBytes), 0U);
+
+    // Second send succeeds on retry.
+    connman.SocketHandlerPublic();
+    BOOST_REQUIRE(!node.fDisconnect);
+    char sent_wire_bytes[CMessageHeader::HEADER_SIZE];
+    const ssize_t bytes_in_pipe{pipes->send.GetBytes(sent_wire_bytes, sizeof(sent_wire_bytes))};
+    BOOST_CHECK_EQUAL(WITH_LOCK(node.cs_vSend, return node.nSendBytes), static_cast<uint64_t>(bytes_in_pipe));
+
+    // Queue the same test message for receiving via the socket.
+    auto message{NetMsg::Make(NetMsgType::VERACK)};
+    V1Transport transport{/*node_id=*/0};
+    BOOST_REQUIRE(transport.SetMessageToSend(message));
+    const auto& [bytes, more, msg_type] = transport.GetBytesToSend(/*have_next_message=*/false);
+    pipes->recv.PushBytes(bytes.data(), bytes.size());
+
+    // First receive returns a recoverable error.
+    connman.SocketHandlerPublic();
+    BOOST_REQUIRE(!node.fDisconnect);
+    BOOST_CHECK_EQUAL(WITH_LOCK(node.cs_vRecv, return node.nRecvBytes), 0U);
+
+    // Second receive succeeds on retry.
+    connman.SocketHandlerPublic();
+    BOOST_REQUIRE(!node.fDisconnect);
+    BOOST_CHECK_EQUAL(WITH_LOCK(node.cs_vRecv, return node.nRecvBytes), bytes.size());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
