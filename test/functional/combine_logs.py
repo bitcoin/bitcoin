@@ -145,7 +145,7 @@ def get_log_events(source, logfile):
             timestamp = ''
             for line in infile:
                 # skip blank lines
-                if line == '\n':
+                if not line.strip():
                     continue
                 # if this line has a timestamp, it's the start of a new log event.
                 time_match = TIMESTAMP_PATTERN.match(line)
@@ -164,7 +164,8 @@ def get_log_events(source, logfile):
                     # Add the line. Prefix with space equivalent to the source + timestamp so log lines are aligned
                     event += "                                   " + line
             # Flush the final event
-            yield LogEvent(timestamp=timestamp, source=source, event=event.rstrip())
+            if event:
+                yield LogEvent(timestamp=timestamp, source=source, event=event.rstrip())
     except FileNotFoundError:
         print("File %s could not be opened. Continuing without it." % logfile, file=sys.stderr)
 
