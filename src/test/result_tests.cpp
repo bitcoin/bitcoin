@@ -4,6 +4,7 @@
 
 #include <tinyformat.h>
 #include <util/check.h>
+#include <util/expected.h>
 #include <util/result.h>
 #include <util/translation.h>
 
@@ -320,6 +321,21 @@ BOOST_AUTO_TEST_CASE(check_ptr)
     auto result_error_null = PtrFn(std::nullopt, false);
     ExpectResult(result_error_null, false, Untranslated("PtrFn(nullopt) error."));
     BOOST_CHECK(!result_error_null);
+}
+
+BOOST_AUTO_TEST_CASE(check_expected_conversion)
+{
+    // Converting a successful Expected keeps its value.
+    util::Result<int, int> ok{util::Expected<int, int>{5}};
+    BOOST_REQUIRE(ok);
+    BOOST_CHECK_EQUAL(*ok, 5);
+    util::Result<void, int> ok_void{util::Expected<void, int>{}};
+    BOOST_CHECK(ok_void);
+
+    // Converting a failed Expected keeps its error value.
+    util::Result<int, int> failed{util::Expected<int, int>{util::Unexpected{7}}};
+    BOOST_REQUIRE(!failed);
+    BOOST_CHECK_EQUAL(failed.error(), 7);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

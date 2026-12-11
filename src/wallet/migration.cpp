@@ -65,15 +65,16 @@ static std::string MigrationFilePrefix(CWallet& wallet)
     return fs::PathToString(legacy_wallet_path.filename());
 }
 
-bool CWallet::MigrateToSQLite(bilingual_str& error)
+util::Result<void> CWallet::MigrateToSQLite()
 {
     AssertLockHeld(cs_wallet);
+    util::Result<void> result;
 
     WalletLogPrintf("Migrating wallet storage database from BerkeleyDB to SQLite.");
 
     if (m_database->Format() == "sqlite") {
-        error = _("Error: This wallet already uses SQLite");
-        return false;
+        result.update(util::Error{_("Error: This wallet already uses SQLite")});
+        return result;
     }
 
     // Get all of the records for DB type migration
@@ -81,8 +82,8 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
     std::unique_ptr<DatabaseCursor> cursor = batch->GetNewCursor();
     std::vector<std::pair<SerializeData, SerializeData>> records;
     if (!cursor) {
-        error = _("Error: Unable to begin reading all records in the database");
-        return false;
+        result.update(util::Error{_("Error: Unable to begin reading all records in the database")});
+        return result;
     }
     DatabaseCursor::Status status = DatabaseCursor::Status::FAIL;
     while (true) {
@@ -99,8 +100,8 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
     cursor.reset();
     batch.reset();
     if (status != DatabaseCursor::Status::DONE) {
-        error = _("Error: Unable to read all records in the database");
-        return false;
+        result.update(util::Error{_("Error: Unable to read all records in the database")});
+        return result;
     }
 
     // Close this database. It stays untouched until the new one is fully built
@@ -113,8 +114,8 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
     // Refuse any existing path, not just an existing database (all that require_create checks), so cleanup only
     // deletes files this function created.
     if (std::error_code ec; fs::exists(fs::symlink_status(tmp_wallet_path, ec))) {
-        error = strprintf(_("Error: Unable to create the new database for wallet '%s'. Temporary path '%s' already exists."), GetName(), fs::PathToString(tmp_wallet_path));
-        return false;
+        result.update(util::Error{strprintf(_("Error: Unable to create the new database for wallet '%s'. Temporary path '%s' already exists."), GetName(), fs::PathToString(tmp_wallet_path))});
+        return result;
     }
 
     // Generate the path for the location of the migrated wallet
@@ -125,13 +126,13 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
     DatabaseOptions opts;
     opts.require_create = true;
     opts.require_format = DatabaseFormat::SQLITE;
-    DatabaseStatus db_status;
-    std::unique_ptr<WalletDatabase> new_db = ResultExtract(MakeDatabase(tmp_wallet_path, opts), &db_status, &error);
+    auto make_db{MakeDatabase(tmp_wallet_path, opts)};
+    std::unique_ptr<WalletDatabase> new_db{make_db ? std::move(make_db.value()) : nullptr};
 
     // Set the error, then delete the temporary database and its directory. The directory did not exist before, so it
     // only holds files of the new db, including any left by a failed creation.
     const auto remove_tmp_and_fail = [&](bilingual_str err) {
-        error = std::move(err);
+        result.update(util::Error{std::move(err)});
         new_db.reset(); // Close the db before deleting its files
         std::error_code ec;
         for (auto it{fs::directory_iterator(tmp_wallet_path, ec)}; !ec && it != fs::directory_iterator(); it.increment(ec)) {
@@ -139,14 +140,15 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
         }
         fs::remove(tmp_wallet_path, ec);
         if (ec) {
-            error += Untranslated(" ") + strprintf(_("The temporary database at %s could not be removed."), fs::PathToString(tmp_wallet_path));
+            result.update(util::Error{strprintf(_("The temporary database at %s could not be removed."), fs::PathToString(tmp_wallet_path))});
         }
-        return false;
     };
 
     if (!new_db) {
-        return remove_tmp_and_fail(strprintf(_("Error: Unable to create the new database for wallet '%s'."), GetName()) + Untranslated(" ") + error);
+        remove_tmp_and_fail(strprintf(_("Error: Unable to create the new database for wallet '%s'."), GetName()) + Untranslated(" ") + util::ErrorString(make_db));
+        return result;
     }
+    make_db >> result;
 
     // Write existing records into the new DB
     const bool written = RunWithinTxn(*new_db, "migration: write records to new db", [&records](DatabaseBatch& in_batch) {
@@ -156,7 +158,8 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
         return true;
     });
     if (!written) {
-        return remove_tmp_and_fail(strprintf(_("Error: Unable to write records into the new database for wallet '%s'"), GetName()));
+        remove_tmp_and_fail(strprintf(_("Error: Unable to write records into the new database for wallet '%s'"), GetName()));
+        return result;
     }
 
     // ######################################################################
@@ -169,14 +172,17 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
     // file, so if Erase() fails nothing was removed, and returning false is still correct.
     if (db_file == dst_wallet_dir) {
         Assume(m_database->Files().size() == 1);
-        if (auto res{m_database->Erase()}; !res) return remove_tmp_and_fail(util::ErrorString(res));
+        if (auto res{m_database->Erase()}; !res) {
+            remove_tmp_and_fail(util::ErrorString(res));
+            return result;
+        }
     }
 
     // From here on, the original db may have been erased or replaced. Never return false after this point, as the
     // caller would skip the restore. Throw instead, so it deletes the wallet files and restores the backup.
     if (auto res{MoveDatabase(new_db, dst_wallet_dir, opts)}; !res) {
         remove_tmp_and_fail(util::ErrorString(res));
-        throw std::runtime_error(error.original);
+        throw std::runtime_error(util::ErrorString(result).original);
     }
     // The caller's rollback deletes m_database's files, so point it at the new db as soon as it replaces the original
     m_database = std::move(new_db);
@@ -185,26 +191,24 @@ bool CWallet::MigrateToSQLite(bilingual_str& error)
     if (std::error_code ec; !fs::remove(tmp_wallet_path, ec)) {
         throw std::runtime_error(strprintf("Unable to remove temporary directory %s after moving the new database: %s", fs::PathToString(tmp_wallet_path), ec ? ec.message() : "it no longer exists"));
     }
-    return true;
+    return result;
 }
 
-std::optional<MigrationData> CWallet::GetDescriptorsForLegacy(bilingual_str& error) const
+util::Result<MigrationData> CWallet::GetDescriptorsForLegacy() const
 {
     AssertLockHeld(cs_wallet);
 
     LegacyDataSPKM* legacy_spkm = GetLegacyDataSPKM();
     if (!Assume(legacy_spkm)) {
         // This shouldn't happen
-        error = Untranslated(STR_INTERNAL_BUG("Error: Legacy wallet data missing"));
-        return std::nullopt;
+        return util::Error{Untranslated(STR_INTERNAL_BUG("Error: Legacy wallet data missing"))};
     }
 
     std::optional<MigrationData> res = legacy_spkm->MigrateToDescriptor();
     if (res == std::nullopt) {
-        error = _("Error: Unable to produce descriptors for this legacy wallet. Make sure to provide the wallet's passphrase if it is encrypted.");
-        return std::nullopt;
+        return {util::Error{_("Error: Unable to produce descriptors for this legacy wallet. Make sure to provide the wallet's passphrase if it is encrypted.")}};
     }
-    return res;
+    return std::move(*res);
 }
 
 util::Result<void> CWallet::ApplyMigrationData(WalletBatch& local_wallet_batch, MigrationData& data)
@@ -429,13 +433,17 @@ util::Result<void> CWallet::ApplyMigrationData(WalletBatch& local_wallet_batch, 
     return {}; // all good
 }
 
-bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, MigrationResult& res, const bool load_on_startup = true) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+util::Result<void> DoMigration(CWallet& wallet, WalletContext& context, MigrationResult& res, const bool load_on_startup = true) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     AssertLockHeld(wallet.cs_wallet);
+    util::Result<void> result;
 
     // Get all of the descriptors from the legacy wallet
-    std::optional<MigrationData> data = wallet.GetDescriptorsForLegacy(error);
-    if (data == std::nullopt) return false;
+    auto data{wallet.GetDescriptorsForLegacy() >> result};
+    if (!data) {
+        result.update(util::Error{});
+        return result;
+    }
 
     // Create the watchonly and solvable wallets if necessary
     if (data->watch_descs.size() > 0 || data->solvable_descs.size() > 0) {
@@ -458,21 +466,22 @@ bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, 
 
         const auto fn_create_wallet = [&context, &options, &empty_context, load_on_startup](const std::string& wallet_name,
                                                                            const std::vector<std::pair<std::string, int64_t>>& descs_to_import,
-                                                                           std::shared_ptr<CWallet>& out_wallet, bilingual_str& error) {
+                                                                           std::shared_ptr<CWallet>& out_wallet) -> util::Result<void> {
+            util::Result<void> result;
             try {
-                DatabaseStatus status;
-                std::vector<bilingual_str> warnings;
-                std::unique_ptr<WalletDatabase> database = MakeWalletDatabase(wallet_name, options, status, error);
+                auto database{MakeWalletDatabase(wallet_name, options)};
                 if (!database) {
-                    error = strprintf(_("Wallet file creation failed: %s"), error);
-                    return false;
+                    result.update(util::Error{strprintf(_("Wallet file creation failed: %s"), util::ErrorString(database))});
+                    return result;
                 }
+                database >> result;
 
-                out_wallet = CWallet::CreateNew(empty_context, wallet_name, std::move(database), options.create_flags, /*born_encrypted=*/false, error, warnings);
-                if (!out_wallet) {
-                    error = strprintf(_("Error: Failed to create new wallet '%s'"), wallet_name);
-                    return false;
+                auto created{CWallet::CreateNew(empty_context, wallet_name, std::move(database.value()), options.create_flags, /*born_encrypted=*/false) >> result};
+                if (!created) {
+                    result.update(util::Error{strprintf(_("Error: Failed to create new wallet '%s'"), wallet_name)});
+                    return result;
                 }
+                out_wallet = std::move(created.value());
                 LOCK(out_wallet->cs_wallet);
 
                 // Parse the descriptors and add them to the new wallet
@@ -493,48 +502,52 @@ bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, 
                 }
 
                 // Add the wallet to settings
-                UpdateWalletSetting(*context.chain, wallet_name, load_on_startup, warnings);
-                return true;
+                UpdateWalletSetting(*context.chain, wallet_name, load_on_startup) >> result;
             } catch (std::exception& e) {
-                error = strprintf(_("Failed to create new wallet '%s'. Error: %s"), wallet_name, e.what());
-                return false;
+                result.update(util::Error{strprintf(_("Failed to create new wallet '%s'. Error: %s"), wallet_name, e.what())});
             }
+            return result;
         };
 
         if (data->watch_descs.size() > 0) {
             wallet.WalletLogPrintf("Making a new watchonly wallet containing the watched scripts");
-            bool ret = fn_create_wallet(/*wallet_name=*/MigrationPrefixName(wallet) + "_watchonly", data->watch_descs, /*out_wallet=*/data->watchonly_wallet, error);
+            auto ret{fn_create_wallet(/*wallet_name=*/MigrationPrefixName(wallet) + "_watchonly", data->watch_descs, /*out_wallet=*/data->watchonly_wallet) >> result};
             res.watchonly_wallet = data->watchonly_wallet; // always set just so it can be cleaned up later
-            if (!ret) return false;
+            if (!ret) {
+                result.update(util::Error{});
+                return result;
+            }
         }
         if (data->solvable_descs.size() > 0) {
             wallet.WalletLogPrintf("Making a new watchonly wallet containing the unwatched solvable scripts");
-            bool ret = fn_create_wallet(/*wallet_name=*/MigrationPrefixName(wallet) + "_solvables", data->solvable_descs, /*out_wallet=*/data->solvable_wallet, error);
+            auto ret{fn_create_wallet(/*wallet_name=*/MigrationPrefixName(wallet) + "_solvables", data->solvable_descs, /*out_wallet=*/data->solvable_wallet) >> result};
             res.solvables_wallet = data->solvable_wallet;  // always set just so it can be cleaned up later
-            if (!ret) return false;
+            if (!ret) {
+                result.update(util::Error{});
+                return result;
+            }
         }
     }
 
     // Add the descriptors to the wallet, remove the LegacyDataSPKM, and clean up transactions and address book data
-    return RunWithinTxn(wallet.GetDatabase(), /*process_desc=*/"apply migration process", [&](WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet){
-        if (auto res_migration = wallet.ApplyMigrationData(batch, *data); !res_migration) {
-            error = util::ErrorString(res_migration);
-            return false;
-        }
-        wallet.WalletLogPrintf("Wallet migration complete.");
-        return true;
-    });
+    bool committed{RunWithinTxn(wallet.GetDatabase(), /*process_desc=*/"apply migration process", [&](WalletBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet){
+        result.update(wallet.ApplyMigrationData(batch, *data));
+        if (result) wallet.WalletLogPrintf("Wallet migration complete.");
+        return bool{result};
+    })};
+    if (result && !committed) result.update(util::Error{_("Error starting/committing db txn for wallet migration process")});
+    return result;
 }
 
 util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& wallet_name, const SecureString& passphrase, WalletContext& context, bool load_wallet)
 {
-    std::vector<bilingual_str> warnings;
-    bilingual_str error;
+    util::Result<MigrationResult> result;
 
     // The only kind of wallets that could be loaded are descriptor ones, which don't need to be migrated.
     if (auto wallet = GetWallet(context, wallet_name)) {
         assert(wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
-        return util::Error{_("Error: This wallet is already a descriptor wallet")};
+        result.update(util::Error{_("Error: This wallet is already a descriptor wallet")});
+        return result;
     } else {
         // Check if the wallet is BDB
         const auto& wallet_path = GetWalletPath(wallet_name);
@@ -556,36 +569,40 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     DatabaseOptions options;
     options.require_existing = true;
     options.require_format = DatabaseFormat::BERKELEY_RO;
-    DatabaseStatus status;
-    std::unique_ptr<WalletDatabase> database = MakeWalletDatabase(wallet_name, options, status, error);
+    auto database{MakeWalletDatabase(wallet_name, options) >> result};
     if (!database) {
-        return util::Error{Untranslated("Wallet file verification failed.") + Untranslated(" ") + error};
+        auto& errors{result.messages().errors};
+        errors.insert(errors.begin(), Untranslated("Wallet file verification failed."));
+        result.update(util::Error{});
+        return result;
     }
 
     // Make the local wallet
-    std::shared_ptr<CWallet> local_wallet = CWallet::LoadExisting(empty_context, wallet_name, std::move(database), error, warnings);
+    auto local_wallet{CWallet::LoadExisting(empty_context, wallet_name, std::move(database.value())) >> result};
     if (!local_wallet) {
-        return util::Error{Untranslated("Wallet loading failed.") + Untranslated(" ") + error};
+        auto& errors{result.messages().errors};
+        errors.insert(errors.begin(), Untranslated("Wallet loading failed."));
+        result.update(util::Error{});
+        return result;
     }
 
-    return MigrateLegacyToDescriptor(std::move(local_wallet), passphrase, context, load_wallet);
+    return MigrateLegacyToDescriptor(std::move(local_wallet.value()), passphrase, context, load_wallet);
 }
 
 util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet> local_wallet, const SecureString& passphrase, WalletContext& context, bool load_wallet)
 {
+    util::Result<MigrationResult> result{util::Error{}};
     MigrationResult res;
-    bilingual_str error;
-    std::vector<bilingual_str> warnings;
 
     DatabaseOptions options;
     options.require_existing = true;
-    DatabaseStatus status;
 
     const std::string wallet_name = local_wallet->GetName();
 
     // Before anything else, check if there is something to migrate.
     if (local_wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
-        return util::Error{_("Error: This wallet is already a descriptor wallet")};
+        result.update(util::Error{_("Error: This wallet is already a descriptor wallet")});
+        return result;
     }
 
     // Make a backup of the DB in the wallet's directory with a unique filename
@@ -599,15 +616,17 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
     fs::path backup_filename = fs::PathFromString(strprintf("%s_%d.legacy.bak", backup_prefix, GetTime()));
     fs::path backup_path = fsbridge::AbsPathJoin(GetWalletDir(), backup_filename);
     if (!local_wallet->BackupWallet(fs::PathToString(backup_path))) {
-        return util::Error{_("Error: Unable to make a backup of your wallet")};
+        result.update(util::Error{_("Error: Unable to make a backup of your wallet")});
+        return result;
     }
     res.backup_path = backup_path;
 
-    bool success = false;
-
     // Unlock the wallet if needed
     if (local_wallet->IsLocked()) {
-        if (auto unlocked{local_wallet->Unlock(passphrase)}; !unlocked) return util::Error{unlocked.error().message};
+        if (auto unlocked{local_wallet->Unlock(passphrase)}; !unlocked) {
+            result.update(util::Error{unlocked.error().message});
+            return result;
+        }
     }
 
     // Indicates whether the current wallet is empty after migration.
@@ -621,20 +640,25 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
     try {
         LOCK(local_wallet->cs_wallet);
         // First change to using SQLite
-        if (!local_wallet->MigrateToSQLite(error)) return util::Error{error};
+        if (!(local_wallet->MigrateToSQLite() >> result)) {
+            result.update(util::Error{});
+            return result;
+        }
 
         // Do the migration of keys and scripts for non-empty wallets, and cleanup if it fails
         if (HasLegacyRecords(*local_wallet)) {
-            success = DoMigration(*local_wallet, context, error, res, load_wallet);
+            if (DoMigration(*local_wallet, context, res, load_wallet) >> result) {
+                result.update({});
+            }
             // No scripts mean empty wallet after migration
             empty_local_wallet = local_wallet->GetAllScriptPubKeyMans().empty();
         } else {
             // Make sure that descriptors flag is actually set
             local_wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-            success = true;
+            result.update({});
         }
     } catch (const std::exception& e) {
-        error = Untranslated(strprintf("Migration failed: %s", e.what()));
+        result.update(util::Error{Untranslated(strprintf("Migration failed: %s", e.what()))});
     }
 
     // In case of loading failure, we need to remember the wallet files we have created to remove.
@@ -659,7 +683,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
     };
 
 
-    if (success) {
+    if (result) {
         Assume(!res.wallet); // We will set it here.
         // Check if the local wallet is empty after migration
         if (empty_local_wallet) {
@@ -674,12 +698,12 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
             /** We only override the load_on_startup setting in case the user explicitly said
              * that he does not want to load the wallet, otherwise keep the old wallet configuration */
         } else {
-            UpdateWalletSetting(*context.chain, wallet_name, /*load_on_startup=*/false, warnings);
+            UpdateWalletSetting(*context.chain, wallet_name, /*load_on_startup=*/false) >> result;
         }
         // Migration successful, if load_wallet is set load all the migrated wallets.
         bool main_wallet_set{false};
         for (std::shared_ptr<CWallet>* wallet_ptr : {&local_wallet, &res.watchonly_wallet, &res.solvables_wallet}) {
-            if (success && *wallet_ptr) {
+            if (result && *wallet_ptr) {
                 std::shared_ptr<CWallet>& wallet = *wallet_ptr;
                 // Track db path
                 track_for_cleanup(*wallet);
@@ -687,13 +711,16 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
                 std::string wallet_name = wallet->GetName();
                 wallet.reset();
                 if (load_wallet) {
-                    wallet = LoadWallet(context, wallet_name, /*load_on_start=*/std::nullopt, options, status, error, warnings);
+                    auto loaded{LoadWallet(context, wallet_name, /*load_on_start=*/std::nullopt, options)};
+                    if (loaded) wallet = loaded.value();
                     if (!wallet) {
                         LogError("Failed to load wallet '%s' after migration. Rolling back migration to preserve consistency. "
-                                 "Error cause: %s\n", wallet_name, error.original);
-                        success = false;
+                                 "Error cause: %s\n", wallet_name, util::ErrorString(loaded).original);
+                        result.update(util::Error{});
+                        loaded >> result;
                         break;
                     }
+                    loaded >> result;
                 }
                 // Set the first wallet as the main one.
                 // The loop order is intentional and must always start with the local wallet.
@@ -710,7 +737,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
             }
         }
     }
-    if (!success) {
+    if (!result) {
         // Make list of wallets to cleanup
         std::vector<std::shared_ptr<CWallet>> created_wallets;
         if (local_wallet) created_wallets.push_back(std::move(local_wallet));
@@ -726,9 +753,9 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
         for (std::shared_ptr<CWallet>& w : created_wallets) {
             if (w->HaveChain()) {
                 // Unloading for wallets that were loaded for normal use
-                if (!RemoveWallet(context, w, /*load_on_start=*/false)) {
-                    error += _("\nUnable to cleanup failed migration");
-                    return util::Error{error};
+                if (!(RemoveWallet(context, w, /*load_on_start=*/false) >> result)) {
+                    result.update(util::Error{_("\nUnable to cleanup failed migration")});
+                    return result;
                 }
                 WaitForDeleteWallet(std::move(w));
             } else {
@@ -751,18 +778,19 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
 
         // Restore the backup
         // Convert the backup file to the wallet db file by renaming it and moving it into the wallet's directory.
-        bilingual_str restore_error;
-        const auto& ptr_wallet = RestoreWallet(context, backup_path, wallet_name, /*load_on_start=*/std::nullopt, status, restore_error, warnings, /*load_after_restore=*/false, /*allow_unnamed=*/true);
-        if (!restore_error.empty()) {
-            error += restore_error + _("\nUnable to restore backup of wallet.");
-            return util::Error{error};
+        auto ptr_wallet{RestoreWallet(context, backup_path, wallet_name, /*load_on_start=*/std::nullopt, /*load_after_restore=*/false, /*allow_unnamed=*/true) >> result};
+        if (!ptr_wallet.has_value()) {
+            result.update(util::Error{_("\nUnable to restore backup of wallet.")});
+            return result;
         }
         // Verify that the legacy wallet is not loaded after restoring from the backup.
-        assert(!ptr_wallet);
+        assert(!ptr_wallet.value());
 
-        return util::Error{error};
+        result.update(util::Error{});
+        return result;
     }
-    return res;
+    result.update(std::move(res));
+    return result;
 }
 
 } // namespace wallet

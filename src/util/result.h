@@ -18,6 +18,11 @@
 #include <vector>
 
 namespace util {
+template <class T, class E>
+class Expected;
+template <class E>
+class Unexpected;
+
 //! The Result<SuccessType, ErrorType, MessagesType> class provides
 //! an efficient way for functions to return structured result information, as
 //! well as descriptive error messages.
@@ -217,6 +222,23 @@ public:
     Result(O&& other)
     {
         move</*DstConstructed=*/false>(*this, other);
+    }
+
+    template<typename E>
+    Result(Unexpected<E>&& e) : Result{Error{}, std::move(e.error())} {}
+
+    template<typename T, typename E>
+    Result(Expected<T, E>&& e)
+    {
+        if (e) {
+            if constexpr (std::is_void_v<T>) {
+                construct<false>(*this);
+            } else {
+                construct<false>(*this, std::move(e.value()));
+            }
+        } else {
+            construct<true>(*this, std::move(e.error()));
+        }
     }
 
     //! Update this result by moving from another result object. Existing

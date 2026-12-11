@@ -92,7 +92,9 @@ using common::AmountHighWarn;
 using common::PSBTError;
 using interfaces::FoundBlock;
 using kernel::ChainstateRole;
+using util::Error;
 using util::ReplaceAll;
+using util::Result;
 using util::ToString;
 
 namespace wallet {
@@ -123,9 +125,10 @@ bool AddWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet)
     return true;
 }
 
-bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet, std::optional<bool> load_on_start, std::vector<bilingual_str>& warnings)
+util::Result<void> RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet, std::optional<bool> load_on_start)
 {
     assert(wallet);
+    util::Result<void> result;
 
     interfaces::Chain& chain = wallet->chain();
     std::string name = wallet->GetName();
@@ -136,22 +139,19 @@ bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet
     {
         LOCK(context.wallets_mutex);
         std::vector<std::shared_ptr<CWallet>>::iterator i = std::find(context.wallets.begin(), context.wallets.end(), wallet);
-        if (i == context.wallets.end()) return false;
+        if (i == context.wallets.end()) {
+            result.update(util::Error{});
+            return result;
+        }
         context.wallets.erase(i);
     }
     // Notify unload so that upper layers release the shared pointer.
     wallet->NotifyUnload();
 
     // Write the wallet setting
-    UpdateWalletSetting(chain, name, load_on_start, warnings);
+    UpdateWalletSetting(chain, name, load_on_start) >> result;
 
-    return true;
-}
-
-bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet, std::optional<bool> load_on_start)
-{
-    std::vector<bilingual_str> warnings;
-    return RemoveWallet(context, wallet, load_on_start, warnings);
+    return result;
 }
 
 std::vector<std::shared_ptr<CWallet>> GetWallets(WalletContext& context)
@@ -236,59 +236,60 @@ void WaitForDeleteWallet(std::shared_ptr<CWallet>&& wallet)
 }
 
 namespace {
-std::shared_ptr<CWallet> LoadWalletInternal(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings)
+util::ResultPtr<std::shared_ptr<CWallet>, DatabaseStatus> LoadWalletInternal(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, const DatabaseOptions& options)
 {
+    util::ResultPtr<std::shared_ptr<CWallet>, DatabaseStatus> result;
     try {
-        std::unique_ptr<WalletDatabase> database = MakeWalletDatabase(name, options, status, error);
+        auto database{MakeWalletDatabase(name, options) >> result};
         if (!database) {
-            error = Untranslated("Wallet file verification failed.") + Untranslated(" ") + error;
-            return nullptr;
+            auto& errors{result.messages().errors};
+            errors.insert(errors.begin(), Untranslated("Wallet file verification failed."));
+            result.update({util::Error{}, database.error()});
+            return result;
         }
 
         context.chain->initMessage(_("Loading wallet…"));
-        std::shared_ptr<CWallet> wallet = CWallet::LoadExisting(context, name, std::move(database), error, warnings);
+        auto wallet{CWallet::LoadExisting(context, name, std::move(database.value())) >> result};
         if (!wallet) {
-            error = Untranslated("Wallet loading failed.") + Untranslated(" ") + error;
-            status = DatabaseStatus::FAILED_LOAD;
-            return nullptr;
+            auto& errors{result.messages().errors};
+            errors.insert(errors.begin(), Untranslated("Wallet loading failed."));
+            result.update({util::Error{}, DatabaseStatus::FAILED_LOAD});
+            return result;
         }
 
-        NotifyWalletLoaded(context, wallet);
-        AddWallet(context, wallet);
+        NotifyWalletLoaded(context, wallet.value());
+        AddWallet(context, wallet.value());
         wallet->postInitProcess();
 
         // Write the wallet setting
-        UpdateWalletSetting(*context.chain, name, load_on_start, warnings);
+        UpdateWalletSetting(*context.chain, name, load_on_start) >> result;
 
-        return wallet;
+        result.update(std::move(wallet.value()));
     } catch (const std::runtime_error& e) {
-        error = Untranslated(e.what());
-        status = DatabaseStatus::FAILED_LOAD;
-        return nullptr;
+        result.update({util::Error{Untranslated(e.what())}, DatabaseStatus::FAILED_LOAD});
     }
+    return result;
 }
 } // namespace
 
-std::shared_ptr<CWallet> LoadWallet(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings)
+util::ResultPtr<std::shared_ptr<CWallet>, DatabaseStatus> LoadWallet(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, const DatabaseOptions& options)
 {
     auto result = WITH_LOCK(g_loading_wallet_mutex, return g_loading_wallet_set.insert(name));
     if (!result.second) {
-        error = Untranslated("Wallet already loading.");
-        status = DatabaseStatus::FAILED_LOAD;
-        return nullptr;
+        return {util::Error{Untranslated("Wallet already loading.")}, DatabaseStatus::FAILED_LOAD};
     }
-    auto wallet = LoadWalletInternal(context, name, load_on_start, options, status, error, warnings);
+    auto wallet{LoadWalletInternal(context, name, load_on_start, options)};
     WITH_LOCK(g_loading_wallet_mutex, g_loading_wallet_set.erase(result.first));
     return wallet;
 }
 
-std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings)
+util::ResultPtr<std::shared_ptr<CWallet>, DatabaseStatus> CreateWallet(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, DatabaseOptions& options)
 {
+    util::Result<std::shared_ptr<CWallet>, DatabaseStatus> result;
     // Wallet must have a non-empty name
     if (name.empty()) {
-        error = Untranslated("Wallet name cannot be empty");
-        status = DatabaseStatus::FAILED_NEW_UNNAMED;
-        return nullptr;
+        result.update({util::Error{Untranslated("Wallet name cannot be empty")}, DatabaseStatus::FAILED_NEW_UNNAMED});
+        return result;
     }
 
     uint64_t wallet_creation_flags = options.create_flags;
@@ -302,41 +303,41 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
 
     // Private keys must be disabled for an external signer wallet
     if ((wallet_creation_flags & WALLET_FLAG_EXTERNAL_SIGNER) && !(wallet_creation_flags & WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
-        error = Untranslated("Private keys must be disabled when using an external signer");
-        status = DatabaseStatus::FAILED_CREATE;
-        return nullptr;
+        result.update({util::Error{Untranslated("Private keys must be disabled when using an external signer")}, DatabaseStatus::FAILED_CREATE});
+        return result;
     }
 
     // Do not allow a passphrase when private keys are disabled
     if (born_encrypted && (wallet_creation_flags & WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
-        error = Untranslated("Passphrase provided but private keys are disabled. A passphrase is only used to encrypt private keys, so cannot be used for wallets with private keys disabled.");
-        status = DatabaseStatus::FAILED_CREATE;
-        return nullptr;
+        result.update({util::Error{Untranslated("Passphrase provided but private keys are disabled. A passphrase is only used to encrypt private keys, so cannot be used for wallets with private keys disabled.")}, DatabaseStatus::FAILED_CREATE});
+        return result;
     }
 
     // Wallet::Verify will check if we're trying to create a wallet with a duplicate name.
-    std::unique_ptr<WalletDatabase> database = MakeWalletDatabase(name, options, status, error);
+    auto database{MakeWalletDatabase(name, options) >> result};
     if (!database) {
-        error = Untranslated("Wallet file verification failed.") + Untranslated(" ") + error;
-        status = DatabaseStatus::FAILED_VERIFY;
-        return nullptr;
+        auto& errors{result.messages().errors};
+        errors.insert(errors.begin(), Untranslated("Wallet file verification failed."));
+        result.update({util::Error{}, DatabaseStatus::FAILED_VERIFY});
+        return result;
     }
 
     // Make the wallet
     context.chain->initMessage(_("Creating wallet…"));
-    std::shared_ptr<CWallet> wallet = CWallet::CreateNew(context, name, std::move(database), wallet_creation_flags, born_encrypted, error, warnings);
-    if (!wallet) {
-        error = Untranslated("Wallet creation failed.") + Untranslated(" ") + error;
-        status = DatabaseStatus::FAILED_CREATE;
-        return nullptr;
+    auto create{CWallet::CreateNew(context, name, std::move(database.value()), wallet_creation_flags, born_encrypted) >> result};
+    if (!create) {
+        auto& errors{result.messages().errors};
+        errors.insert(errors.begin(), Untranslated("Wallet creation failed."));
+        result.update({util::Error{}, DatabaseStatus::FAILED_CREATE});
+        return result;
     }
+    std::shared_ptr<CWallet> wallet = create.value();
 
     // Encrypt the wallet
     if (born_encrypted) {
         if (!wallet->EncryptWallet(passphrase)) {
-            error = Untranslated("Error: Wallet created but failed to encrypt.");
-            status = DatabaseStatus::FAILED_ENCRYPT;
-            return nullptr;
+            result.update({util::Error{Untranslated("Error: Wallet created but failed to encrypt.")}, DatabaseStatus::FAILED_ENCRYPT});
+            return result;
         }
     }
 
@@ -346,22 +347,22 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
     wallet->postInitProcess();
 
     // Write the wallet settings
-    UpdateWalletSetting(*context.chain, name, load_on_start, warnings);
+    UpdateWalletSetting(*context.chain, name, load_on_start) >> result;
 
-    status = DatabaseStatus::SUCCESS;
-    return wallet;
+    result.update(std::move(wallet));
+    return result;
 }
 
 // Re-creates wallet from the backup file by renaming and moving it into the wallet's directory.
 // If 'load_after_restore=true', the wallet object will be fully initialized and appended to the context.
-std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& backup_file, const std::string& wallet_name, std::optional<bool> load_on_start, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings, bool load_after_restore, bool allow_unnamed)
+util::ResultPtr<std::shared_ptr<CWallet>, DatabaseStatus> RestoreWallet(WalletContext& context, const fs::path& backup_file, const std::string& wallet_name, std::optional<bool> load_on_start, bool load_after_restore, bool allow_unnamed)
 {
+    util::ResultPtr<std::shared_ptr<CWallet>, DatabaseStatus> result;
     // Error if the wallet name is empty and allow_unnamed == false
     // allow_unnamed == true is only used by migration to migrate an unnamed wallet
     if (!allow_unnamed && wallet_name.empty()) {
-        error = Untranslated("Wallet name cannot be empty");
-        status = DatabaseStatus::FAILED_NEW_UNNAMED;
-        return nullptr;
+        result.update({util::Error{Untranslated("Wallet name cannot be empty")}, DatabaseStatus::FAILED_NEW_UNNAMED});
+        return result;
     }
 
     DatabaseOptions options;
@@ -370,15 +371,13 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
 
     const fs::path wallet_path = fsbridge::AbsPathJoin(GetWalletDir(), fs::u8path(wallet_name));
     auto wallet_file = wallet_path / "wallet.dat";
-    std::shared_ptr<CWallet> wallet;
     bool wallet_file_copied = false;
     bool created_parent_dir = false;
 
     try {
         if (!fs::exists(backup_file)) {
-            error = Untranslated("Backup file does not exist");
-            status = DatabaseStatus::FAILED_INVALID_BACKUP_FILE;
-            return nullptr;
+            result.update({util::Error{Untranslated("Backup file does not exist")}, DatabaseStatus::FAILED_INVALID_BACKUP_FILE});
+            return result;
         }
 
         // Wallet directories are allowed to exist, but must not contain a .dat file.
@@ -386,23 +385,20 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
         if (fs::exists(wallet_path)) {
             // If this is a file, it is the db and we don't want to overwrite it.
             if (!fs::is_directory(wallet_path)) {
-                error = Untranslated(strprintf("Failed to restore wallet. Database file exists '%s'.", fs::PathToString(wallet_path)));
-                status = DatabaseStatus::FAILED_ALREADY_EXISTS;
-                return nullptr;
+                result.update({util::Error{Untranslated(strprintf("Failed to restore wallet. Database file exists '%s'.", fs::PathToString(wallet_path)))}, DatabaseStatus::FAILED_ALREADY_EXISTS});
+                return result;
             }
 
             // Check we are not going to overwrite an existing db file
             if (fs::exists(wallet_file)) {
-                error = Untranslated(strprintf("Failed to restore wallet. Database file exists in '%s'.", fs::PathToString(wallet_file)));
-                status = DatabaseStatus::FAILED_ALREADY_EXISTS;
-                return nullptr;
+                result.update({util::Error{Untranslated(strprintf("Failed to restore wallet. Database file exists in '%s'.", fs::PathToString(wallet_file)))}, DatabaseStatus::FAILED_ALREADY_EXISTS});
+                return result;
             }
         } else {
             // The directory doesn't exist, create it
             if (!TryCreateDirectories(wallet_path)) {
-                error = Untranslated(strprintf("Failed to restore database path '%s'.", fs::PathToString(wallet_path)));
-                status = DatabaseStatus::FAILED_ALREADY_EXISTS;
-                return nullptr;
+                result.update({util::Error{Untranslated(strprintf("Failed to restore database path '%s'.", fs::PathToString(wallet_path)))}, DatabaseStatus::FAILED_ALREADY_EXISTS});
+                return result;
             }
             created_parent_dir = true;
         }
@@ -411,16 +407,15 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
         wallet_file_copied = true;
 
         if (load_after_restore) {
-            wallet = LoadWallet(context, wallet_name, load_on_start, options, status, error, warnings);
+            result.update(LoadWallet(context, wallet_name, load_on_start, options));
         }
     } catch (const std::exception& e) {
-        assert(!wallet);
-        if (!error.empty()) error += Untranslated("\n");
-        error += Untranslated(strprintf("Unexpected exception: %s", e.what()));
+        assert(!result.value());
+        result.update({util::Error{Untranslated(strprintf("Unexpected exception: %s", e.what()))}, DatabaseStatus::FAILED_LOAD});
     }
 
     // Remove created wallet path only when loading fails
-    if (load_after_restore && !wallet) {
+    if (load_after_restore && !result) {
         if (wallet_file_copied) fs::remove(wallet_file);
         // Clean up the parent directory if we created it during restoration.
         // As we have created it, it must be empty after deleting the wallet file.
@@ -430,7 +425,7 @@ std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& b
         }
     }
 
-    return wallet;
+    return result;
 }
 
 CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database)
@@ -2170,13 +2165,17 @@ void CWallet::CommitTransaction(
     }
 }
 
-DBErrors CWallet::PopulateWalletFromDB(bilingual_str& error, std::vector<bilingual_str>& warnings)
+Result<void, DBErrors> CWallet::PopulateWalletFromDB()
 {
+    Result<void, DBErrors> result;
     LOCK(cs_wallet);
 
     Assert(m_spk_managers.empty());
     Assert(m_wallet_flags == 0);
     DBErrors nLoadWalletRet = WalletBatch(GetDatabase()).LoadWallet(this);
+    if (nLoadWalletRet != DBErrors::LOAD_OK) {
+        result.update({Error{}, nLoadWalletRet});
+    }
 
     if (m_spk_managers.empty()) {
         assert(m_external_spk_managers.empty());
@@ -2188,40 +2187,40 @@ DBErrors CWallet::PopulateWalletFromDB(bilingual_str& error, std::vector<bilingu
     case DBErrors::LOAD_OK:
         break;
     case DBErrors::NONCRITICAL_ERROR:
-        warnings.push_back(strprintf(_("Error reading %s! All keys read correctly, but transaction data"
-                                       " or address metadata may be missing or incorrect."),
+        result.messages().warnings.push_back(strprintf(_("Error reading %s! All keys read correctly, but transaction data"
+                                    " or address metadata may be missing or incorrect."),
             wallet_file));
         break;
     case DBErrors::NEED_RESCAN:
-        warnings.push_back(strprintf(_("Error reading %s! Transaction data may be missing or incorrect."
-                                       " Rescanning wallet."), wallet_file));
+        result.messages().warnings.push_back(strprintf(_("Error reading %s! Transaction data may be missing or incorrect."
+                                    " Rescanning wallet."), wallet_file));
         break;
     case DBErrors::CORRUPT:
-        error = strprintf(_("Error loading %s: Wallet corrupted"), wallet_file);
+        result.messages().errors.push_back(strprintf(_("Error loading %s: Wallet corrupted"), wallet_file));
         break;
     case DBErrors::TOO_NEW:
-        error = strprintf(_("Error loading %s: Wallet requires newer version of %s"), wallet_file, CLIENT_NAME);
+        result.messages().errors.push_back(strprintf(_("Error loading %s: Wallet requires newer version of %s"), wallet_file, CLIENT_NAME));
         break;
     case DBErrors::EXTERNAL_SIGNER_SUPPORT_REQUIRED:
-        error = strprintf(_("Error loading %s: External signer wallet being loaded without external signer support compiled"), wallet_file);
+        result.messages().errors.push_back(strprintf(_("Error loading %s: External signer wallet being loaded without external signer support compiled"), wallet_file));
         break;
     case DBErrors::UNKNOWN_DESCRIPTOR:
-        error = strprintf(_("Unrecognized descriptor found. Loading wallet %s\n\n"
+        result.messages().errors.push_back(strprintf(_("Unrecognized descriptor found. Loading wallet %s\n\n"
                             "The wallet might have been created on a newer version.\n"
-                            "Please try running the latest software version.\n"), wallet_file);
+                            "Please try running the latest software version.\n"), wallet_file));
         break;
     case DBErrors::UNEXPECTED_LEGACY_ENTRY:
-        error = strprintf(_("Unexpected legacy entry in descriptor wallet found. Loading wallet %s\n\n"
-                            "The wallet might have been tampered with or created with malicious intent.\n"), wallet_file);
+        result.messages().errors.push_back(strprintf(_("Unexpected legacy entry in descriptor wallet found. Loading wallet %s\n\n"
+                            "The wallet might have been tampered with or created with malicious intent.\n"), wallet_file));
         break;
     case DBErrors::LEGACY_WALLET:
-        error = strprintf(_("Error loading %s: Wallet is a legacy wallet. Please migrate to a descriptor wallet using the migration tool (migratewallet RPC)."), wallet_file);
+        result.messages().errors.push_back(strprintf(_("Error loading %s: Wallet is a legacy wallet. Please migrate to a descriptor wallet using the migration tool (migratewallet RPC)."), wallet_file));
         break;
     case DBErrors::LOAD_FAIL:
-        error = strprintf(_("Error loading %s"), wallet_file);
+        result.messages().errors.push_back(strprintf(_("Error loading %s"), wallet_file));
         break;
     } // no default case, so the compiler can warn about missing cases
-    return nLoadWalletRet;
+    return result;
 }
 
 util::Result<void> CWallet::RemoveTxs(std::vector<Txid>& txs_to_remove)
@@ -2737,27 +2736,29 @@ bool CWallet::EraseAddressReceiveRequest(WalletBatch& batch, const CTxDestinatio
     return true;
 }
 
-std::unique_ptr<WalletDatabase> MakeWalletDatabase(const std::string& name, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error_string)
+util::ResultPtr<std::unique_ptr<WalletDatabase>, DatabaseStatus> MakeWalletDatabase(const std::string& name, const DatabaseOptions& options)
 {
-    const auto& wallet_path = GetWalletPath(name);
+    util::ResultPtr<std::unique_ptr<WalletDatabase>, DatabaseStatus> result;
+    auto wallet_path{GetWalletPath(name) >> result};
     if (!wallet_path) {
-        error_string = util::ErrorString(wallet_path);
-        status = DatabaseStatus::FAILED_BAD_PATH;
-        return nullptr;
+        result.update({util::Error{}, DatabaseStatus::FAILED_BAD_PATH});
+        return result;
     }
-    return ResultExtract(MakeDatabase(*wallet_path, options), &status, &error_string);
+    result.update(MakeDatabase(*wallet_path, options));
+    return result;
 }
 
-bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContext& context, bilingual_str& error, std::vector<bilingual_str>& warnings)
+util::Result<void> CWallet::LoadWalletArgs(const ArgsManager& args)
 {
-    interfaces::Chain* chain = context.chain;
-    const ArgsManager& args = *Assert(context.args);
+    util::Result<void> result;
+    CWallet* wallet = this;
+    interfaces::Chain* chain = m_chain;
 
     if (!args.GetArg("-addresstype", "").empty()) {
         std::optional<OutputType> parsed = ParseOutputType(args.GetArg("-addresstype", ""));
         if (!parsed) {
-            error = strprintf(_("Unknown address type '%s'"), args.GetArg("-addresstype", ""));
-            return false;
+            result.update(Error{strprintf(_("Unknown address type '%s'"), args.GetArg("-addresstype", ""))});
+            return result;
         }
         wallet->m_default_address_type = parsed.value();
     }
@@ -2765,8 +2766,8 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
     if (!args.GetArg("-changetype", "").empty()) {
         std::optional<OutputType> parsed = ParseOutputType(args.GetArg("-changetype", ""));
         if (!parsed) {
-            error = strprintf(_("Unknown change type '%s'"), args.GetArg("-changetype", ""));
-            return false;
+            result.update(Error{strprintf(_("Unknown change type '%s'"), args.GetArg("-changetype", ""))});
+            return result;
         }
         wallet->m_default_change_type = parsed.value();
     }
@@ -2774,10 +2775,10 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
     if (const auto arg{args.GetArg("-mintxfee")}) {
         std::optional<CAmount> min_tx_fee = ParseMoney(*arg);
         if (!min_tx_fee) {
-            error = AmountErrMsg("mintxfee", *arg);
-            return false;
+            result.update(Error{AmountErrMsg("mintxfee", *arg)});
+            return result;
         } else if (min_tx_fee.value() > HIGH_TX_FEE_PER_KB) {
-            warnings.push_back(AmountHighWarn("-mintxfee") + Untranslated(" ") +
+            result.messages().warnings.push_back(AmountHighWarn("-mintxfee") + Untranslated(" ") +
                                _("This is the minimum transaction fee you pay on every transaction."));
         }
 
@@ -2790,23 +2791,23 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
             wallet->m_max_aps_fee = -1;
         } else if (std::optional<CAmount> max_aps_fee = ParseMoney(max_aps_fee_str)) {
             if (max_aps_fee.value() > HIGH_APS_FEE) {
-                warnings.push_back(AmountHighWarn("-maxapsfee") + Untranslated(" ") +
+                result.messages().warnings.push_back(AmountHighWarn("-maxapsfee") + Untranslated(" ") +
                                   _("This is the maximum transaction fee you pay (in addition to the normal fee) to prioritize partial spend avoidance over regular coin selection."));
             }
             wallet->m_max_aps_fee = max_aps_fee.value();
         } else {
-            error = AmountErrMsg("maxapsfee", max_aps_fee_str);
-            return false;
+            result.update(Error{AmountErrMsg("maxapsfee", max_aps_fee_str)});
+            return result;
         }
     }
 
     if (const auto arg{args.GetArg("-fallbackfee")}) {
         std::optional<CAmount> fallback_fee = ParseMoney(*arg);
         if (!fallback_fee) {
-            error = strprintf(_("Invalid amount for %s=<amount>: '%s'"), "-fallbackfee", *arg);
-            return false;
+            result.update(Error{strprintf(_("Invalid amount for %s=<amount>: '%s'"), "-fallbackfee", *arg)});
+            return result;
         } else if (fallback_fee.value() > HIGH_TX_FEE_PER_KB) {
-            warnings.push_back(AmountHighWarn("-fallbackfee") + Untranslated(" ") +
+            result.messages().warnings.push_back(AmountHighWarn("-fallbackfee") + Untranslated(" ") +
                                _("This is the transaction fee you may pay when fee estimates are not available."));
         }
         wallet->m_fallback_fee = CFeeRate{fallback_fee.value()};
@@ -2818,10 +2819,10 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
     if (const auto arg{args.GetArg("-discardfee")}) {
         std::optional<CAmount> discard_fee = ParseMoney(*arg);
         if (!discard_fee) {
-            error = strprintf(_("Invalid amount for %s=<amount>: '%s'"), "-discardfee", *arg);
-            return false;
+            result.update(Error{strprintf(_("Invalid amount for %s=<amount>: '%s'"), "-discardfee", *arg)});
+            return result;
         } else if (discard_fee.value() > HIGH_TX_FEE_PER_KB) {
-            warnings.push_back(AmountHighWarn("-discardfee") + Untranslated(" ") +
+            result.messages().warnings.push_back(AmountHighWarn("-discardfee") + Untranslated(" ") +
                                _("This is the transaction fee you may discard if change is smaller than dust at this level"));
         }
         wallet->m_discard_rate = CFeeRate{discard_fee.value()};
@@ -2830,10 +2831,10 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
     if (const auto arg{args.GetArg("-maxtxfee")}) {
         std::optional<CAmount> max_tx_fee = ParseMoney(*arg);
         if (!max_tx_fee) {
-            error = AmountErrMsg("maxtxfee", *arg);
-            return false;
+            result.update(Error{AmountErrMsg("maxtxfee", *arg)});
+            return result;
         } else if (max_tx_fee.value() > HIGH_MAX_TX_FEE) {
-            warnings.push_back(strprintf(_("%s is set very high! Fees this large could be paid on a single transaction."), "-maxtxfee"));
+            result.messages().warnings.push_back(strprintf(_("%s is set very high! Fees this large could be paid on a single transaction."), "-maxtxfee"));
         }
         const CFeeRate max_txfee{max_tx_fee.value(), 1000};
         if (chain && max_txfee < chain->relayMinFee()) {
@@ -2842,7 +2843,7 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
             // Warn when a 1kvb transaction, with a base fee set to maxtxfee, has a fee rate less than minrelaytxfee.
             // It is likely that some transactions with fee rates greater than or equal to the minrelaytxfee will exceed maxtxfee.
             // In such cases, the wallet won't be able to create transactions. Therefore, warn the user.
-            warnings.push_back(strprintf(_("Invalid amount for %s=<amount>: '%s' conflicts with the minimum relay transaction feerate %s. Please set a higher %s or lower %s"),
+            result.messages().warnings.push_back(strprintf(_("Invalid amount for %s=<amount>: '%s' conflicts with the minimum relay transaction feerate %s. Please set a higher %s or lower %s"),
                                          "-maxtxfee", max_txfee.ToString(), chain->relayMinFee().ToString(), "-maxtxfee", "-minrelaytxfee"));
         }
 
@@ -2852,16 +2853,16 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
     if (const auto arg{args.GetArg("-maxfeerate")}) {
         std::optional<CAmount> max_tx_fee_rate = ParseMoney(*arg);
         if (!max_tx_fee_rate) {
-            error = AmountErrMsg("maxfeerate", *arg);
-            return false;
+            result.update(Error{AmountErrMsg("maxfeerate", *arg)});
+            return result;
         }
         if (chain && CFeeRate(*max_tx_fee_rate) < chain->relayMinFee()) {
-            error = strprintf(_("Invalid amount for %s=<amount>: '%s' (must be at least the minrelay fee of %s to prevent stuck transactions)"),
-                              "-maxfeerate", *arg, chain->relayMinFee().ToString());
-            return false;
+            result.update(Error{strprintf(_("Invalid amount for %s=<amount>: '%s' (must be at least the minrelay fee of %s to prevent stuck transactions)"),
+                              "-maxfeerate", *arg, chain->relayMinFee().ToString())});
+            return result;
         }
         if (CFeeRate(*max_tx_fee_rate) > HIGH_MAX_TX_FEERATE) {
-            warnings.push_back(strprintf(_("%s is set very high! Fee rate this large could be paid on a single transaction."), "-maxfeerate"));
+            result.messages().warnings.push_back(strprintf(_("%s is set very high! Fee rate this large could be paid on a single transaction."), "-maxfeerate"));
         }
 
         wallet->m_max_tx_fee_rate = CFeeRate(*max_tx_fee_rate);
@@ -2871,13 +2872,13 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
         if (std::optional<CAmount> consolidate_feerate = ParseMoney(*arg)) {
             wallet->m_consolidate_feerate = CFeeRate(*consolidate_feerate);
         } else {
-            error = AmountErrMsg("consolidatefeerate", *arg);
-            return false;
+            result.update(Error{AmountErrMsg("consolidatefeerate", *arg)});
+            return result;
         }
     }
 
     if (chain && chain->relayMinFee().GetFeePerK() > HIGH_TX_FEE_PER_KB) {
-        warnings.push_back(AmountHighWarn("-minrelaytxfee") + Untranslated(" ") +
+        result.messages().warnings.push_back(AmountHighWarn("-minrelaytxfee") + Untranslated(" ") +
                            _("The wallet will avoid paying less than the minimum relay fee."));
     }
 
@@ -2885,7 +2886,7 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
     wallet->m_spend_zero_conf_change = args.GetBoolArg("-spendzeroconfchange", DEFAULT_SPEND_ZEROCONF_CHANGE);
     wallet->m_signal_rbf = DEFAULT_WALLET_RBF;
     if (auto value{args.GetBoolArg("-walletrbf")}) {
-        warnings.push_back(_("-walletrbf is deprecated and will be fully removed in the next release."));
+        result.messages().warnings.push_back(_("-walletrbf is deprecated and will be fully removed in the next release."));
         wallet->m_signal_rbf = *value;
     }
 
@@ -2893,11 +2894,12 @@ bool CWallet::LoadWalletArgs(std::shared_ptr<CWallet> wallet, const WalletContex
     wallet->m_notify_tx_changed_script = args.GetArg("-walletnotify", "");
     wallet->SetBroadcastTransactions(args.GetBoolArg("-walletbroadcast", DEFAULT_WALLETBROADCAST));
 
-    return true;
+    return result;
 }
 
-std::shared_ptr<CWallet> CWallet::CreateNew(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, uint64_t wallet_creation_flags, bool born_encrypted, bilingual_str& error, std::vector<bilingual_str>& warnings)
+util::ResultPtr<std::shared_ptr<CWallet>> CWallet::CreateNew(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, uint64_t wallet_creation_flags, bool born_encrypted)
 {
+    util::ResultPtr<std::shared_ptr<CWallet>> result;
     interfaces::Chain* chain = context.chain;
     const std::string& walletFile = database->Filename();
 
@@ -2906,20 +2908,21 @@ std::shared_ptr<CWallet> CWallet::CreateNew(WalletContext& context, const std::s
     // should be possible to use std::allocate_shared.
     std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database)), FlushAndDeleteWallet);
 
-    if (!LoadWalletArgs(walletInstance, context, error, warnings)) {
-        return nullptr;
+    if (!(walletInstance->LoadWalletArgs(*Assert(context.args)) >> result)) {
+        result.update(Error{});
+        return result;
     }
 
     // Initialize version key.
     {
         WalletBatch batch(walletInstance->GetDatabase());
         if(!batch.WriteLastOpenedVersion()) {
-            error = strprintf(_("Error creating %s: Could not write version metadata."), walletFile);
-            return nullptr;
+            result.update(Error{strprintf(_("Error creating %s: Could not write version metadata."), walletFile)});
+            return result;
         }
         if(!batch.WriteLastOpenedFeatures()) {
-            error = strprintf(_("Error creating %s: Could not write features metadata."), walletFile);
-            return nullptr;
+            result.update(Error{strprintf(_("Error creating %s: Could not write features metadata."), walletFile)});
+            return result;
         }
     }
     {
@@ -2950,37 +2953,42 @@ std::shared_ptr<CWallet> CWallet::CreateNew(WalletContext& context, const std::s
     // Try to top up keypool. No-op if the wallet is locked.
     walletInstance->TopUpKeyPool();
 
-    if (chain && !AttachChain(walletInstance, *chain, /*rescan_required=*/false, error, warnings)) {
+    if (chain && !(AttachChain(walletInstance, *chain, /*rescan_required=*/false) >> result)) {
         walletInstance->DisconnectChainNotifications();
-        return nullptr;
+        result.update(Error{});
+        return result;
     }
 
-    return walletInstance;
+    result.update(std::move(walletInstance));
+    return result;
 }
 
-std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, bilingual_str& error, std::vector<bilingual_str>& warnings)
+util::ResultPtr<std::shared_ptr<CWallet>> CWallet::LoadExisting(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database)
 {
+    util::ResultPtr<std::shared_ptr<CWallet>> result;
     interfaces::Chain* chain = context.chain;
     const std::string& walletFile = database->Filename();
 
     const auto start{SteadyClock::now()};
     std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database)), FlushAndDeleteWallet);
 
-    if (!LoadWalletArgs(walletInstance, context, error, warnings)) {
-        return nullptr;
+    if (!(walletInstance->LoadWalletArgs(*Assert(context.args)) >> result)) {
+        result.update(Error{});
+        return result;
     }
 
     // Load wallet
-    auto nLoadWalletRet = walletInstance->PopulateWalletFromDB(error, warnings);
-    bool rescan_required = nLoadWalletRet == DBErrors::NEED_RESCAN;
-    if (nLoadWalletRet != DBErrors::LOAD_OK && nLoadWalletRet != DBErrors::NONCRITICAL_ERROR && !rescan_required) {
-        return nullptr;
+    auto populate{walletInstance->PopulateWalletFromDB() >> result};
+    bool rescan_required = !populate && populate.error() == DBErrors::NEED_RESCAN;
+    if (!populate && populate.error() != DBErrors::NONCRITICAL_ERROR && !rescan_required) {
+        result.update(Error{});
+        return result;
     }
 
     if (walletInstance->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
         for (auto spk_man : walletInstance->GetActiveScriptPubKeyMans()) {
             if (spk_man->HavePrivateKeys()) {
-                warnings.push_back(strprintf(_("Warning: Private keys detected in wallet {%s} with disabled private keys"), walletFile));
+                result.messages().warnings.push_back(strprintf(_("Warning: Private keys detected in wallet {%s} with disabled private keys"), walletFile));
                 break;
             }
         }
@@ -2991,18 +2999,20 @@ std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std
     // Try to top up keypool. No-op if the wallet is locked.
     walletInstance->TopUpKeyPool();
 
-    if (chain && !AttachChain(walletInstance, *chain, rescan_required, error, warnings)) {
+    if (chain && !(AttachChain(walletInstance, *chain, rescan_required) >> result)) {
         walletInstance->DisconnectChainNotifications();
-        return nullptr;
+        result.update(util::Error{});
+        return result;
     }
 
     WITH_LOCK(walletInstance->cs_wallet, walletInstance->LogStats());
 
-    return walletInstance;
+    result.update(std::move(walletInstance));
+    return result;
 }
 
 
-bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interfaces::Chain& chain, const bool rescan_required, bilingual_str& error, std::vector<bilingual_str>& warnings)
+util::Result<void> CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interfaces::Chain& chain, const bool rescan_required)
 {
     LOCK(walletInstance->cs_wallet);
     // allow setting the chain if it hasn't been set already but prevent changing it
@@ -3017,8 +3027,7 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
             // Wallet is assumed to be from another chain, if genesis block in the active
             // chain differs from the genesis block known to the wallet.
             if (chain.getBlockHash(0) != locator.vHave.back()) {
-                error = Untranslated("Wallet files should not be reused across chains. Restart bitcoind with -walletcrosschain to override.");
-                return false;
+                return {util::Error{Untranslated("Wallet files should not be reused across chains. Restart bitcoind with -walletcrosschain to override.")}};
             }
         }
     }
@@ -3086,15 +3095,14 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
                 // If a block is pruned after this check, we will load the wallet,
                 // but fail the rescan with a generic error.
 
-                error = chain.havePruned() ?
+                return {util::Error{chain.havePruned() ?
                      _("Prune: last wallet synchronisation goes beyond pruned data. You need to -reindex (download the whole blockchain again in case of a pruned node)") :
                      strprintf(_(
                         "Error loading wallet. Wallet requires blocks to be downloaded, "
                         "and software does not currently support loading wallets while "
                         "blocks are being downloaded out of order when using assumeutxo "
                         "snapshots. Wallet should be able to load successfully after "
-                        "node sync reaches height %s"), block_height);
-                return false;
+                        "node sync reaches height %s"), block_height)}};
             }
         }
 
@@ -3104,13 +3112,11 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
         {
             WalletRescanReserver reserver(*walletInstance);
             if (!reserver.reserve()) {
-                error = _("Failed to acquire rescan reserver during wallet initialization");
-                return false;
+                return {util::Error{_("Failed to acquire rescan reserver during wallet initialization")}};
             }
             ScanResult scan_res = walletInstance->Scanner().Scan(chain.getBlockHash(rescan_height), rescan_height, /*max_height=*/{}, reserver, /*save_progress=*/true);
             if (ScanResult::SUCCESS != scan_res.status) {
-                error = _("Failed to rescan the wallet during initialization");
-                return false;
+                return {util::Error{_("Failed to rescan the wallet during initialization")}};
             }
             // Set and update the best block record
             // Set last block scanned as the last block processed as it may be different in case of a reorg.
@@ -3119,7 +3125,7 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
         }
     }
 
-    return true;
+    return {};
 }
 
 const CAddressBookData* CWallet::FindAddressBookEntry(const CTxDestination& dest, bool allow_change) const

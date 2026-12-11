@@ -91,10 +91,9 @@ bool AddWalletSetting(interfaces::Chain& chain, const std::string& wallet_name);
 //! Remove wallet name from persistent configuration so it will not be loaded on startup.
 bool RemoveWalletSetting(interfaces::Chain& chain, const std::string& wallet_name);
 
-void UpdateWalletSetting(interfaces::Chain& chain,
-                                const std::string& wallet_name,
-                                std::optional<bool> load_on_startup,
-                                std::vector<bilingual_str>& warnings);
+util::Result<void> UpdateWalletSetting(interfaces::Chain& chain,
+                                       const std::string& wallet_name,
+                                       std::optional<bool> load_on_startup);
 
 /** Descriptor with some wallet metadata */
 class WalletDescriptor
