@@ -23,6 +23,7 @@ using node::STORAGE_HEADER_BYTES;
 using node::BlockManager;
 using node::KernelNotifications;
 using node::MAX_BLOCKFILE_SIZE;
+using node::PruneLockType;
 
 // use BasicTestingSetup here for the data directory configuration, setup, and cleanup
 BOOST_FIXTURE_TEST_SUITE(blockmanager_tests, BasicTestingSetup)
@@ -309,19 +310,26 @@ BOOST_FIXTURE_TEST_CASE(prune_lock_update_and_delete, TestingSetup)
     auto& blockman{chainman.m_blockman};
 
     // Create a prune lock
-    blockman.UpdatePruneLock("test_lock", node::PruneLockInfo{.height_first = 100});
+    blockman.UpdatePruneLock(PruneLockType::INTERNAL, "test_lock", node::PruneLockInfo{.height_first = 100});
 
     // Update it to a new height
-    blockman.UpdatePruneLock("test_lock", node::PruneLockInfo{.height_first = 200});
+    blockman.UpdatePruneLock(PruneLockType::INTERNAL, "test_lock", node::PruneLockInfo{.height_first = 200});
+
+    // A lock with the same name and a different type is a separate lock
+    BOOST_CHECK(!blockman.DeletePruneLock(PruneLockType::USER, "test_lock"));
+    blockman.UpdatePruneLock(PruneLockType::USER, "test_lock", node::PruneLockInfo{.height_first = 300});
+    BOOST_CHECK_EQUAL(blockman.GetPruneLocks().at({PruneLockType::INTERNAL, "test_lock"}).height_first, 200);
+    BOOST_CHECK_EQUAL(blockman.GetPruneLocks().at({PruneLockType::USER, "test_lock"}).height_first, 300);
+    BOOST_CHECK(blockman.DeletePruneLock(PruneLockType::USER, "test_lock"));
 
     // Delete existing prune lock
-    BOOST_CHECK(blockman.DeletePruneLock("test_lock"));
+    BOOST_CHECK(blockman.DeletePruneLock(PruneLockType::INTERNAL, "test_lock"));
 
     // Verify deletion worked by trying to delete the same lock again
-    BOOST_CHECK(!blockman.DeletePruneLock("test_lock"));
+    BOOST_CHECK(!blockman.DeletePruneLock(PruneLockType::INTERNAL, "test_lock"));
 
     // Deleting a non-existent lock returns false
-    BOOST_CHECK(!blockman.DeletePruneLock("nonexistent"));
+    BOOST_CHECK(!blockman.DeletePruneLock(PruneLockType::INTERNAL, "nonexistent"));
 }
 
 BOOST_FIXTURE_TEST_CASE(blockmanager_add_to_block_index_best_header, TestingSetup)
