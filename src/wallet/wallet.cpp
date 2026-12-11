@@ -829,6 +829,16 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                         return false;
                     }
                 }
+                // The secret of the PQSB locks, if the wallet has one. It is kept, as the locks that exist derive
+                // from it, so it is not safe from who has a copy of the wallet file from before.
+                CKeyingMaterial pqsb_root;
+                if (batch.ReadPQSBRoot(pqsb_root)) {
+                    const uint256 iv{GetRandHash()};
+                    std::vector<unsigned char> crypted_root;
+                    if (!EncryptSecret(plain_master_key, pqsb_root, iv, crypted_root) || !batch.WriteCryptedPQSBRoot(iv, crypted_root)) {
+                        return false;
+                    }
+                }
                 return true;
             })) {
             return false;

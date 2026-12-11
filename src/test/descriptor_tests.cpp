@@ -2,11 +2,16 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <addresstype.h>
+#include <key.h>
+#include <key_io.h>
 #include <pubkey.h>
 #include <script/descriptor.h>
+#include <script/pqsb.h>
 #include <script/sign.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
+#include <tinyformat.h>
 #include <util/check.h>
 #include <util/strencodings.h>
 #include <util/string.h>
@@ -1594,6 +1599,63 @@ BOOST_AUTO_TEST_CASE(unused_descriptor_test)
     CheckUnused("unused(xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc)", "unused(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL)");
     CheckUnused("unused(L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1)", "unused(03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd)");
     CheckUnused("unused(xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc/0h/0h/1)", "unused(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL/0h/0h/1)");
+}
+
+BOOST_AUTO_TEST_CASE(pqsb_descriptor_test)
+{
+    const CKey key{GenerateRandomKey()};
+    pqsb::Lock lock{.params = {pqsb::MAX_COMMITMENTS, 56}, .commitments = {}, .pubkey = key.GetPubKey()};
+    std::string args{"56,"};
+    for (uint32_t i{0}; i < lock.params.commitments; ++i) args += HexStr(lock.commitments.emplace_back(m_rng.randbytes<unsigned char>(uint160::size())));
+    const std::string key_pub{HexStr(key.GetPubKey())}, key_prv{EncodeSecret(key)};
+    const std::string pub{strprintf("wsh(pqsb(%s,%s))", args, key_pub)}, prv{strprintf("wsh(pqsb(%s,%s))", args, key_prv)};
+    const auto with_checksum{[](const std::string& desc) { return desc + "#" + GetDescriptorChecksum(desc); }};
+    const CScript script{pqsb::BuildScript(lock)};
+
+    FlatSigningProvider keys_priv, keys_pub;
+    std::string error;
+    const auto parsed_priv{Parse(prv, keys_priv, error)};
+    BOOST_REQUIRE_MESSAGE(parsed_priv.size() == 1, error);
+    const auto parsed_pub{Parse(pub, keys_pub, error)};
+    BOOST_REQUIRE_MESSAGE(parsed_pub.size() == 1, error);
+    for (const Descriptor* parsed : {parsed_priv[0].get(), parsed_pub[0].get()}) {
+        BOOST_CHECK(parsed->ToString() == with_checksum(pub));
+        BOOST_CHECK(!parsed->IsRange() && parsed->IsSolvable());
+        BOOST_CHECK(parsed->MaxSatisfactionWeight(true) == static_cast<int64_t>(GetSerializeSize(script)) + lock.params.MaxWitnessSize());
+        BOOST_CHECK(parsed->MaxSatisfactionElems() == int64_t{pqsb::WITNESS_ITEMS} + 1);
+        BOOST_CHECK(parsed->GetOutputType() == OutputType::BECH32);
+
+        std::vector<CScript> scripts;
+        FlatSigningProvider out;
+        BOOST_REQUIRE(parsed->Expand(0, DUMMY_SIGNING_PROVIDER, scripts, out));
+        BOOST_REQUIRE_EQUAL(scripts.size(), 1U);
+        BOOST_CHECK(scripts[0] == GetScriptForDestination(WitnessV0ScriptHash{script}));
+        // The inferred descriptor has the key with its fingerprint.
+        const std::string inferred{InferDescriptor(scripts[0], out)->ToString()};
+        BOOST_CHECK(inferred.starts_with("wsh(pqsb(" + args + ",[") && inferred.find("]" + key_pub + "))#") != std::string::npos);
+    }
+    std::string prv_out;
+    BOOST_CHECK(parsed_priv[0]->ToPrivateString(keys_priv, prv_out));
+    BOOST_CHECK(prv_out == with_checksum(prv));
+
+    const auto unparsable{[&](const std::string& lock_args, int keys, const std::string& expected_error) {
+        std::string args_prv{lock_args}, args_pub{lock_args};
+        for (int i{0}; i < keys; ++i) {
+            args_prv += "," + key_prv;
+            args_pub += "," + key_pub;
+        }
+        CheckUnparsable("wsh(pqsb(" + args_prv + "))", "wsh(pqsb(" + args_pub + "))", expected_error);
+    }};
+    CheckUnparsable(strprintf("pqsb(%s,%s)", args, key_prv), strprintf("pqsb(%s,%s)", args, key_pub), "Can only have pqsb() inside wsh()");
+    unparsable(args, 0, "pqsb(): expected a key");
+    unparsable(args, 2, "pqsb(): expected one key");
+    unparsable(args.substr(0, args.size() - 2), 1, "pqsb(): commitments are not hex of 20 bytes each");
+    unparsable(args + std::string(40, '0'), 1, "pqsb(): invalid parameters");
+    unparsable("60" + args.substr(2), 1, "pqsb(): invalid parameters");
+    unparsable(args.substr(2), 1, "pqsb(): expected the size of the first signature");
+    CheckUnparsable(strprintf("wsh(pqsb(%s,xprv9s21ZrQH143K31xYSDQpPDxsXRTUcvj2iNHm5NUtrGiGG5e2DtALGdso3pGz6ssrdK4PFmM8NSpSBHNqPqm55Qn3LqFtT2emdEXVYsCzC2U/*))", args),
+                    strprintf("wsh(pqsb(%s,xpub661MyMwAqRbcFW31YEwpkMuc5THy2PSt5bDMsktWQcFF8syAmRUapSCGu8ED9W6oDMSgv6Zz8idoc4a6mr8BDzTJY47LJhkJ8UB7WEGuduB/*))", args),
+                    "pqsb(): ranged and multipath keys are not allowed");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
