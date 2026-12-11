@@ -369,7 +369,7 @@ void Shutdown(NodeContext& node)
     // FlushStateToDisk generates a ChainStateFlushed callback, which we should avoid missing
     if (node.chainman) {
         LOCK(cs_main);
-        for (const auto& chainstate : node.chainman->m_chainstates) {
+        if (const auto& chainstate{node.chainman->m_chainstate}) {
             if (chainstate->CanFlushToDisk()) {
                 chainstate->ForceFlushStateToDisk();
             }
@@ -399,7 +399,7 @@ void Shutdown(NodeContext& node)
     // Callbacks queued by this final chainstate flush will not run during shutdown
     if (node.chainman) {
         LOCK(cs_main);
-        for (const auto& chainstate : node.chainman->m_chainstates) {
+        if (const auto& chainstate{node.chainman->m_chainstate}) {
             if (chainstate->CanFlushToDisk()) {
                 chainstate->ForceFlushStateToDisk();
                 chainstate->ResetCoinsViews();
@@ -2031,16 +2031,13 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         if (chainman.m_blockman.m_blockfiles_indexed) {
             LOCK(cs_main);
             uiInterface.InitMessage(_("Pruning blockstore…"));
-            chainman.CurrentChainstate().PruneAndFlush();
+            chainman.ActiveChainstate().PruneAndFlush();
         }
+    } else if (!WITH_LOCK(chainman.GetMutex(), return bool{chainman.CurrentChainstate().m_from_snapshot_blockhash})) {
+        LogInfo("Setting NODE_NETWORK in non-prune mode");
+        g_local_services = ServiceFlags(g_local_services | NODE_NETWORK);
     } else {
-        // Prior to setting NODE_NETWORK, check if we can provide historical blocks.
-        if (!WITH_LOCK(chainman.GetMutex(), return chainman.HistoricalChainstate())) {
-            LogInfo("Setting NODE_NETWORK in non-prune mode");
-            g_local_services = ServiceFlags(g_local_services | NODE_NETWORK);
-        } else {
-            LogInfo("Running node in NODE_NETWORK_LIMITED mode because snapshot history is unavailable");
-        }
+        LogInfo("Running node in NODE_NETWORK_LIMITED mode because snapshot history is unavailable");
     }
 
     // ********************************************************* Step 11: import blocks
@@ -2153,7 +2150,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     /*
      * Wait for genesis block to be processed. Typically kernel_notifications.m_state.tip_block
-     * has already been set by a call to LoadChainTip() in CompleteChainstateInitialization().
+     * has already been set by a call to LoadChainTip() in LoadChainstate().
      * But this is skipped if the chainstate doesn't exist yet or is being wiped:
      *
      * 1. first startup with an empty datadir
@@ -2451,8 +2448,7 @@ bool StartIndexBackgroundSync(NodeContext& node)
         for (auto* index : node.indexes) index->StopForSnapshot();
         return true;
     }
-    const Chainstate& chainstate = WITH_LOCK(::cs_main, return chainman.ValidatedChainstate());
-    const CChain& index_chain = chainstate.m_chain;
+    const CChain& index_chain = chainman.ActiveChainstate().m_chain;
     const int current_height = WITH_LOCK(::cs_main, return index_chain.Height());
 
     // Skip checking data availability if we have not synced any blocks yet
