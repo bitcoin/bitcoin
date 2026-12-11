@@ -45,6 +45,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__MINGW32__) && __has_include(<mcfgthread/version.h>)
+#include <mcfgthread/version.h>
+#endif
+
 //! Assert that a call throws std::runtime_error with the given message.
 #define EXPECT_EXCEPTION(call, message)                                           \
     try {                                                                         \
@@ -504,8 +508,44 @@ KJ_TEST("Worker thread destroyed before it is initialized")
     EXPECT_EXCEPTION(foo->callFnAsync(), "IPC client method call interrupted by disconnect.");
 }
 
+//! True when built against the MCF thread runtime (mcfgthread, used by MinGW
+//! GCC with the "mcf" thread model) older than 2.4. With those versions the
+//! "Thread exiting while its connection is destroyed" test below never
+//! finishes: run under Wine with mcfgthread 2.3.2 (nixos-26.05) it hangs every
+//! time, also when run alone, and the same mptest.exe passes when only
+//! libmcfgthread-2.dll is replaced with 2.4 or 2.5. Building mcfgthread from
+//! each release tag, v2.3-ga.2 hangs and v2.4-ga.1, v2.4-ga.2 and v2.5-ga.1
+//! pass. Bisecting between them finds the fix in
+//! https://github.com/lhmouse/mcfgthread/commit/ca3396fb9c24fe065dd2f6690c0d668691e091ff
+//! ("thread: Do thread initialization and cleanup without holding loader
+//! lock"): before it, destructors of thread-local objects ran inside the
+//! Windows DLL loader lock. The test blocks the exiting thread inside its
+//! thread_local ThreadContext destructor until the main thread has destroyed
+//! the connection. This is likely the cycle traced in
+//! https://github.com/bitcoin-core/libmultiprocess/pull/368#issuecomment-6041768549:
+//! the exiting thread holds the loader lock while waiting for the event loop,
+//! and the event loop waits to join a worker thread that cannot exit without
+//! the loader lock. MSVC's runtime always runs thread_local destructors under
+//! the loader lock, so the underlying problem is libmultiprocess waiting from
+//! a thread_local destructor, which #368 fixes by moving this cleanup off the
+//! exiting thread (this test needs adapting then). Until that is merged,
+//! shell.nix pins mcfgthread 2.5 for CI, and this check is a stopgap that
+//! keeps the test from hanging for anyone building with an older mcfgthread.
+constexpr bool MCFGTHREAD_BEFORE_2_4{
+#ifdef _MCF_ABI_VERSION_MAJOR
+    _MCF_ABI_VERSION_MAJOR < 2 || (_MCF_ABI_VERSION_MAJOR == 2 && _MCF_ABI_VERSION_MINOR < 4)
+#else
+    false
+#endif
+};
+
 KJ_TEST("Thread exiting while its connection is destroyed")
 {
+    if (MCFGTHREAD_BEFORE_2_4) {
+        KJ_LOG(WARNING, "Skipping test: mcfgthread before 2.4 hangs here, see MCFGTHREAD_BEFORE_2_4");
+        return;
+    }
+
     // Regression test for a race between a thread exiting after making IPC
     // calls and its connection being destroyed on the event loop thread.
     // ~ThreadContext on the exiting thread and the SetThread disconnect
