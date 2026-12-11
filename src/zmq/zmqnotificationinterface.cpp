@@ -5,7 +5,7 @@
 #include <zmq/zmqnotificationinterface.h>
 
 #include <common/args.h>
-#include <kernel/mempool_entry.h>
+#include <kernel/mempool_events.h>
 #include <kernel/types.h>
 #include <netbase.h>
 #include <primitives/block.h>
