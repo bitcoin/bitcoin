@@ -44,27 +44,37 @@ static void DuplicateInputs(benchmark::Bench& bench)
     auto nHeight = pindexPrev->nHeight + 1;
 
     // Make a coinbase TX
-    CMutableTransaction coinbaseTx{};
-    coinbaseTx.vin = {
-        CTxIn{COutPoint{}, CScript{} << nHeight << OP_0},
-    };
-    coinbaseTx.vout = {
-        CTxOut{GetBlockSubsidy(nHeight, chainparams.GetConsensus()), SCRIPT_PUB},
+    const CTransactionRef coinbaseTx{MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{}, CScript{} << nHeight << OP_0},
+        },
+        /*outputs=*/{
+            CTxOut{GetBlockSubsidy(nHeight, chainparams.GetConsensus()), SCRIPT_PUB},
+        },
+    })};
+
+    const CTransaction naughtyTxSizeTemplate{
+        /*inputs=*/{},
+        /*outputs=*/{
+            CTxOut{0, SCRIPT_PUB},
+        },
     };
 
-    CMutableTransaction naughtyTx{};
-    naughtyTx.vout = {
-        CTxOut{0, SCRIPT_PUB},
-    };
-
-    uint64_t n_inputs = (((MAX_BLOCK_SERIALIZED_SIZE / WITNESS_SCALE_FACTOR) - (CTransaction(coinbaseTx).ComputeTotalSize() + CTransaction(naughtyTx).ComputeTotalSize())) / 41) - 100;
+    uint64_t n_inputs = (((MAX_BLOCK_SERIALIZED_SIZE / WITNESS_SCALE_FACTOR) - (coinbaseTx->ComputeTotalSize() + naughtyTxSizeTemplate.ComputeTotalSize())) / 41) - 100;
+    std::vector<CTxIn> naughty_inputs;
+    naughty_inputs.reserve(n_inputs);
     for (uint64_t x = 0; x < (n_inputs - 1); ++x) {
-        naughtyTx.vin.emplace_back(Txid::FromUint256(GetRandHash()), 0, CScript(), 0);
+        naughty_inputs.emplace_back(Txid::FromUint256(GetRandHash()), 0, CScript(), 0);
     }
-    naughtyTx.vin.emplace_back(naughtyTx.vin.back());
+    naughty_inputs.emplace_back(naughty_inputs.back());
 
-    block.vtx.push_back(MakeTransactionRef(std::move(coinbaseTx)));
-    block.vtx.push_back(MakeTransactionRef(std::move(naughtyTx)));
+    block.vtx.push_back(coinbaseTx);
+    block.vtx.push_back(MakeTransactionRef(CTransaction{
+        /*inputs=*/std::move(naughty_inputs),
+        /*outputs=*/{
+            CTxOut{0, SCRIPT_PUB},
+        },
+    }));
 
     block.hashMerkleRoot = BlockMerkleRoot(block);
 

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 static constexpr node::TxOrphanage::Usage TINY_TX_WEIGHT{240};
@@ -37,7 +38,9 @@ static CTransactionRef MakeTransactionBulkedTo(unsigned int num_inputs, int64_t 
     }
     assert(GetTransactionWeight(*MakeTransactionRef(tx)) <= target_weight);
 
-    tx.vout.resize(1);
+    tx.vout = {
+        CTxOut{},
+    };
 
     // If necessary, pad the transaction to the target weight.
     if (GetTransactionWeight(*MakeTransactionRef(tx)) < target_weight - 4) {
@@ -49,13 +52,15 @@ static CTransactionRef MakeTransactionBulkedTo(unsigned int num_inputs, int64_t 
 // Constructs a transaction using a subset of inputs[start_input : start_input + num_inputs] up to the weight_limit.
 static CTransactionRef MakeTransactionSpendingUpTo(const std::vector<CTxIn>& inputs, unsigned int start_input, unsigned int num_inputs, int64_t weight_limit)
 {
-    CMutableTransaction tx;
+    std::vector<CTxIn> selected_inputs;
+    selected_inputs.reserve(num_inputs);
     for (unsigned int i{start_input}; i < start_input + num_inputs; ++i) {
-        if (GetTransactionWeight(*MakeTransactionRef(tx)) + APPROX_WEIGHT_PER_INPUT >= weight_limit) break;
-        tx.vin.emplace_back(inputs.at(i % inputs.size()));
+        const CTransaction snapshot{selected_inputs, {}};
+        if (GetTransactionWeight(snapshot) + APPROX_WEIGHT_PER_INPUT >= weight_limit) break;
+        selected_inputs.emplace_back(inputs.at(i % inputs.size()));
     }
-    assert(tx.vin.size() > 0);
-    return MakeTransactionRef(tx);
+    assert(selected_inputs.size() > 0);
+    return MakeTransactionRef(CTransaction{std::move(selected_inputs), {}});
 }
 static void OrphanageSinglePeerEviction(benchmark::Bench& bench)
 {

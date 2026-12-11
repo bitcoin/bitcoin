@@ -41,23 +41,24 @@ static void GetPubKeyBench(benchmark::Bench& bench, InputType input_type)
     const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
 
     CScript spk;
-    CTxIn txin;
+    CScript script_sig;
+    CScriptWitness script_witness;
     bip352::PubKey expected_pubkey{pubkey};
     switch (input_type) {
     case InputType::P2PKH:
         spk = GetScriptForDestination(PKHash{pubkey});
-        txin.scriptSig = CScript() << DUMMY_ECDSA_SIG << ToByteVector(pubkey);
+        script_sig = CScript() << DUMMY_ECDSA_SIG << ToByteVector(pubkey);
         break;
     case InputType::P2SH_P2WPKH: {
         const CScript redeem_script{GetScriptForDestination(WitnessV0KeyHash{pubkey})};
         spk = GetScriptForDestination(ScriptHash{redeem_script});
-        txin.scriptSig = CScript() << ToByteVector(redeem_script);
-        txin.scriptWitness = CScriptWitness{{DUMMY_ECDSA_SIG, ToByteVector(pubkey)}};
+        script_sig = CScript() << ToByteVector(redeem_script);
+        script_witness = CScriptWitness{{DUMMY_ECDSA_SIG, ToByteVector(pubkey)}};
         break;
     }
     case InputType::P2WPKH:
         spk = GetScriptForDestination(WitnessV0KeyHash{pubkey});
-        txin.scriptWitness = CScriptWitness{{DUMMY_ECDSA_SIG, ToByteVector(pubkey)}};
+        script_witness = CScriptWitness{{DUMMY_ECDSA_SIG, ToByteVector(pubkey)}};
         break;
     case InputType::P2TR: {
         // Script-path spend, as it runs all of the key-path extraction logic plus the control
@@ -67,7 +68,7 @@ static void GetPubKeyBench(benchmark::Bench& bench, InputType input_type)
         std::vector<unsigned char> control_block{TAPROOT_LEAF_TAPSCRIPT};
         const XOnlyPubKey internal_key{GenerateRandomKey().GetPubKey()};
         control_block.insert(control_block.end(), internal_key.begin(), internal_key.end());
-        txin.scriptWitness = CScriptWitness{{DUMMY_SCHNORR_SIG, ToByteVector(DUMMY_LEAF_SCRIPT), control_block}};
+        script_witness = CScriptWitness{{DUMMY_SCHNORR_SIG, ToByteVector(DUMMY_LEAF_SCRIPT), control_block}};
         expected_pubkey = XOnlyPubKey{pubkey};
         break;
     }
@@ -84,15 +85,16 @@ static void GetPubKeyBench(benchmark::Bench& bench, InputType input_type)
         const size_t sig_and_pubkey_size{(CScript() << DUMMY_ECDSA_SIG << ToByteVector(pubkey)).size()};
         const size_t num_dummy_pushes{(MAX_SCRIPT_SIZE - sig_and_pubkey_size) / push_size};
         for (size_t i = 0; i < num_dummy_pushes; ++i) {
-            txin.scriptSig << dummy_pubkey;
+            script_sig << dummy_pubkey;
         }
-        txin.scriptSig << DUMMY_ECDSA_SIG << ToByteVector(pubkey);
-        Assert(txin.scriptSig.size() <= MAX_SCRIPT_SIZE);
+        script_sig << DUMMY_ECDSA_SIG << ToByteVector(pubkey);
+        Assert(script_sig.size() <= MAX_SCRIPT_SIZE);
         Assert(num_dummy_pushes + 2 <= MAX_STACK_SIZE);
         break;
     }
     } // no default case, so the compiler can warn about missing cases
 
+    const CTxIn txin{COutPoint{}, std::move(script_sig), CTxIn::SEQUENCE_FINAL, std::move(script_witness)};
     Assert(bip352::GetPubKeyFromInput(txin, spk) == expected_pubkey);
     bench.unit("input").run([&] {
         auto extracted_pubkey = bip352::GetPubKeyFromInput(txin, spk);
