@@ -6,6 +6,7 @@
 #include <chain.h>
 #include <index/blockfilterindex.h>
 #include <interfaces/chain.h>
+#include <interfaces/handler.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
 #include <test/util/common.h>
@@ -259,6 +260,147 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions_reorged_block, TestChain100
     }
 
     StopIndex(filter_index, m_node);
+}
+
+BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions_reorg_during_scan, TestChain100Setup)
+{
+    BlockFilterIndex& filter_index{*m_node.block_filter_indexes.emplace_back(
+        node::MakeIndex<BlockFilterIndex>(interfaces::MakeChain(m_node), BlockFilterType::BASIC, 1_MiB, /*f_memory=*/true))};
+    BOOST_REQUIRE(filter_index.Init());
+    filter_index.Sync();
+    BOOST_REQUIRE(filter_index.BlockUntilSyncedToCurrentChain());
+
+    CBlockIndex* stale_block = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip());
+    BOOST_REQUIRE_EQUAL(stale_block->nHeight, 100);
+    const uint256 stale_hash{stale_block->GetBlockHash()};
+    const CBlockIndex* start_block{stale_block->pprev};
+    const auto& coinbase{m_coinbase_txns.back()};
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->SetLastBlockProcessed(stale_block->nHeight, stale_hash);
+    }
+    AddKey(*wallet, coinbaseKey);
+    WalletRescanReserver reserver(*wallet);
+    BOOST_REQUIRE(reserver.reserve());
+    const ScanResult initial_result = wallet->Scanner().Scan(stale_hash, stale_block->nHeight,
+                                                             /*max_height=*/stale_block->nHeight, reserver, /*save_progress=*/false);
+    BOOST_REQUIRE_EQUAL(initial_result.status, ScanResult::SUCCESS);
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->mapWallet.at(coinbase->GetHash()).isConfirmed());
+    }
+    auto notifications = wallet->chain().handleNotifications(wallet);
+
+    // Scanning heights 99-100 emits its only intermediate progress update at
+    // height 100, after looking up its successor but before syncing its txs.
+    // Deliver the disconnect notification in that window: the earlier activity
+    // check must not allow the rescan to confirm the coinbase again afterwards.
+    bool disconnected{false};
+    auto progress_handler = wallet->ShowProgress.connect([&](const std::string&, int progress) {
+        if (progress == 0 || progress == 100 || disconnected) return;
+        disconnected = true;
+        BlockValidationState state;
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, stale_block));
+        wallet->chain().waitForNotifications();
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE_EQUAL(wallet->GetLastBlockHash(), start_block->GetBlockHash());
+        BOOST_REQUIRE(wallet->mapWallet.at(coinbase->GetHash()).isAbandoned());
+    });
+
+    const ScanResult result = wallet->Scanner().Scan(start_block->GetBlockHash(), start_block->nHeight,
+                                                     /*max_height=*/stale_block->nHeight, reserver, /*save_progress=*/false);
+    progress_handler.disconnect();
+    notifications->disconnect();
+    wallet->chain().waitForNotifications();
+
+    BOOST_REQUIRE(disconnected);
+    BOOST_CHECK_EQUAL(result.status, ScanResult::FAILURE);
+    BOOST_CHECK_EQUAL(result.last_failed_block, stale_hash);
+    BOOST_CHECK_EQUAL(result.last_scanned_block, start_block->GetBlockHash());
+    BOOST_REQUIRE(result.last_scanned_height);
+    BOOST_CHECK_EQUAL(*result.last_scanned_height, start_block->nHeight);
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(!wallet->mapWallet.at(coinbase->GetHash()).isConfirmed());
+        BOOST_CHECK(wallet->mapWallet.at(coinbase->GetHash()).isAbandoned());
+    }
+
+    StopIndex(filter_index, m_node);
+}
+
+BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions_unprocessed_reorg, TestChain100Setup)
+{
+    // A rescan can follow a reorg before the wallet has processed it. The
+    // wallet isn't connected to notifications here, so it still has the
+    // coinbase confirmed in the replaced block when the rescan reaches the
+    // new one, which is active but must not be synced.
+    CBlockIndex* old_block = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip());
+    const auto& coinbase{m_coinbase_txns.back()};
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->SetLastBlockProcessed(old_block->nHeight, old_block->GetBlockHash());
+    }
+    AddKey(*wallet, coinbaseKey);
+    WalletRescanReserver reserver(*wallet);
+    BOOST_REQUIRE(reserver.reserve());
+    const ScanResult initial_result = wallet->Scanner().Scan(old_block->GetBlockHash(), old_block->nHeight,
+                                                             /*max_height=*/old_block->nHeight, reserver, /*save_progress=*/false);
+    BOOST_REQUIRE_EQUAL(initial_result.status, ScanResult::SUCCESS);
+
+    BlockValidationState state;
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, old_block));
+    const CBlock new_block{CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()))};
+    BOOST_REQUIRE_EQUAL(new_block.vtx[0]->GetHash(), coinbase->GetHash());
+
+    const ScanResult result = wallet->Scanner().Scan(old_block->pprev->GetBlockHash(), old_block->pprev->nHeight,
+                                                     /*max_height=*/old_block->nHeight, reserver, /*save_progress=*/false);
+    BOOST_CHECK_EQUAL(result.status, ScanResult::FAILURE);
+    BOOST_CHECK_EQUAL(result.last_failed_block, new_block.GetHash());
+    LOCK(wallet->cs_wallet);
+    const auto* confirmed{wallet->mapWallet.at(coinbase->GetHash()).state<TxStateConfirmed>()};
+    BOOST_REQUIRE(confirmed);
+    BOOST_CHECK_EQUAL(confirmed->confirmed_block_hash, old_block->GetBlockHash());
+}
+
+BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions_reorg_before_progress_saving_scan, TestChain100Setup)
+{
+    // AttachChain rescans from the wallet's last processed block while holding
+    // cs_wallet, so it can run before the wallet has processed a reorg. The
+    // blocks it scans are then not in the wallet's chain yet, which must not
+    // make the scan fail.
+    CBlockIndex* stale_block = WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip());
+    const CBlockIndex* fork_point{stale_block->pprev};
+    const auto& stale_coinbase{m_coinbase_txns.back()};
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->SetLastBlockProcessed(stale_block->nHeight, stale_block->GetBlockHash());
+    }
+    AddKey(*wallet, coinbaseKey);
+
+    BlockValidationState state;
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, stale_block));
+    const CBlock replacement{CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()))};
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockHash()), replacement.GetHash());
+
+    WalletRescanReserver reserver(*wallet);
+    BOOST_REQUIRE(reserver.reserve());
+    LOCK(wallet->cs_wallet);
+    const ScanResult result = wallet->Scanner().Scan(fork_point->GetBlockHash(), fork_point->nHeight,
+                                                     /*max_height=*/{}, reserver, /*save_progress=*/true);
+    BOOST_REQUIRE_EQUAL(result.status, ScanResult::SUCCESS);
+    BOOST_CHECK_EQUAL(result.last_scanned_block, replacement.GetHash());
+    // The replacement block re-mines the stale block's coinbase (same key,
+    // height and value), which must end up confirmed in the replacement block.
+    BOOST_REQUIRE_EQUAL(replacement.vtx[0]->GetHash(), stale_coinbase->GetHash());
+    const auto* confirmed{wallet->mapWallet.at(stale_coinbase->GetHash()).state<TxStateConfirmed>()};
+    BOOST_REQUIRE(confirmed);
+    BOOST_CHECK_EQUAL(confirmed->confirmed_block_hash, replacement.GetHash());
 }
 
 BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions_abort, TestChain100Setup)

@@ -184,7 +184,8 @@ void ChainScanner::UpdateTipIfChanged(LoopState& state) {
     }
 }
 
-bool ChainScanner::ScanBlock(const uint256& block_hash, int block_height, bool save_progress) {
+ChainScanner::BlockScanOutcome ChainScanner::ScanBlock(const uint256& block_hash, int block_height, bool save_progress, bool check_wallet_chain)
+{
     // Read block data and locator if needed (the locator is usually null unless we need to save progress)
     CBlock block;
     CBlockLocator loc;
@@ -193,12 +194,19 @@ bool ChainScanner::ScanBlock(const uint256& block_hash, int block_height, bool s
     if (save_progress) found_block.locator(loc);
     m_wallet.chain().findBlock(block_hash, found_block);
 
-    if (block.IsNull()) return false;
+    if (block.IsNull()) return BlockScanOutcome::DATA_UNAVAILABLE;
 
     {
         // cs_wallet is a RecursiveMutex; ScanBlock may be called
         // with cs_wallet already held as in AttachChain or without it.
         LOCK(m_wallet.cs_wallet);
+        // Unless cs_wallet is held for the whole scan, the wallet can process
+        // a reorg while the block is read, or not yet have processed one the
+        // scan followed, so only sync blocks in the chain it has processed.
+        // AttachChain holds cs_wallet throughout and is left unchanged.
+        if (check_wallet_chain && !m_wallet.chain().findAncestorByHash(m_wallet.GetLastBlockHash(), block_hash)) {
+            return BlockScanOutcome::NOT_IN_WALLET_CHAIN;
+        }
         for (size_t posInBlock = 0; posInBlock < block.vtx.size(); ++posInBlock) {
             m_wallet.SyncTransaction(
                 block.vtx[posInBlock], TxStateConfirmed{block_hash, block_height,
@@ -212,7 +220,7 @@ bool ChainScanner::ScanBlock(const uint256& block_hash, int block_height, bool s
             batch.WriteBestBlock(loc);
         }
     }
-    return true;
+    return BlockScanOutcome::SCANNED;
 }
 
 ScanResult ChainScanner::Scan(const uint256& start_block, int start_height, std::optional<int> max_height,
@@ -280,7 +288,15 @@ ScanResult ChainScanner::Scan(const uint256& start_block, int start_height, std:
             result.status = ScanResult::FAILURE;
             break;
         }
-        if (!fetch_block || ScanBlock(block_hash, block_height, save_progress && next_interval)) {
+        const BlockScanOutcome outcome{fetch_block ? ScanBlock(block_hash, block_height, save_progress && next_interval, /*check_wallet_chain=*/!save_progress) : BlockScanOutcome::SCANNED};
+        if (outcome == BlockScanOutcome::NOT_IN_WALLET_CHAIN) {
+            // The block and the wallet's chain differ because of a reorg; stop
+            // as for an inactive block above.
+            result.last_failed_block = block_hash;
+            result.status = ScanResult::FAILURE;
+            break;
+        }
+        if (outcome == BlockScanOutcome::SCANNED) {
             // scanned the block, or skipped it via the filter: record it as
             // the most recent successfully scanned block
             result.last_scanned_block = block_hash;
