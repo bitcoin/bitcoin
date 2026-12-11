@@ -88,9 +88,11 @@
 #include <ios>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ratio>
 #include <set>
+#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -107,6 +109,8 @@ using node::GetBlockFilterIndex;
 using node::NodeContext;
 using node::SnapshotMetadata;
 using util::MakeUnorderedList;
+
+static std::shared_mutex g_snapshot_import_mutex;
 
 std::tuple<std::unique_ptr<CCoinsViewCursor>, CCoinsStats, const CBlockIndex*>
 PrepareUTXOSnapshot(
@@ -1102,6 +1106,7 @@ static RPCMethod gettxoutsetinfo()
     const CoinStatsHashType hash_type{ParseHashType(self.Arg<std::string_view>("hash_type"))};
     const bool index_requested{self.Arg<bool>("use_index")};
 
+    std::shared_lock snapshot_lock{g_snapshot_import_mutex};
     NodeContext& node = EnsureAnyNodeContext(request.context);
     const CoinStatsIndex* const coin_stats_index{index_requested ? node.coin_stats_index.get() : nullptr};
     ChainstateManager& chainman = EnsureChainman(node);
@@ -2411,6 +2416,8 @@ static RPCMethod scantxoutset()
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Scan already in progress, use action \"abort\" or \"status\"");
         }
 
+        std::shared_lock snapshot_lock{g_snapshot_import_mutex};
+
         const UniValue* scanobjects = self.MaybeArg<UniValue>("scanobjects");
         if (!scanobjects) {
             throw JSONRPCError(RPC_MISC_ERROR, "scanobjects argument is required for the start action");
@@ -3103,6 +3110,7 @@ static RPCMethod dumptxoutset()
         },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
 {
+    std::shared_lock snapshot_lock{g_snapshot_import_mutex};
     NodeContext& node = EnsureAnyNodeContext(request.context);
     const CBlockIndex* tip{WITH_LOCK(::cs_main, return node.chainman->ActiveChain().Tip())};
     const CBlockIndex* target_index{nullptr};
@@ -3479,9 +3487,7 @@ static RPCMethod loadtxoutset()
     return RPCMethod{
         "loadtxoutset",
         "Load the serialized UTXO set from a file.\n"
-        "Once this snapshot is loaded, its contents will be "
-        "deserialized into a second chainstate data structure, which is then used to sync to "
-        "the network's tip. Blocks before the snapshot base are not downloaded or validated.\n\n"
+        "After checking the snapshot, the node syncs from its base to the network's tip. Blocks before the snapshot base are not downloaded or validated.\n\n"
 
         "The result is a usable bitcoind instance that is current with the network tip in a "
         "matter of minutes rather than hours. UTXO snapshot are typically obtained from "
@@ -3529,6 +3535,7 @@ static RPCMethod loadtxoutset()
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, strprintf("Unable to parse metadata: %s", e.what()));
     }
 
+    std::unique_lock snapshot_lock{g_snapshot_import_mutex};
     auto activation_result{chainman.ActivateSnapshot(afile, metadata, false)};
     if (!activation_result) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, strprintf("Unable to load UTXO snapshot: %s. (%s)", util::ErrorString(activation_result).original, path.utf8string()));
