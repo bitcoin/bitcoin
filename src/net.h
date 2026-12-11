@@ -92,6 +92,8 @@ inline constexpr int DEFAULT_FULL_RELAY_INBOUND_PCT{50};
 inline const std::string DEFAULT_MAX_UPLOAD_TARGET{"0M"};
 /** Default for blocks only*/
 inline constexpr bool DEFAULT_BLOCKSONLY = false;
+/** Default for -lowbandwidth */
+inline constexpr bool DEFAULT_LOWBANDWIDTH = false;
 /** -peertimeout default */
 inline constexpr int64_t DEFAULT_PEER_CONNECT_TIMEOUT = 60;
 /** Default for -privatebroadcast. */
