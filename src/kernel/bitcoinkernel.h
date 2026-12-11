@@ -1363,6 +1363,9 @@ BITCOINKERNEL_API void btck_chainstate_manager_options_destroy(btck_ChainstateMa
  * validation tasks as well as for retrieving data from the chain and
  * interacting with its chainstate and indexes.
  *
+ * Datadirs awaiting snapshot validation or cleanup are rejected. Use a supporting version to finish
+ * validation and restart, or delete chainstate_snapshot and rebuild both the block index and chainstate.
+ *
  * @param[in] chainstate_manager_options Non-null, created by @ref btck_chainstate_manager_options_create.
  * @return                               The allocated chainstate manager, or null on error.
  */
