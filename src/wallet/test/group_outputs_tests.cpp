@@ -5,6 +5,7 @@
 #include <test/util/setup_common.h>
 
 #include <wallet/coinselection.h>
+#include <wallet/context.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
@@ -97,7 +98,10 @@ public:
 
 BOOST_AUTO_TEST_CASE(outputs_grouping_tests)
 {
-    const std::shared_ptr<CWallet> wallet = NewWallet(m_node);
+    WalletContext context;
+    context.chain = m_node.chain.get();
+    context.args = m_node.args;
+    const std::shared_ptr<CWallet> wallet = NewWallet(context);
     GroupVerifier group_verifier;
     group_verifier.wallet = wallet;
 
