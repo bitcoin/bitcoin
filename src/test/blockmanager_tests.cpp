@@ -5,11 +5,13 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <clientversion.h>
+#include <dbwrapper.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
 #include <node/kernel_notifications.h>
 #include <script/solver.h>
 #include <primitives/block.h>
+#include <uint256.h>
 #include <util/chaintype.h>
 #include <validation.h>
 
@@ -18,11 +20,54 @@
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 
+#include <leveldb/env.h>
+#include <leveldb/slice.h>
+#include <leveldb/status.h>
+
+#include <atomic>
+#include <map>
+#include <memory>
+#include <string>
+
 using kernel::CBlockFileInfo;
 using node::STORAGE_HEADER_BYTES;
 using node::BlockManager;
 using node::KernelNotifications;
 using node::MAX_BLOCKFILE_SIZE;
+
+namespace {
+//! A leveldb::Env on the real filesystem whose files can be made to fail their writes.
+class FailingWriteEnv final : public leveldb::EnvWrapper
+{
+    class File final : public leveldb::WritableFile
+    {
+        const std::unique_ptr<leveldb::WritableFile> m_file;
+        const std::atomic<bool>& m_fail;
+
+    public:
+        File(leveldb::WritableFile* file, const std::atomic<bool>& fail) : m_file{file}, m_fail{fail} {}
+        leveldb::Status Append(const leveldb::Slice& data) override
+        {
+            return m_fail ? leveldb::Status::IOError("Simulated write failure") : m_file->Append(data);
+        }
+        leveldb::Status Close() override { return m_file->Close(); }
+        leveldb::Status Flush() override { return m_file->Flush(); }
+        leveldb::Status Sync() override { return m_file->Sync(); }
+        std::string GetName() const override { return m_file->GetName(); }
+    };
+
+public:
+    std::atomic<bool> m_fail{false};
+
+    FailingWriteEnv() : leveldb::EnvWrapper{leveldb::Env::Default()} {}
+    leveldb::Status NewWritableFile(const std::string& name, leveldb::WritableFile** result) override
+    {
+        const auto status{target()->NewWritableFile(name, result)};
+        if (status.ok()) *result = new File{*result, m_fail};
+        return status;
+    }
+};
+} // namespace
 
 // use BasicTestingSetup here for the data directory configuration, setup, and cleanup
 BOOST_FIXTURE_TEST_SUITE(blockmanager_tests, BasicTestingSetup)
@@ -346,6 +391,58 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_add_to_block_index_best_header, TestingSetu
     BOOST_CHECK(second != first);
     BOOST_CHECK(second->nChainWork == first->nChainWork);
     BOOST_CHECK_EQUAL(best_header, first);
+}
+
+BOOST_AUTO_TEST_CASE(blockmanager_retry_failed_block_index_write)
+{
+    FailingWriteEnv env;
+    KernelNotifications notifications{Assert(m_node.shutdown_request), m_node.exit_status, *Assert(m_node.warnings)};
+    node::BlockManager::Options blockman_opts{
+        .chainparams = Params(),
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+        .block_tree_db_params = DBParams{
+            .path = m_args.GetDataDirNet() / "blocks" / "index",
+            .cache_bytes = 0,
+            .testing_env = &env,
+        },
+    };
+    BlockManager blockman{*Assert(m_node.shutdown_signal), blockman_opts};
+    LOCK(::cs_main);
+
+    // Make a block index entry and a block file entry dirty
+    const CBlock& block{Params().GenesisBlock()};
+    CBlockIndex* best_header{nullptr};
+    blockman.AddToBlockIndex(block, best_header);
+    blockman.WriteBlock(block, /*nHeight=*/0);
+
+    const auto block_index_on_disk{[&]() EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        std::map<uint256, CBlockIndex> loaded;
+        const auto insert{[&](const uint256& hash) -> CBlockIndex* {
+            if (hash.IsNull()) return nullptr;
+            const auto it{loaded.try_emplace(hash).first};
+            it->second.phashBlock = &it->first;
+            return &it->second;
+        }};
+        BOOST_REQUIRE(blockman.m_block_tree_db->LoadBlockIndexGuts(Params().GetConsensus(), insert, *Assert(m_node.shutdown_signal)));
+        return loaded.contains(block.GetHash());
+    }};
+    CBlockFileInfo file_info;
+
+    env.m_fail = true;
+    {
+        ASSERT_DEBUG_LOG("Simulated write failure");
+        BOOST_CHECK_THROW(blockman.WriteBlockIndexDB(), dbwrapper_error);
+    }
+    env.m_fail = false;
+    BOOST_CHECK(!blockman.m_block_tree_db->ReadBlockFileInfo(0, file_info));
+    BOOST_CHECK(!block_index_on_disk());
+
+    // The entries of the failed write are still dirty, so the next write stores them
+    blockman.WriteBlockIndexDB();
+    BOOST_REQUIRE(blockman.m_block_tree_db->ReadBlockFileInfo(0, file_info));
+    BOOST_CHECK_EQUAL(file_info.nBlocks, 1U);
+    BOOST_CHECK(block_index_on_disk());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
