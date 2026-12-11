@@ -225,9 +225,9 @@ $(1)_cmake=env CC="$$($(1)_cc)" \
                LDFLAGS="$$($(1)_ldflags)" \
                cmake -G "Unix Makefiles" \
                -DCMAKE_INSTALL_PREFIX:PATH="$$($($(1)_type)_prefix)" \
-               -DCMAKE_AR:FILEPATH=`which $$($(1)_ar)` \
-               -DCMAKE_NM:FILEPATH=`which $$($(1)_nm)` \
-               -DCMAKE_RANLIB:FILEPATH=`which $$($(1)_ranlib)` \
+               -DCMAKE_AR:FILEPATH="$$($(1)_ar)" \
+               -DCMAKE_NM:FILEPATH="$$($(1)_nm)" \
+               -DCMAKE_RANLIB:FILEPATH="$$($(1)_ranlib)" \
                -DCMAKE_INSTALL_LIBDIR:PATH=lib \
                -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
                -DCMAKE_VERBOSE_MAKEFILE:BOOL=$(V) \
