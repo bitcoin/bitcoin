@@ -1736,7 +1736,8 @@ class PSBTTest(BitcoinTestFramework):
                   PSBTMap({bytes([PSBT_IN_HASH160]) + hash_hash160: preimage_hash160}),
                   PSBTMap({bytes([PSBT_IN_HASH256]) + hash_hash256: preimage_hash256})]
         psbt.o = [PSBTMap()]
-        res_inputs = self.nodes[0].decodepsbt(psbt.to_base64())["inputs"]
+        psbt_with_preimages = psbt.to_base64()
+        res_inputs = self.nodes[0].decodepsbt(psbt_with_preimages)["inputs"]
         assert_equal(len(res_inputs), 4)
         preimage_keys = ["ripemd160_preimages", "sha256_preimages", "hash160_preimages", "hash256_preimages"]
         expected_hashes = [hash_ripemd160, hash_sha256, hash_hash160, hash_hash256]
@@ -1746,6 +1747,11 @@ class PSBTTest(BitcoinTestFramework):
             assert_equal(len(res_input[preimage_key]), 1)
             assert hash.hex() in res_input[preimage_key]
             assert_equal(res_input[preimage_key][hash.hex()], preimage.hex())
+
+        self.log.info("Test that combining PSBTs preserves input preimages")
+        psbt.i = [PSBTMap() for _ in tx.vin]
+        combined = self.nodes[0].combinepsbt([psbt.to_base64(), psbt_with_preimages])
+        assert_equal(combined, psbt_with_preimages)
 
         self.test_decodepsbt_musig2_input_output_types()
 
