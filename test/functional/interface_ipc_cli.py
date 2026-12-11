@@ -58,6 +58,16 @@ class TestBitcoinIpcCli(BitcoinTestFramework):
                 self.test_cli(["-ipcconnect=unix"], ipc_error)
 
             self.test_cli([f"-ipcconnect=unix:{node.ipc_socket_path}"], ipc_error)
+            if started:
+                # Check that IPC calls are logged but their arguments are not,
+                # even with the -loglevel=trace setting the test framework
+                # uses, since RPC arguments and results can hold secrets.
+                secret = "ipc-secret-argument"
+                with node.assert_debug_log(expected_msgs=["IPC server recv request"], unexpected_msgs=[secret]):
+                    result = subprocess.run([self.binary_paths.bitcoincli, f"-datadir={node.datadir_path}", "-rpcpassword=wrong",
+                                             f"-ipcconnect=unix:{node.ipc_socket_path}", "echo", secret],
+                                            stdout=subprocess.PIPE, text=True, check=True)
+                    assert_equal(result.stdout, f'[\n  "{secret}"\n]\n')
             self.test_cli(["-noipcconnect"], http_error)
             self.test_cli(["-ipcconnect=unix", "-rpcconnect=127.0.0.1"], ipc_http_conflict)
 
