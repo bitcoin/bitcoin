@@ -899,13 +899,20 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
         std::string reason{"stale reason"};
         std::string debug{"stale debug"};
         if (current_height % 2 == 0) {
-            BOOST_REQUIRE(mining->submitBlock(block, reason, debug));
+            bool accepted{false};
+            const CBlock submitted{mining->submitBlock(block, accepted, reason, debug)->data()};
+            BOOST_REQUIRE(accepted);
+            BOOST_CHECK(submitted.GetHash() == block.GetHash());
+            // Validation flags cached during submission are not copied.
+            BOOST_CHECK(!submitted.fChecked);
+            BOOST_CHECK(!submitted.m_checked_merkle_root);
             BOOST_REQUIRE_EQUAL(reason, "");
             BOOST_REQUIRE_EQUAL(debug, "");
 
             reason = "stale reason";
             debug = "stale debug";
-            BOOST_REQUIRE(!mining->submitBlock(block, reason, debug));
+            mining->submitBlock(block, accepted, reason, debug);
+            BOOST_REQUIRE(!accepted);
             BOOST_REQUIRE_EQUAL(reason, "duplicate");
             BOOST_REQUIRE_EQUAL(debug, "");
         } else {
