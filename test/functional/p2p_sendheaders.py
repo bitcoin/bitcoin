@@ -83,6 +83,12 @@ c. Send a header that doesn't connect again, without an empty headers in between
    to the outstanding getheaders.
    Advance mocktime past HEADERS_RESPONSE_TIME and send it again.
    Expect: getheaders message.
+
+Part 6: Test handling of headers for blocks we have marked invalid.
+a. From an outbound peer, announce a header for a block we have marked invalid.
+   Expect: the peer is marked as misbehaving and disconnected.
+b. From an inbound peer, announce the same header.
+   Expect: no punishment; inbound peers are exempt.
 """
 import time
 
@@ -588,6 +594,30 @@ class SendHeadersTest(BitcoinTestFramework):
         test_node.send_header_for_blocks([blocks[NUM_HEADERS]])
         test_node.wait_for_getheaders(block_hash=expected_hash)
         self.nodes[0].setmocktime(0)
+
+        self.log.info("Part 6: Testing handling of headers for blocks we marked invalid")
+        # Mine a block and mark it invalid, so that the block index caches its header as invalid
+        tip_hash = self.nodes[0].getbestblockhash()
+        invalidated_block = create_block(
+            int(tip_hash, 16),
+            height=self.nodes[0].getblockcount() + 1,
+            ntime=self.nodes[0].getblock(tip_hash)['time'] + 1,
+        )
+        invalidated_block.solve()
+        test_node.send_and_ping(msg_block(invalidated_block))
+        assert_equal(self.nodes[0].getbestblockhash(), invalidated_block.hash_hex)
+        self.nodes[0].invalidateblock(invalidated_block.hash_hex)
+
+        self.log.info("Part 6a: an outbound peer announcing the invalid header is disconnected")
+        outbound_node = self.nodes[0].add_outbound_p2p_connection(BaseNode(), p2p_idx=0)
+        with self.nodes[0].assert_debug_log(['Misbehaving', 'invalid header received']):
+            outbound_node.send_header_for_blocks([invalidated_block])
+            outbound_node.wait_for_disconnect()
+
+        self.log.info("Part 6b: an inbound peer announcing the invalid header is not punished")
+        with self.nodes[0].assert_debug_log(expected_msgs=['invalid header received'], unexpected_msgs=['Misbehaving']):
+            test_node.send_header_for_blocks([invalidated_block])
+            test_node.sync_with_ping()
 
         # Finally, check that the inv node never received a getdata request,
         # throughout the test
