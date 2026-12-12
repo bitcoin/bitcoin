@@ -329,7 +329,7 @@ void BlockManager::FindFilesToPruneManual(
         chain.GetRole(), last_block_can_prune, count);
 }
 
-void BlockManager::FindFilesToPrune(
+bool BlockManager::FindFilesToPrune(
     std::set<int>& setFilesToPrune,
     int last_prune,
     const Chainstate& chain,
@@ -349,10 +349,10 @@ void BlockManager::FindFilesToPrune(
     const uint64_t target_sync_height = chainman.m_best_header->nHeight;
 
     if (chain.m_chain.Height() < 0 || target == 0) {
-        return;
+        return false;
     }
     if (static_cast<uint64_t>(chain.m_chain.Height()) <= chainman.GetParams().PruneAfterHeight()) {
-        return;
+        return false;
     }
 
     const auto [min_block_to_prune, last_block_can_prune] = chain.GetPruneRange(last_prune);
@@ -364,6 +364,7 @@ void BlockManager::FindFilesToPrune(
     uint64_t nBuffer = BLOCKFILE_CHUNK_SIZE + UNDOFILE_CHUNK_SIZE;
     uint64_t nBytesToPrune;
     int count = 0;
+    bool blocked_by_lock{false};
 
     if (nCurrentUsage + nBuffer >= target) {
         // On a prune event, the chainstate DB is flushed.
@@ -378,6 +379,7 @@ void BlockManager::FindFilesToPrune(
             nBuffer += average_block_size * remaining_blocks;
         }
 
+        const auto [_, unlocked_last_block_can_prune]{chain.GetPruneRange(chain_tip_height)};
         for (int fileNumber = 0; fileNumber < this->MaxBlockfileNum(); fileNumber++) {
             const auto& fileinfo = m_blockfile_info[fileNumber];
             nBytesToPrune = fileinfo.nSize + fileinfo.nUndoSize;
@@ -392,7 +394,11 @@ void BlockManager::FindFilesToPrune(
 
             // don't prune files that could have a block that's not within the allowable
             // prune range for the chain being pruned.
-            if (fileinfo.nHeightLast > (unsigned)last_block_can_prune || fileinfo.nHeightFirst < (unsigned)min_block_to_prune) {
+            if (fileinfo.nHeightFirst < unsigned(min_block_to_prune)) {
+                continue;
+            }
+            if (fileinfo.nHeightLast > unsigned(last_block_can_prune)) {
+                blocked_by_lock |= fileinfo.nHeightLast <= unsigned(unlocked_last_block_can_prune);
                 continue;
             }
 
@@ -408,6 +414,7 @@ void BlockManager::FindFilesToPrune(
              chain.GetRole(), target / 1_MiB, nCurrentUsage / 1_MiB,
              (int64_t(target) - int64_t(nCurrentUsage)) / int64_t(1_MiB),
              min_block_to_prune, last_block_can_prune, count);
+    return blocked_by_lock && nCurrentUsage + nBuffer >= target;
 }
 
 void BlockManager::UpdatePruneLock(const std::string& name, const PruneLockInfo& lock_info) {

@@ -956,16 +956,22 @@ static RPCMethod pruneblockchain()
                 },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
 {
-    ChainstateManager& chainman = EnsureAnyChainman(request.context);
+    NodeContext& node{EnsureAnyNodeContext(request.context)};
+    ChainstateManager& chainman{EnsureChainman(node)};
     if (!chainman.m_blockman.IsPruneMode()) {
         throw JSONRPCError(RPC_MISC_ERROR, "Cannot prune blocks because node is not in prune mode.");
+    }
+
+    int heightParam{request.params[0].getInt<int>()};
+    if (node.indexes.size() && heightParam > 0) {
+        WITH_LOCK(cs_main, chainman.ValidatedChainstate().ForceFlushStateToDisk(/*wipe_cache=*/false));
+        CHECK_NONFATAL(node.validation_signals)->SyncWithValidationInterfaceQueue();
     }
 
     LOCK(cs_main);
     Chainstate& active_chainstate = chainman.ActiveChainstate();
     CChain& active_chain = active_chainstate.m_chain;
 
-    int heightParam = request.params[0].getInt<int>();
     if (heightParam < 0) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Negative block height.");
     }
