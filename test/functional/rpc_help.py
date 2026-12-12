@@ -5,12 +5,23 @@
 """Test RPC help output."""
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import assert_equal, assert_raises, assert_raises_rpc_error
 
 from collections import defaultdict
 import json
 import os
 import re
+import shlex
+
+
+JSON_TYPES = {
+    "array": (list,),
+    "boolean": (bool,),
+    "integer": (int,),
+    "number": (int, float),
+    "object": (dict,),
+    "string": (str,),
+}
 
 
 def parse_string(s):
@@ -52,6 +63,33 @@ def process_mapping(fname):
 
     assert not in_rpcs
     return cmds, string_params
+
+
+def example_type_errors(example, methods):
+    """Check argument types without executing examples that contain placeholders or change state."""
+    method = example["method"]
+    params = methods[method]
+    values = example["params"]
+    if isinstance(values, dict):
+        # Named arguments can also be passed as individual fields of an options object.
+        schemas = {p["name"]: p["schema"] for p in params}
+        for param in params:
+            for name, schema in param["schema"].get("properties", {}).items():
+                schemas.setdefault(name, schema)
+        arguments = ((name, value, schemas[name]) for name, value in values.items())
+    else:
+        assert len(values) <= len(params), f"Too many arguments in {example}"
+        arguments = ((param["name"], value, param["schema"]) for param, value in zip(params, values))
+
+    for name, value, schema in arguments:
+        types = [option.get("type") for option in schema.get("oneOf", [schema])]
+        # Skip null placeholders and schemas without a type constraint.
+        if None in types or value is None:
+            continue
+        # Use exact types because bool is a subclass of int in Python.
+        if not any(type(value) in JSON_TYPES[kind] for kind in types):
+            yield f"{method}.{name} expects {' or '.join(types)}, got {type(value).__name__}"
+
 
 class HelpRpcTest(BitcoinTestFramework):
     def set_test_params(self):
@@ -152,19 +190,46 @@ class HelpRpcTest(BitcoinTestFramework):
     def dump_help(self):
         dump_dir = os.path.join(self.options.tmpdir, 'rpc_help_dump')
         os.mkdir(dump_dir)
+        cli_examples = ("joinpsbts", "simulaterawtransaction")
+        errors = []
+        methods = {m["name"]: m["params"] for m in self.nodes[0].getopenrpcinfo(True)["methods"]}
         calls = [line.split(' ', 1)[0] for line in self.nodes[0].help().splitlines() if line and not line.startswith('==')]
         for call in calls:
             help_text = self.nodes[0].help(call)
             with open(os.path.join(dump_dir, call), 'w') as f:
                 # Make sure the node can generate the help at runtime without crashing
                 f.write(help_text)
-            # Make sure any curl examples have a JSON-RPC payload that is valid JSON
+            if call in cli_examples:
+                prefix = f"> bitcoin-cli {call} "
+                args = next(line.removeprefix(prefix) for line in help_text.splitlines() if line.startswith(prefix))
+                [arg] = shlex.split(args)
+                assert_raises(json.JSONDecodeError, json.loads, arg)  # TODO: Pass a single JSON array through the shell.
+
+            # Check the JSON syntax and argument types in curl examples.
             for match in re.finditer(r"--data-binary '(.*)' -H", help_text):
                 payload = match.group(1)
                 try:
-                    json.loads(payload)
+                    example = json.loads(payload)
                 except json.JSONDecodeError as e:
                     raise AssertionError(f"HelpExampleRpc for '{call}' is not valid JSON: {payload!r}\n{e}")
+                errors.extend(example_type_errors(example, methods))
+        expected = [
+            "gettxspendingprevout.outputs expects array, got str",  # TODO: Pass the outpoints as an array.
+            "createrawtransaction.inputs expects array, got str",  # TODO: Pass the inputs as an array.
+            "createrawtransaction.outputs expects array or object, got str",  # TODO: Pass the address output as an array.
+            "createrawtransaction.inputs expects array, got str",  # TODO: Pass the inputs as an array.
+            "createrawtransaction.outputs expects array or object, got str",  # TODO: Pass the data output as an array.
+            "signrawtransactionwithkey.privkeys expects array, got str",  # TODO: Pass the keys as an array.
+            "deriveaddresses.range expects number or array, got str",  # TODO: Pass the range as an array.
+        ]
+        if self.is_wallet_compiled():
+            expected.extend([
+                "derivehdkey.private expects boolean, got str",  # TODO: Pass a JSON boolean.
+                "gethdkeys.active_only expects boolean, got str",  # TODO: Pass a JSON boolean.
+                "gethdkeys.private expects boolean, got str",  # TODO: Pass a JSON boolean.
+                "lockunspent.transactions expects array, got str",  # TODO: Pass the outpoints as an array.
+            ])
+        assert_equal(errors, expected)
 
     def wallet_help(self):
         assert 'getnewaddress ( "label" "address_type" )' in self.nodes[0].help('getnewaddress')
