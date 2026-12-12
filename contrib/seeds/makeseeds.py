@@ -3,7 +3,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #
-# Generate seeds.txt from Pieter's DNS seeder
+# Filter script for generated seeds.txt from https://github.com/sipa/bitcoin-seeder
 #
 
 import argparse
@@ -26,33 +26,20 @@ MAX_SEEDS_PER_ASN = {
     'ipv6': 10,
 }
 
-MIN_BLOCKS = 910000
+MIN_BLOCKS = 975000
+# Require FormatSubVersion() format to reject unknown software forks. Reject
+# EOL major versions, but allow any minor.patch version or uacomment.
+PATTERN_AGENT = re.compile(r"^/Satoshi:(29|30|31)\.\d+\.\d+(\([^)]*\))?/$")
+# Keep in sync with SeedsServiceFlags() in src/protocol.h.
+NODE_NETWORK = 1 << 0
+NODE_WITNESS = 1 << 3
+SEEDS_SERVICE_FLAGS = NODE_NETWORK | NODE_WITNESS
 
 PATTERN_IPV4 = re.compile(r"^(([0-2]?\d{1,2})\.([0-2]?\d{1,2})\.([0-2]?\d{1,2})\.([0-2]?\d{1,2})):(\d{1,5})$")
 PATTERN_IPV6 = re.compile(r"^\[([\da-f:]+)]:(\d{1,5})$", re.IGNORECASE)
 PATTERN_ONION = re.compile(r"^([a-z2-7]{56}\.onion):(\d+)$")
 PATTERN_I2P = re.compile(r"^([a-z2-7]{52}\.b32\.i2p):(\d{1,5})$")
-PATTERN_AGENT = re.compile(
-    r"^/Satoshi:("
-    r"0\.14\.(0|1|2|3|99)"
-    r"|0\.15\.(0|1|2|99)"
-    r"|0\.16\.(0|1|2|3|99)"
-    r"|0\.17\.(0|0\.1|1|2|99)"
-    r"|0\.18\.(0|1|99)"
-    r"|0\.19\.(0|1|2|99)"
-    r"|0\.20\.(0|1|2|99)"
-    r"|0\.21\.(0|1|2|99)"
-    r"|22\.(0|1|99)\.0"
-    r"|23\.(0|1|2|99)\.0"
-    r"|24\.(0|1|2|99)\.(0|1)"
-    r"|25\.(0|1|2|99)\.0"
-    r"|26\.(0|1|2|99)\.0"
-    r"|27\.(0|1|2|99)\.0"
-    r"|28\.(0|1|2|3|4|99)\.0"
-    r"|29\.(0|1|2|3|99)\.0"
-    r"|30\.(0|1|2|3|99)\.0"
-    r"|31\.(0|1|99)\.0"
-    r")")
+
 
 def parseline(line: str) -> Union[dict, None]:
     """ Parses a line from `seeds_main.txt` into a dictionary of details for that line.
@@ -61,10 +48,9 @@ def parseline(line: str) -> Union[dict, None]:
     if line.startswith('#'):
         # Ignore line that starts with comment
         return None
-    sline = line.split()
-    if len(sline) < 12:
-        # line too short to be valid, skip it.
-        return None
+    sline = line.split(maxsplit=11)
+    if len(sline) != 12:
+        raise ValueError(f"Expected 12 fields, got {len(sline)}")
     # Skip bad results.
     if int(sline[1]) == 0:
         return None
@@ -116,7 +102,10 @@ def parseline(line: str) -> Union[dict, None]:
     # Extract protocol version.
     version = int(sline[10])
     # Extract user agent.
-    agent = sline[11][1:-1]
+    ua_parts = sline[11].split('"', maxsplit=3)
+    if len(ua_parts) != 3 or ua_parts[0] != "":
+        raise ValueError("User agent field is not properly double-quoted")
+    agent = ua_parts[1]
     # Extract service flags.
     service = int(sline[9], 16)
     # Extract blocks.
@@ -232,9 +221,9 @@ def main():
     # Enforce minimal number of blocks.
     ips = [ip for ip in ips if ip['blocks'] >= args.minblocks]
     print(f'{ip_stats(ips):s} Enforce minimal number of blocks', file=sys.stderr)
-    # Require service bit 1.
-    ips = [ip for ip in ips if (ip['service'] & 1) == 1]
-    print(f'{ip_stats(ips):s} Require service bit 1', file=sys.stderr)
+    # Require service flags.
+    ips = [ip for ip in ips if (ip['service'] & SEEDS_SERVICE_FLAGS) == SEEDS_SERVICE_FLAGS]
+    print(f'{ip_stats(ips):s} Require SeedsServiceFlags()', file=sys.stderr)
     # Require at least 50% 30-day uptime for clearnet, onion and i2p; 10% for cjdns
     req_uptime = {
         'ipv4': 50,
