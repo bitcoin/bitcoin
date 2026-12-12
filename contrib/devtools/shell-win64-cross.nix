@@ -8,11 +8,24 @@
   }) {} }:
 
 let
-  crossPkgs = pkgs.pkgsCross.ucrt64.extend (_: _: {
+  # Keep in sync with contrib/guix/toolchains.scm.
+  mingwCommit = "35df7fbe781031c6545426997033fd168303d372";
+  crossPkgs = pkgs.pkgsCross.ucrt64.extend (_: prev: {
     threads = {
       model = "posix";
       package = null;
     };
+    # The mingw-w64 headers, CRT and winpthreads all take their source from mingw_w64_headers.
+    windows = prev.windows.overrideScope (_: wprev: {
+      mingw_w64_headers = wprev.mingw_w64_headers.overrideAttrs {
+        version = "14.0.0-${builtins.substring 0 7 mingwCommit}";
+        src = pkgs.fetchgit {
+          url = "https://git.code.sf.net/p/mingw-w64/mingw-w64";
+          rev = mingwCommit;
+          hash = "sha256-m1DCguhle+gokXlMoGZP5SOIF7JQb/fRqELfoyZDtgs=";
+        };
+      };
+    });
   });
   toolchain = crossPkgs.stdenv.cc.targetPrefix;
   pthreads = crossPkgs.windows.pthreads;
