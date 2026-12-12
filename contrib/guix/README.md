@@ -118,8 +118,7 @@ source contrib/shell/git-utils.bash && uname -m && find guix-build-$(git_head_ve
 
 ## Attesting to build outputs
 
-Much like how Gitian build outputs are attested to in a `gitian.sigs`
-repository, Guix build outputs are attested to in the [`guix.sigs`
+Guix build outputs are attested to in the [`guix.sigs`
 repository](https://github.com/bitcoin-core/guix.sigs).
 
 After you've cloned the `guix.sigs` repository, to attest to the current
@@ -235,8 +234,7 @@ details.
   bootstrappable build.
 
   _(defaults to "x86\_64-linux-gnu arm-linux-gnueabihf aarch64-linux-gnu
-  riscv64-linux-gnu powerpc64-linux-gnu powerpc64le-linux-gnu
-  x86\_64-w64-mingw32 x86\_64-apple-darwin arm64-apple-darwin")_
+  riscv64-linux-gnu powerpc64-linux-gnu x86\_64-w64-mingw32 x86\_64-apple-darwin arm64-apple-darwin")_
 
 * _**SOURCES_PATH**_
 
@@ -333,14 +331,14 @@ packages).
 ### Step 1: Authorize the signing keys
 
 Depending on the installation procedure you followed, you may have already
-authorized the Guix build farm key. In particular, the official shell installer
-script asks you if you want the key installed, and the debian distribution
-package authorized the key during installation.
+authorized the Guix build farm keys. In particular, the official shell installer
+script asks you if you want the keys installed, and the debian distribution
+package authorized the keys during installation.
 
 You can check the current list of authorized keys at `/etc/guix/acl`.
 
-At the time of writing, a `/etc/guix/acl` with just the Guix build farm key
-authorized looks something like:
+At the time of writing, a `/etc/guix/acl` with just the `ci.guix.gnu.org` build
+farm key authorized looks something like:
 
 ```lisp
 (acl
@@ -358,18 +356,19 @@ authorized looks something like:
  )
 ```
 
-If you've determined that the official Guix build farm key hasn't been
-authorized, and you would like to authorize it, run the following as root:
+If you've determined that the official Guix build farm keys haven't been
+authorized, and you would like to authorize them, run the following as root:
 
 ```
+guix archive --authorize < /var/guix/profiles/per-user/root/current-guix/share/guix/bordeaux.guix.gnu.org.pub
 guix archive --authorize < /var/guix/profiles/per-user/root/current-guix/share/guix/ci.guix.gnu.org.pub
 ```
 
-If
-`/var/guix/profiles/per-user/root/current-guix/share/guix/ci.guix.gnu.org.pub`
-doesn't exist, try:
+If these files don't exist under
+`/var/guix/profiles/per-user/root/current-guix/share/guix/`, try:
 
 ```sh
+guix archive --authorize < <PREFIX>/share/guix/bordeaux.guix.gnu.org.pub
 guix archive --authorize < <PREFIX>/share/guix/ci.guix.gnu.org.pub
 ```
 
@@ -385,9 +384,9 @@ To remove previously authorized keys, simply edit `/etc/guix/acl` and remove the
 
 ### Step 2: Specify the substitute servers
 
-Once its key is authorized, the official Guix build farm at
-https://ci.guix.gnu.org is automatically used unless the `--no-substitutes` flag
-is supplied. This default list of substitute servers is overridable both on a
+Once their keys are authorized, the official Guix build farms at
+https://bordeaux.guix.gnu.org and https://ci.guix.gnu.org are automatically used
+unless the `--no-substitutes` flag is supplied. This default list of substitute servers is overridable both on a
 `guix-daemon` level and when you invoke `guix` commands. See examples below for
 the various ways of adding a substitute server after having [authorized
 its signing key](#step-1-authorize-the-signing-keys).
