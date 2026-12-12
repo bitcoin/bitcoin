@@ -116,10 +116,10 @@ class WalletMigrationTest(BitcoinTestFramework):
         else:
             assert_equal(addr_info['labels'], []),
 
-    def assert_no_tmp_db(self, path):
-        """Assert that no temporary migration database was left behind under 'path'"""
-        for _, dirs, files in os.walk(path):
-            assert not [f for f in dirs + files if "_sqlite_" in f and f.endswith(".tmp")]
+    def assert_no_tmp_db(self):
+        """Assert that no temporary migration database was left behind in the wallet directory"""
+        for _, dirs, files in os.walk(self.nodes[0].wallets_path):
+            assert not [f for f in dirs + files if "_migrated_" in f]
 
     def migrate_and_get_rpc(self, wallet_name, **kwargs):
         # Since we may rescan on loading of a wallet, make sure that the best block
@@ -169,7 +169,7 @@ class WalletMigrationTest(BitcoinTestFramework):
         expected_backup_path = self.master_node.wallets_path / backup_filename
         assert_equal(str(expected_backup_path), migrate_info['backup_path'])
         assert {"name": backup_filename} not in self.master_node.listwalletdir()["wallets"]
-        self.assert_no_tmp_db(self.master_node.wallets_path)
+        self.assert_no_tmp_db()
 
         # Open the wallet with sqlite and verify that the wallet has the last hardened cache flag
         # set and the last hardened cache entries
@@ -206,10 +206,10 @@ class WalletMigrationTest(BitcoinTestFramework):
         if is_dir_writable(wallet_path):
             self.log.warning("Skipping migration non-writable directory test: unable to enforce read-only permissions")
         else:
-            assert_raises_rpc_error(-4, "Error: Unable to create the new database for wallet 'bad_permissions'.", self.master_node.migratewallet, wallet_name)
+            assert_raises_rpc_error(-4, "Error: Unable to remove legacy wallet file", self.master_node.migratewallet, wallet_name)
         # Reset directory permissions
         wallet_path.chmod(original_dir_perms)
-        self.assert_no_tmp_db(self.master_node.wallets_path)
+        self.assert_no_tmp_db()
 
         # Check the wallet we tried to migrate is still BDB
         self.assert_is_bdb(wallet_name)
@@ -245,9 +245,9 @@ class WalletMigrationTest(BitcoinTestFramework):
 
         # Migration must fail and keep the journal. Otherwise, SQLite rolls it back into the migrated wallet when opening
         # it, and corrupts it.
-        assert_raises_rpc_error(-4, f"Migration failed: Error: Unable to move the wallet db, unexpected file {journal_path} found at the destination. Move it elsewhere and try again.", self.master_node.migratewallet, wallet_name)
+        assert_raises_rpc_error(-4, f"Error: Unable to make the wallet db, unexpected file {journal_path} found at the destination. Move it elsewhere and try again.", self.master_node.migratewallet, wallet_name)
         assert journal_path.exists()
-        self.assert_no_tmp_db(self.master_node.wallets_path)
+        self.assert_no_tmp_db()
         self.assert_is_bdb(wallet_name)
 
     def test_db_named_as_journal(self):
@@ -260,9 +260,9 @@ class WalletMigrationTest(BitcoinTestFramework):
         journal_path = wallet_path / "wallet.dat-journal"
         shutil.copyfile(wallet_path / "wallet.dat", journal_path)
 
-        assert_raises_rpc_error(-4, f"Migration failed: Error: Unable to move the wallet db, unexpected file {journal_path} found at the destination. Move it elsewhere and try again.", self.master_node.migratewallet, wallet_name)
+        assert_raises_rpc_error(-4, f"Error: Unable to make the wallet db, unexpected file {journal_path} found at the destination. Move it elsewhere and try again.", self.master_node.migratewallet, wallet_name)
         assert journal_path.exists()
-        self.assert_no_tmp_db(self.master_node.wallets_path)
+        self.assert_no_tmp_db()
         self.assert_is_bdb(wallet_name)
 
     def test_other_filesystem(self):
@@ -280,7 +280,7 @@ class WalletMigrationTest(BitcoinTestFramework):
 
             migrate_res, wallet = self.migrate_and_get_rpc(wallet_name)
             assert_equal(wallet.getaddressinfo(addr)["ismine"], True)
-            self.assert_no_tmp_db(parent_dir)  # tmp db is created next to the wallet, check it was cleaned up
+            self.assert_no_tmp_db()
             wallet.unloadwallet()
         os.remove(migrate_res["backup_path"])
 
@@ -810,7 +810,7 @@ class WalletMigrationTest(BitcoinTestFramework):
 
         mocked_time = int(time.time())
         self.master_node.setmocktime(mocked_time)
-        assert_raises_rpc_error(-4, "Failed to create database", self.master_node.migratewallet, wallet_name)
+        assert_raises_rpc_error(-4, "Error: Unable to make the wallet db, unexpected file", self.master_node.migratewallet, wallet_name)
         self.master_node.setmocktime(0)
 
         # Verify the /wallets/ path exists.
@@ -1171,7 +1171,7 @@ class WalletMigrationTest(BitcoinTestFramework):
 
         self.old_node.unloadwallet("failed")
         shutil.copytree(self.old_node.wallets_path / "failed", self.master_node.wallets_path / "failed")
-        assert_raises_rpc_error(-4, "Failed to create database", self.master_node.migratewallet, "failed")
+        assert_raises_rpc_error(-4, "Error: Unable to make the wallet db, unexpected file", self.master_node.migratewallet, "failed")
 
         assert all(wallet not in self.master_node.listwallets() for wallet in ["failed", "failed_watchonly", "failed_solvables"])
 

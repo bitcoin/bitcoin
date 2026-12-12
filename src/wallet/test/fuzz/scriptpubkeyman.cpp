@@ -25,6 +25,9 @@
 #include <util/string.h>
 #include <validation.h>
 #include <wallet/context.h>
+#include <wallet/legacy/bdbro.h>
+#include <wallet/legacy/migration.h>
+#include <wallet/legacy/wallet.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/test/util.h>
 #include <wallet/types.h>
@@ -219,19 +222,10 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
     SeedRandomStateForTest(SeedRand::ZEROS);
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
     FakeNodeClock clock{ConsumeTime(fuzzed_data_provider)};
-    const auto& node{g_setup->m_node};
-    Chainstate& chainstate{node.chainman->ActiveChainstate()};
 
-    std::unique_ptr<CWallet> wallet_ptr{std::make_unique<CWallet>(node.chain.get(), "", CreateMockableWalletDatabase())};
-    CWallet& wallet{*wallet_ptr};
-    wallet.m_keypool_size = 1;
-    {
-        LOCK(wallet.cs_wallet);
-        wallet.UnsetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-        wallet.SetLastBlockProcessed(chainstate.m_chain.Height(), chainstate.m_chain.Tip()->GetBlockHash());
-    }
-
-    auto& legacy_data{*wallet.GetOrCreateLegacyDataSPKM()};
+    std::unique_ptr<legacy_migration::BerkeleyRODatabase> database = std::make_unique<legacy_migration::BerkeleyRODatabase>();
+    std::unique_ptr<legacy_migration::LegacyWallet> wallet_ptr{std::make_unique<legacy_migration::LegacyWallet>("", std::move(database))};
+    legacy_migration::LegacyWallet& wallet{*wallet_ptr};
 
     std::vector<CKey> keys;
     LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 30) {
@@ -239,29 +233,29 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
         if (!key.IsValid()) return;
         auto pub_key{key.GetPubKey()};
         if (!pub_key.IsFullyValid()) return;
-        if (legacy_data.LoadKey(key, pub_key) && std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
+        if (wallet.LoadKey(key, pub_key) && std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
     }
 
     size_t added_chains = 0;
     bool add_hd_chain{fuzzed_data_provider.ConsumeBool() && !keys.empty()};
-    CHDChain hd_chain;
-    auto version{fuzzed_data_provider.ConsumeBool() ? CHDChain::VERSION_HD_CHAIN_SPLIT : CHDChain::VERSION_HD_BASE};
+    legacy_migration::CHDChain hd_chain;
+    auto version{fuzzed_data_provider.ConsumeBool() ? legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT : legacy_migration::CHDChain::VERSION_HD_BASE};
     CKey hd_key;
     if (add_hd_chain) {
         hd_key = PickValue(fuzzed_data_provider, keys);
         hd_chain.nVersion = version;
         hd_chain.seed_id = hd_key.GetPubKey().GetID();
-        legacy_data.LoadHDChain(hd_chain);
+        wallet.LoadHDChain(hd_chain);
         added_chains++;
     }
 
     bool add_inactive_hd_chain{fuzzed_data_provider.ConsumeBool() && !keys.empty()};
     if (add_inactive_hd_chain) {
         CKey inactive_hd_key = PickValue(fuzzed_data_provider, keys);
-        hd_chain.nVersion = fuzzed_data_provider.ConsumeBool() ? CHDChain::VERSION_HD_CHAIN_SPLIT : CHDChain::VERSION_HD_BASE;
+        hd_chain.nVersion = fuzzed_data_provider.ConsumeBool() ? legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT : legacy_migration::CHDChain::VERSION_HD_BASE;
         bool dup_chain = hd_key.IsValid() && std::equal(hd_key.begin(), hd_key.end(), inactive_hd_key.begin());
         hd_chain.seed_id = inactive_hd_key.GetPubKey().GetID();
-        legacy_data.AddInactiveHDChain(hd_chain);
+        wallet.AddInactiveHDChain(hd_chain);
         if (!dup_chain) added_chains++;
     }
 
@@ -272,7 +266,7 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
     if (fuzzed_data_provider.ConsumeBool()) {
         script_dest = GetScriptForDestination(CTxDestination{PKHash(*pub_key)});
     }
-    if (legacy_data.LoadWatchOnly(script_dest)) watch_only = true;
+    if (wallet.LoadWatchOnly(script_dest)) watch_only = true;
 
     size_t added_script{0};
     bool good_data{true};
@@ -307,7 +301,8 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
                     }
                 );
                 if (fuzzed_data_provider.ConsumeBool()) script = GetScriptForDestination(ScriptHash(script));
-                if (!legacy_data.HaveCScript(CScriptID(script)) && legacy_data.AddCScript(script)) added_script++;
+                CScriptID script_id(script);
+                if (!wallet.HaveCScript(script_id) && wallet.LoadCScript(script) && wallet.HaveCScript(script_id)) added_script++;
             },
             [&] {
                 CKey key;
@@ -331,23 +326,24 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
                 }
                 if (pubkeys.size() < num_keys) return;
                 CScript multisig_script{GetScriptForMultisig(num_keys, pubkeys)};
-                if (!legacy_data.HaveCScript(CScriptID(multisig_script)) && legacy_data.AddCScript(multisig_script)) {
+                CScriptID multisig_script_id(multisig_script);
+                if (!wallet.HaveCScript(multisig_script_id) && wallet.LoadCScript(multisig_script) && wallet.HaveCScript(multisig_script_id)) {
                     added_script++;
                 }
             }
         );
     }
 
-    auto result{legacy_data.MigrateToDescriptor()};
+    auto result{wallet.GetDescriptors()};
     assert(result);
-    if ((add_hd_chain && version >= CHDChain::VERSION_HD_CHAIN_SPLIT) || (!add_hd_chain && add_inactive_hd_chain)) {
+    if ((add_hd_chain && version >= legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT) || (!add_hd_chain && add_inactive_hd_chain)) {
         added_chains *= 2;
     }
     size_t added_size{keys.size() + added_chains};
     if (added_script > 0) {
-        assert(result->desc_spkms.size() >= added_size);
+        assert(result->descs.size() >= added_size);
     } else {
-        assert(result->desc_spkms.size() == added_size);
+        assert(result->descs.size() == added_size);
     }
     if (watch_only) assert(!result->watch_descs.empty());
     if (!result->solvable_descs.empty()) assert(added_script > 0);

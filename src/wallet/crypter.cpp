@@ -143,4 +143,17 @@ bool DecryptKey(const CKeyingMaterial& master_key, const std::span<const unsigne
     key.Set(secret.begin(), secret.end(), pub_key.IsCompressed());
     return key.VerifyPubKey(pub_key);
 }
+
+bool DecryptMasterKey(const SecureString& wallet_passphrase, const CMasterKey& master_key, CKeyingMaterial& plain_master_key)
+{
+    CCrypter crypter;
+    if (!crypter.SetKeyFromPassphrase(wallet_passphrase, master_key.vchSalt, master_key.nDeriveIterations, master_key.nDerivationMethod)) {
+        return false;
+    }
+    if (!crypter.Decrypt(master_key.vchCryptedKey, plain_master_key)) {
+        return false;
+    }
+
+    return true;
+}
 } // namespace wallet
