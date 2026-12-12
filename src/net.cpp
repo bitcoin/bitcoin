@@ -1807,20 +1807,13 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
 {
     AssertLockNotHeld(m_nodes_mutex);
 
-    int nInbound = 0;
-
     const bool inbound_onion = std::find(m_onion_binds.begin(), m_onion_binds.end(), addr_bind) != m_onion_binds.end();
 
     // Tor inbound connections do not reveal the peer's actual network address.
     // Therefore do not apply address-based whitelist permissions to them.
     AddWhitelistPermissionFlags(permission_flags, inbound_onion ? std::optional<CNetAddr>{} : addr, vWhitelistedRangeIncoming);
 
-    {
-        LOCK(m_nodes_mutex);
-        for (const CNode* pnode : m_nodes) {
-            if (pnode->IsInboundConn()) nInbound++;
-        }
-    }
+    const int nInbound{CountInboundPeers(/*tx_relay_only=*/false)};
 
     if (!fNetworkActive) {
         LogDebug(BCLog::NET, "connection from %s dropped: not accepting new connections\n", addr.ToStringAddrPort());
@@ -2300,6 +2293,13 @@ void CConnman::SocketHandlerListening(const Sock::EventsPerSock& events_per_sock
             AcceptConnection(listen_socket);
         }
     }
+
+    if (auto accepted_connection = m_accepted_connection.Pop(); accepted_connection && !m_interrupt_net->interrupted()) {
+        CreateNodeFromAcceptedSocket(std::move(accepted_connection->sock),
+                                     NetPermissionFlags::None,
+                                     accepted_connection->addr_bind,
+                                     accepted_connection->addr);
+    }
 }
 
 void CConnman::ThreadSocketHandler()
@@ -2570,18 +2570,21 @@ int CConnman::GetExtraBlockRelayCount() const
     return std::max(block_relay_peers - m_max_outbound_block_relay, 0);
 }
 
-bool CConnman::EvictTxPeerIfFull(std::optional<NodeId> protect_peer)
+int CConnman::CountInboundPeers(bool tx_relay_only) const
 {
-    int tx_inbound_peers{0};
-    {
-        LOCK(m_nodes_mutex);
-        for (const CNode* pnode : m_nodes) {
-            if (!pnode->fDisconnect && pnode->IsInboundConn() && pnode->m_relays_txs) {
-                ++tx_inbound_peers;
-            }
+    LOCK(m_nodes_mutex);
+    int count{0};
+    for (const CNode* pnode : m_nodes) {
+        if (!pnode->fDisconnect && pnode->IsInboundConn() && (!tx_relay_only || pnode->m_relays_txs)) {
+            ++count;
         }
     }
-    if (tx_inbound_peers > m_max_inbound_full_relay) {
+    return count;
+}
+
+bool CConnman::EvictTxPeerIfFull(std::optional<NodeId> protect_peer)
+{
+    if (CountInboundPeers(/*tx_relay_only=*/true) > m_max_inbound_full_relay) {
         return AttemptToEvictConnection(/*evict_tx_relay_peer_only=*/true, protect_peer);
     }
     return true;
@@ -3338,7 +3341,7 @@ void CConnman::ThreadI2PAcceptIncoming()
             continue;
         }
 
-        CreateNodeFromAcceptedSocket(std::move(conn.sock), NetPermissionFlags::None, conn.me, conn.peer);
+        m_accepted_connection.Push({std::move(conn.sock), conn.me, conn.peer}, *m_interrupt_net);
 
         err_wait = err_wait_begin;
     }
@@ -3844,6 +3847,7 @@ void CConnman::StopNodes()
     }
     m_nodes_disconnected.clear();
     WITH_LOCK(m_reconnections_mutex, m_reconnections.clear());
+    m_accepted_connection.Reset();
     vhListenSocket.clear();
     semOutbound.reset();
     semAddnode.reset();
