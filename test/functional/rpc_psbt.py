@@ -52,7 +52,7 @@ from test_framework.psbt import (
     PSBT_OUT_TAP_TREE,
     PSBT_OUT_SCRIPT,
 )
-from test_framework.script import CScript, LEAF_VERSION_TAPSCRIPT, OP_TRUE, SIGHASH_ALL, SIGHASH_ANYONECANPAY, hash160
+from test_framework.script import CScript, LEAF_VERSION_TAPSCRIPT, OP_TRUE, SIGHASH_ALL, SIGHASH_ANYONECANPAY, SIGHASH_DEFAULT, hash160
 from test_framework.script_util import MIN_STANDARD_TX_NONWITNESS_SIZE, output_key_to_p2tr_script
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -737,6 +737,59 @@ class PSBTTest(BitcoinTestFramework):
         self.generate(self.nodes[0], 1)
 
         wallet.unloadwallet()
+
+    def test_sighash_default_partial_sigs(self):
+        self.log.info("Test SIGHASH_DEFAULT checks existing ECDSA partial signatures")
+        node = self.nodes[0]
+        def_wallet = node.get_wallet_rpc(self.default_wallet_name)
+
+        key1 = get_generate_key()
+        key2 = get_generate_key()
+        desc1 = descsum_create(f"wsh(multi(2,{key1.privkey},{key2.pubkey}))")
+        desc2 = descsum_create(f"wsh(multi(2,{key1.pubkey},{key2.privkey}))")
+
+        node.createwallet("sighash_default_s1", blank=True)
+        node.createwallet("sighash_default_s2", blank=True)
+        w1 = node.get_wallet_rpc("sighash_default_s1")
+        w2 = node.get_wallet_rpc("sighash_default_s2")
+        assert_equal(w1.importdescriptors([{"desc": desc1, "timestamp": "now"}])[0]["success"], True)
+        assert_equal(w2.importdescriptors([{"desc": desc2, "timestamp": "now"}])[0]["success"], True)
+
+        multisig_addr = node.deriveaddresses(desc1)[0]
+        def_wallet.sendtoaddress(multisig_addr, 2)
+        self.generate(node, 1)
+
+        utxo = w1.listunspent()[0]
+        psbt = node.createpsbt([{"txid": utxo["txid"], "vout": utxo["vout"]}], [{def_wallet.getnewaddress(): Decimal("1.999")}])
+
+        # Signer 1 signs with NONE|ANYONECANPAY, then drop PSBT_IN_SIGHASH_TYPE to simulate a PSBT without it
+        non_all = w1.walletprocesspsbt(psbt=psbt, sighashtype="NONE|ANYONECANPAY", finalize=False)["psbt"]
+        mod = PSBT.from_base64(non_all)
+        del mod.i[0].map[PSBT_IN_SIGHASH_TYPE]
+        no_field_psbt = mod.to_base64()
+
+        # Both DEFAULT (aliased to ALL for ECDSA) and ALL must reject the non-ALL partial signature
+        for sighash in ["DEFAULT", "ALL"]:
+            assert_raises_rpc_error(-22, "Specified sighash value does not match value stored in PSBT", w2.walletprocesspsbt, no_field_psbt, True, sighash)
+            assert_raises_rpc_error(-22, "Specified sighash value does not match value stored in PSBT", node.descriptorprocesspsbt, no_field_psbt, [desc2], sighash)
+
+        # Explicit PSBT_IN_SIGHASH_TYPE=SIGHASH_DEFAULT must also reject non-ALL partial_sigs during finalizepsbt
+        both_non_all = w2.walletprocesspsbt(psbt=non_all, sighashtype="NONE|ANYONECANPAY", finalize=False)["psbt"]
+        mod_default = PSBT.from_base64(both_non_all)
+        mod_default.i[0].map[PSBT_IN_SIGHASH_TYPE] = SIGHASH_DEFAULT.to_bytes(4, byteorder="little")
+        assert_equal(node.finalizepsbt(mod_default.to_base64())["complete"], False)
+
+        # Valid SIGHASH_ALL partial signature from DEFAULT must still be accepted by DEFAULT
+        default_s1 = w1.walletprocesspsbt(psbt=psbt, sighashtype="DEFAULT", finalize=False)["psbt"]
+        assert "sighash" not in node.decodepsbt(default_s1)["inputs"][0]
+        res_wallet = w2.walletprocesspsbt(psbt=default_s1, sighashtype="DEFAULT", finalize=True)
+        assert_equal(res_wallet["complete"], True)
+        res_desc = node.descriptorprocesspsbt(psbt=default_s1, descriptors=[desc2], sighashtype="DEFAULT", finalize=True)
+        assert_equal(res_desc["complete"], True)
+        assert_equal(node.testmempoolaccept([res_desc["hex"]])[0]["allowed"], True)
+
+        w1.unloadwallet()
+        w2.unloadwallet()
 
     def test_decodepsbt_long_sighash_type(self):
         self.log.info("Test that decodepsbt rejects invalid trailing bytes in the sighash type field")
@@ -1841,6 +1894,7 @@ class PSBTTest(BitcoinTestFramework):
         if not self.options.usecli:
             self.test_sighash_mismatch()
         self.test_sighash_adding()
+        self.test_sighash_default_partial_sigs()
         self.test_sighash_single()
         self.test_decodepsbt_long_sighash_type()
         self.test_combinepsbt_sighash_type()

@@ -716,9 +716,10 @@ util::Expected<void, PSBTError> SignPSBTInput(const SigningProvider& provider, P
         for (const auto& [_, sig] : input.m_tap_script_sigs) {
             if (sig.size() != 65 || sig.back() != sighash) return util::Unexpected{PSBTError::SIGHASH_MISMATCH};
         }
-        for (const auto& [_, sig] : input.partial_sigs) {
-            if (sig.second.back() != sighash) return util::Unexpected{PSBTError::SIGHASH_MISMATCH};
-        }
+    }
+    const int ecdsa_sighash{sighash == SIGHASH_DEFAULT ? SIGHASH_ALL : sighash};
+    for (const auto& [_, sig] : input.partial_sigs) {
+        if (sig.second.back() != ecdsa_sighash) return util::Unexpected{PSBTError::SIGHASH_MISMATCH};
     }
 
     sigdata.witness = false;
