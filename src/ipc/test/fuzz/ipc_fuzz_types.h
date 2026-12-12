@@ -6,6 +6,7 @@
 #define BITCOIN_IPC_TEST_FUZZ_IPC_FUZZ_TYPES_H
 
 #include <ipc/capnp/common-types.h>
+#include <ipc/capnp/mining.capnp.proxy-types.h>
 #include <ipc/test/fuzz/ipc_fuzz.capnp.h>
 
 #endif // BITCOIN_IPC_TEST_FUZZ_IPC_FUZZ_TYPES_H
