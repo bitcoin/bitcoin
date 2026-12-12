@@ -25,8 +25,17 @@ static std::vector<std::string> SplitSignerCommand(const std::string& command)
     bool quoted{false};
     for (size_t i = 0; i < command.size(); ++i) {
         const char c{command[i]};
-        if (quoted && c == '\\' && i + 1 < command.size() && (command[i + 1] == '"' || command[i + 1] == '\\')) {
-            args.back() += command[++i];
+        if (c == '\\') {
+            const size_t start{i};
+            while (i + 1 < command.size() && command[i + 1] == '\\') ++i;
+            const size_t count{i - start + 1};
+            // Backslashes are literal except immediately before a double quote.
+            if (i + 1 < command.size() && command[i + 1] == '"') {
+                args.back().append(count / 2, '\\');
+                if (count % 2 != 0) args.back() += command[++i];
+            } else {
+                args.back().append(count, '\\');
+            }
         } else if (c == '"') {
             quoted = !quoted;
         } else if (!quoted && (c == ' ' || c == '\t')) {

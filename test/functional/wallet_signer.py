@@ -7,8 +7,8 @@
 Verify that a bitcoind node can use an external signer command
 See also rpc_signer.py for tests without wallet context.
 """
-import json
 import os
+import subprocess
 import sys
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -22,19 +22,19 @@ from test_framework.util import (
 class WalletSignerTest(BitcoinTestFramework):
     def mock_signer_path(self):
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'mocks', 'signer.py')
-        return f"{json.dumps(sys.executable, ensure_ascii=False)} {json.dumps(path, ensure_ascii=False)}"
+        return subprocess.list2cmdline([sys.executable, path])
 
     def mock_no_connected_signer_path(self):
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'mocks', 'no_signer.py')
-        return f"{json.dumps(sys.executable, ensure_ascii=False)} {json.dumps(path, ensure_ascii=False)}"
+        return subprocess.list2cmdline([sys.executable, path])
 
     def mock_invalid_signer_path(self):
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'mocks', 'invalid_signer.py')
-        return f"{json.dumps(sys.executable, ensure_ascii=False)} {json.dumps(path, ensure_ascii=False)}"
+        return subprocess.list2cmdline([sys.executable, path])
 
     def mock_multi_signers_path(self):
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'mocks', 'multi_signers.py')
-        return f"{json.dumps(sys.executable, ensure_ascii=False)} {json.dumps(path, ensure_ascii=False)}"
+        return subprocess.list2cmdline([sys.executable, path])
 
     def set_test_params(self):
         self.num_nodes = 2

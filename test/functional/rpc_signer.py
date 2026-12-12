@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -23,7 +24,7 @@ from test_framework.util import (
 class RPCSignerTest(BitcoinTestFramework):
     def mock_signer_path(self):
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'mocks', 'signer.py')
-        return f"{json.dumps(sys.executable, ensure_ascii=False)} {json.dumps(path, ensure_ascii=False)}"
+        return subprocess.list2cmdline([sys.executable, path])
 
     def set_test_params(self):
         self.num_nodes = 4
@@ -68,9 +69,33 @@ class RPCSignerTest(BitcoinTestFramework):
         os.mkdir(signer_dir)
         signer_path = os.path.join(signer_dir, 'signer.py')
         shutil.copyfile(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'mocks', 'signer.py'), signer_path)
-        command = f"{json.dumps(sys.executable, ensure_ascii=False)} {json.dumps(signer_path, ensure_ascii=False)}"
+        command = subprocess.list2cmdline([sys.executable, signer_path])
         self.restart_node(3, [f'-signer={command}'])
         assert_equal(self.nodes[3].enumeratesigners(), {'signers': [{'fingerprint': '00000001', 'name': 'trezor_t'}]})
+
+        # Verify the exact arguments received by the signer, without requiring a network share.
+        command = subprocess.list2cmdline([
+            sys.executable, '-c',
+            "import json, sys; print(json.dumps([dict(fingerprint='00000001', model=json.dumps(sys.argv[1:]))]))",
+        ])
+        command += (
+            r' "\\server\share\hwi.exe" "C:\Program Files\HWI\hwi.exe"'
+            r' "C:\Program Files\HWI\\" "a\\b" "a \"b\"" "a\\\" b" ""'
+        )
+        self.restart_node(3, [f'-signer={command}'])
+        assert_equal(
+            json.loads(self.nodes[3].enumeratesigners()['signers'][0]['name']),
+            [
+                r'\\server\share\hwi.exe',
+                r'C:\Program Files\HWI\hwi.exe',
+                'C:\\Program Files\\HWI\\',
+                r'a\\b',
+                'a "b"',
+                'a\\" b',
+                '',
+                'enumerate',
+            ],
+        )
 
         # Handle error thrown by script
         self.set_mock_result(self.nodes[1], "2")

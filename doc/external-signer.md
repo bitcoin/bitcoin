@@ -2,6 +2,7 @@
 
 Bitcoin Core can be launched with `-signer=<cmd>` where `<cmd>` is an external tool which can sign transactions and perform other functions. For example, it can be used to communicate with a hardware wallet.
 If the command contains a path with spaces, enclose that path in double quotes within the `-signer` value.
+Backslashes are literal except for a run immediately before a double quote: each pair becomes one backslash, and an odd remaining backslash escapes the quote.
 
 Interaction with external signer uses [Partially Signed Bitcoin Transaction (PSBT)](psbt.md).
 
