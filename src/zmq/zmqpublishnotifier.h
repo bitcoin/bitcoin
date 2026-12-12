@@ -19,6 +19,7 @@ class CZMQAbstractPublishNotifier : public CZMQAbstractNotifier
 {
 private:
     uint32_t nSequence {0U}; //!< upcounting per message sequence number
+    std::string m_address_key; //!< canonical endpoint key used to share sockets
 
 public:
 
