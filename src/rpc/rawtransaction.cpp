@@ -145,7 +145,8 @@ static std::vector<RPCArg> CreateTxDoc()
          RPCArgOptions{.skip_type_check = true}},
         {"locktime", RPCArg::Type::NUM, RPCArg::Default{0}, "Raw locktime. Non-0 value also locktime-activates inputs"},
         {"replaceable", RPCArg::Type::BOOL, RPCArg::Default{true}, "(DEPRECATED) Marks this transaction as BIP125-replaceable.\n"
-                "Allows this transaction to be replaced by a transaction with higher fees. If provided, it is an error if explicit sequence numbers are incompatible."},
+                "Allows this transaction to be replaced by a transaction with higher fees.\nIf provided, it is an error if explicit sequence numbers are incompatible.\n"
+                "Start node with -deprecatedrpc=bip125 option to use it."},
         {"version", RPCArg::Type::NUM, RPCArg::Default{DEFAULT_RAWTX_VERSION}, "Transaction version"},
     };
 }
