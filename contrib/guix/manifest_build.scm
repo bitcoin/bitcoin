@@ -8,6 +8,7 @@
              ((gnu packages compression) #:select (gzip))
              ((gnu packages llvm) #:select (clang-toolchain-19 libcxx lld-19))
              ((gnu packages version-control) #:select (git-minimal))
+             (llvm-mingw)
              (toolchains))
 
 (packages->manifest
@@ -31,7 +32,10 @@
         ;; Git
         git-minimal)
   (let ((target (getenv "HOST")))
-    (cond ((string-suffix? "-mingw32" target)
+    (cond ((string=? target "aarch64-w64-mingw32")
+           (list gcc-toolchain-14
+                 (make-llvm-mingw-toolchain "aarch64")))
+          ((string-suffix? "-mingw32" target)
            (list gcc-toolchain-14
                  (make-mingw-pthreads-cross-toolchain target)))
           ((string-contains target "-linux-")
