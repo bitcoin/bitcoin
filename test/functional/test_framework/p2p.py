@@ -997,14 +997,19 @@ class P2PTxInvStore(P2PInterface):
         with p2p_lock:
             return list(self.tx_invs_received.keys())
 
-    def wait_for_broadcast(self, txns, *, timeout=60):
+    def wait_for_broadcast(self, txns, *, timeout=60, allow_other_txs=False):
         """Waits for the txns (list of txids) to complete initial broadcast.
         The mempool should mark unbroadcast=False for these transactions.
+        allow_other_broadcast controls whether txs not in txns can be received
         """
         # Wait until invs have been received (and getdatas sent) for each txid.
-        self.wait_until(lambda: set(self.tx_invs_received.keys()) == set([int(tx, 16) for tx in txns]), timeout=timeout)
+        if allow_other_txs:
+            self.wait_until(lambda: set(self.tx_invs_received.keys()) >= set([int(tx, 16) for tx in txns]), timeout=timeout)
+        else:
+            self.wait_until(lambda: set(self.tx_invs_received.keys()) == set([int(tx, 16) for tx in txns]), timeout=timeout)
         # Flush messages and wait for the getdatas to be processed
         self.sync_with_ping()
+
 
 def start_p2p_listener(network_thread, listener):
     listen_addr = ""
