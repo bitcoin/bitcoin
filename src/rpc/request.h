@@ -67,7 +67,7 @@ public:
     bool m_notification{false};
 
     void parse(const UniValue& valRequest);
-    [[nodiscard]] bool IsNotification() const { return m_notification; };
+    [[nodiscard]] bool IsNotification() const { return m_notification; }
 };
 
 #endif // BITCOIN_RPC_REQUEST_H
