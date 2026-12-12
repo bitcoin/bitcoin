@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <arith_uint256.h>
 #include <chain.h>
 #include <node/blockstorage.h>
 #include <rpc/blockchain.h>
@@ -11,6 +12,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <array>
+#include <cstdint>
 #include <cstdlib>
 
 using util::ToString;
@@ -116,6 +119,25 @@ BOOST_AUTO_TEST_CASE(num_chain_tx_max)
     CBlockIndex block_index{};
     block_index.m_chain_tx_count = std::numeric_limits<uint64_t>::max();
     BOOST_CHECK_EQUAL(block_index.m_chain_tx_count, std::numeric_limits<uint64_t>::max());
+}
+
+BOOST_AUTO_TEST_CASE(cblockindex_comparator)
+{
+    // Make each higher-priority key reverse the previous ordering.
+    std::array<CBlockIndex, 2> blocks;
+    auto& [a, b]{blocks};
+    constexpr node::CBlockIndexWorkComparator comparator;
+    BOOST_CHECK(!comparator(&a, &a));
+    BOOST_CHECK(comparator(&b, &a));
+    BOOST_CHECK(!comparator(&a, &b));
+
+    b.nSequenceId = -1;
+    BOOST_CHECK(comparator(&a, &b));
+    BOOST_CHECK(!comparator(&b, &a));
+
+    a.nChainWork = arith_uint256{1};
+    BOOST_CHECK(comparator(&b, &a));
+    BOOST_CHECK(!comparator(&a, &b));
 }
 
 BOOST_FIXTURE_TEST_CASE(invalidate_block, TestChain100Setup)
