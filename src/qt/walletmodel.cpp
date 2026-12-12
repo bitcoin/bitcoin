@@ -451,15 +451,15 @@ WalletModel::UnlockContext::~UnlockContext()
 bool WalletModel::bumpFee(Txid hash, Txid& new_hash)
 {
     CCoinControl coin_control;
-    std::vector<bilingual_str> errors;
-    CAmount old_fee;
-    CAmount new_fee;
-    CMutableTransaction mtx;
-    if (!m_wallet->createBumpTransaction(hash, coin_control, errors, old_fee, new_fee, mtx)) {
+    auto bump{m_wallet->createBumpTransaction(hash, coin_control)};
+    if (!bump) {
         QMessageBox::critical(nullptr, tr("Fee bump error"), tr("Increasing transaction fee failed") + "<br />(" +
-            (errors.size() ? QString::fromStdString(errors[0].translated) : "") +")");
+            QString::fromStdString(bump.error().message.translated) + ")");
         return false;
     }
+    const CAmount old_fee{bump->old_fee};
+    const CAmount new_fee{bump->new_fee};
+    CMutableTransaction& mtx{bump->mtx};
 
     // allow a user based fee verification
     /*: Asks a user if they would like to manually increase the fee of a transaction that has already been created. */
@@ -529,11 +529,14 @@ bool WalletModel::bumpFee(Txid hash, Txid& new_hash)
         return false;
     }
     // commit the bumped transaction
-    if(!m_wallet->commitBumpTransaction(hash, std::move(mtx), errors, new_hash)) {
+    const CTransactionRef tx{MakeTransactionRef(std::move(mtx))};
+    auto commit{m_wallet->commitBumpTransaction(hash, tx)};
+    if (!commit) {
         QMessageBox::critical(nullptr, tr("Fee bump error"), tr("Could not commit transaction") + "<br />(" +
-            QString::fromStdString(errors[0].translated)+")");
+            QString::fromStdString(commit.error().message.translated) + ")");
         return false;
     }
+    new_hash = tx->GetHash();
     return true;
 }
 
