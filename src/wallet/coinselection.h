@@ -23,6 +23,8 @@ namespace wallet {
 inline constexpr CAmount CHANGE_LOWER{50'000};
 //! upper bound for randomly-chosen target change amount
 inline constexpr CAmount CHANGE_UPPER{1'000'000};
+//! search attempt limit for BnB and CoinGrinder
+inline constexpr size_t TOTAL_TRIES{100'000};
 
 /** A UTXO under consideration for use in funding a new transaction. */
 struct COutput {

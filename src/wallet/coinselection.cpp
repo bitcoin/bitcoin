@@ -49,8 +49,6 @@ struct {
     }
 } descending_effval_weight;
 
-static const size_t TOTAL_TRIES = 100000;
-
 /**
  * This is the Branch and Bound Coin Selection algorithm designed by Murch. It searches for an input
  * set that can pay for the spending target and does not exceed the spending target by more than the
