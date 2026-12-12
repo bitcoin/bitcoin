@@ -164,8 +164,15 @@ public:
     /** Whether this PubkeyProvider can always provide a public key without cache or private key arguments */
     virtual bool CanSelfExpand() const = 0;
 
+    virtual size_t GetMultipathLen() const { return 1; }
+
+    virtual void ChooseMultipath(size_t pos) {}
+
+    /** Given the multipath relatives, insert the multipath elements into this PubkeyProvider */
+    virtual bool ReconstructMultipath(const std::vector<const PubkeyProvider*>& relatives) = 0;
+
 protected:
-    static bool DetermineApostropheUse(StringType type, bool normalized, bool public_apostrophe);
+    static std::optional<char> DetermineHardenedChar(StringType type, bool normalized);
 };
 
 /** Parse a key expression using P2TR key rules
@@ -176,7 +183,7 @@ protected:
  *  Any private keys in the expression are added to `out`.
  *  If parsing fails, `error` is set and an empty vector is returned.
  */
-std::vector<std::unique_ptr<PubkeyProvider>> ParsePubkey(std::string_view key_expression, FlatSigningProvider& out, std::string& error);
+std::unique_ptr<PubkeyProvider> ParsePubkey(std::string_view key_expression, FlatSigningProvider& out, std::string& error);
 
 /** \brief Interface for parsed descriptor objects.
  *
@@ -293,6 +300,14 @@ struct Descriptor {
     /** Semantic/safety warnings (includes subdescriptors). */
     virtual std::vector<std::string> Warnings() const = 0;
 
+    /** Get the multipath descriptor expansion for this descriptor */
+    virtual std::vector<std::unique_ptr<Descriptor>> GetMultipathExpansion() const = 0;
+
+    /** Given the additional multipath expansion descriptors, reconstruct a multipath descriptor */
+    virtual std::unique_ptr<Descriptor> ReconstructMultipath(const std::vector<const Descriptor*>& relatives) const = 0;
+
+    virtual bool IsMultipath() const = 0;
+
     /** Get the maximum key expression index. Used only for tests */
     virtual uint32_t GetMaxKeyExpr() const = 0;
 
@@ -315,7 +330,7 @@ util::Expected<void, std::string> CheckDescriptorRangeBounds(int64_t low, int64_
  * If a parse error occurs, or the checksum is missing/invalid, or anything
  * else is wrong, an empty vector is returned.
  */
-std::vector<std::unique_ptr<Descriptor>> Parse(std::string_view descriptor, FlatSigningProvider& out, std::string& error, bool require_checksum = false);
+std::unique_ptr<Descriptor> Parse(std::string_view descriptor, FlatSigningProvider& out, std::string& error, bool require_checksum = false);
 
 /** Get the checksum for a `descriptor`.
  *
