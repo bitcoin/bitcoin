@@ -191,7 +191,10 @@ struct RuntimeFormat {
 // for runtime string formatting without compile time checks.
 template <unsigned num_params>
 struct FormatStringCheck {
-    consteval FormatStringCheck(const char* str) : fmt{util::ConstevalFormatString<num_params>{str}.fmt} {}
+    consteval FormatStringCheck(const char* str) : fmt{util::ConstevalFormatString<num_params>{str}.fmt}
+    {
+        if constexpr (num_params == 0) throw "Format string has no arguments, use the string directly";
+    }
     FormatStringCheck(LIFETIMEBOUND const RuntimeFormat& run) : fmt{run.fmt.c_str()} {}
     FormatStringCheck(util::ConstevalFormatString<num_params> str) : fmt{str.fmt} {}
     operator const char*() { return fmt; }
