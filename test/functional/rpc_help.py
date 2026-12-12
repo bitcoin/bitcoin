@@ -213,23 +213,7 @@ class HelpRpcTest(BitcoinTestFramework):
                 except json.JSONDecodeError as e:
                     raise AssertionError(f"HelpExampleRpc for '{call}' is not valid JSON: {payload!r}\n{e}")
                 errors.extend(example_type_errors(example, methods))
-        expected = [
-            "gettxspendingprevout.outputs expects array, got str",  # TODO: Pass the outpoints as an array.
-            "createrawtransaction.inputs expects array, got str",  # TODO: Pass the inputs as an array.
-            "createrawtransaction.outputs expects array or object, got str",  # TODO: Pass the address output as an array.
-            "createrawtransaction.inputs expects array, got str",  # TODO: Pass the inputs as an array.
-            "createrawtransaction.outputs expects array or object, got str",  # TODO: Pass the data output as an array.
-            "signrawtransactionwithkey.privkeys expects array, got str",  # TODO: Pass the keys as an array.
-            "deriveaddresses.range expects number or array, got str",  # TODO: Pass the range as an array.
-        ]
-        if self.is_wallet_compiled():
-            expected.extend([
-                "derivehdkey.private expects boolean, got str",  # TODO: Pass a JSON boolean.
-                "gethdkeys.active_only expects boolean, got str",  # TODO: Pass a JSON boolean.
-                "gethdkeys.private expects boolean, got str",  # TODO: Pass a JSON boolean.
-                "lockunspent.transactions expects array, got str",  # TODO: Pass the outpoints as an array.
-            ])
-        assert_equal(errors, expected)
+        assert_equal(errors, [])
 
     def wallet_help(self):
         assert 'getnewaddress ( "label" "address_type" )' in self.nodes[0].help('getnewaddress')
