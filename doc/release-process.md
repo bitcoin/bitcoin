@@ -8,6 +8,7 @@ Release Process
 * Update release candidate version in `CMakeLists.txt` (`CLIENT_VERSION_RC`).
 * Update manpages (after rebuilding the binaries), see [gen-manpages.py](/contrib/devtools/README.md#gen-manpagespy).
 * Update bitcoin.conf and commit changes if they exist, see [gen-bitcoin-conf.sh](/contrib/devtools/README.md#gen-bitcoin-confsh).
+* Update the bitcoin-cli Bash completion file (after rebuilding the binaries, with the wallet enabled) and commit changes if they exist, see [gen-autocompletion.py](/contrib/devtools/README.md#gen-autocompletionpy).
 
 ### Before every major and minor release
 
