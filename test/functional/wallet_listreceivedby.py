@@ -5,7 +5,9 @@
 """Test the listreceivedbyaddress, listreceivedbylabel, getreceivedybaddress, and getreceivedbylabel RPCs."""
 from decimal import Decimal
 
+from test_framework.address import address_to_scriptpubkey
 from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.messages import COIN, CTransaction, CTxOut
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_array_result,
@@ -56,7 +58,7 @@ class ReceivedByTest(BitcoinTestFramework):
         empty_addr = self.nodes[1].getnewaddress()
         assert_array_result(self.nodes[1].listreceivedbyaddress(0, True),
                             {"address": empty_addr},
-                            {"address": empty_addr, "label": "", "amount": 0, "confirmations": 0, "txids": []})
+                            {"address": empty_addr, "label": "", "amount": 0, "confirmations": 0, "txids": [], "outpoints": []})
 
         # No returned addy should be a change addr
         for node in self.nodes:
@@ -110,6 +112,8 @@ class ReceivedByTest(BitcoinTestFramework):
                             {"address": external_addr}, {}, True)
         assert_array_result(self.nodes[1].listreceivedbylabel(minconf=0, include_empty=True),
                             {"label": send_label}, {}, True)
+
+        self.test_received_outpoints()
 
         self.log.info("getreceivedbyaddress Test")
 
@@ -278,6 +282,32 @@ class ReceivedByTest(BitcoinTestFramework):
         assert_array_result(self.nodes[0].listreceivedbylabel(minconf=0, include_immature_coinbase=True),
                             {"label": label},
                             {}, True)
+
+    def test_received_outpoints(self):
+        self.log.info("listreceivedbyaddress distinguishes outputs paying the same address")
+        sender, receiver = self.nodes
+        address = receiver.getnewaddress()
+        script = address_to_scriptpubkey(address)
+        tx = CTransaction()
+        tx.vout = [CTxOut(COIN, script), CTxOut(2 * COIN, script)]
+        # Put change between the two payments so the matching indexes are not consecutive.
+        funded = sender.fundrawtransaction(tx.serialize().hex(), options={"change_position": 1})
+        signed = sender.signrawtransactionwithwallet(funded["hex"])
+        txid = sender.sendrawtransaction(signed["hex"])
+        self.generate(sender, 1)
+
+        expected = [{"txid": txid, "vout": 0}, {"txid": txid, "vout": 2}]
+        received, = receiver.listreceivedbyaddress(address_filter=address)
+        assert_equal(received["amount"], 3)
+        assert_equal(received["txids"], [txid, txid])
+        assert_equal(received["outpoints"], expected)
+
+        # Spending one output leaves both in the address's receipt history.
+        receiver.sendall(recipients=[sender.getnewaddress()], inputs=[expected[0]])
+        self.generate(receiver, 1)
+        assert_equal(receiver.gettxout(txid, 0), None)
+        received, = receiver.listreceivedbyaddress(address_filter=address)
+        assert_equal(received["outpoints"], expected)
 
 
 if __name__ == '__main__':
