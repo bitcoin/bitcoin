@@ -241,7 +241,7 @@ if [[ "${RUN_IWYU}" == true ]]; then
     mv "${BASE_BUILD_DIR}/$1" "${BASE_BUILD_DIR}/compile_commands.json"
     python3 /include-what-you-use/mapgen/iwyu-mapgen-clang-intrin.py --lang imp "$("clang-${IWYU_LLVM_V}" -print-resource-dir)/include" > "${BASE_BUILD_DIR}/clang.intrinsics.imp"
     python3 /include-what-you-use/iwyu_tool.py \
-             -p "${BASE_BUILD_DIR}" "${MAKEJOBS}" -- \
+             -p "${BASE_BUILD_DIR}" "${MAKEJOBS}" --exclude src/bench/nanobench.cpp -- \
              -Xiwyu --cxx17ns \
              -Xiwyu --mapping_file="${BASE_ROOT_DIR}/contrib/devtools/iwyu/bitcoin.core.imp" \
              -Xiwyu --mapping_file="${BASE_BUILD_DIR}/clang.intrinsics.imp" \
@@ -252,7 +252,7 @@ if [[ "${RUN_IWYU}" == true ]]; then
              -Xiwyu --check_also='*/primitives/transaction_identifier\.h' \
              -Xiwyu --check_also='*/rpc/protocol\.h' \
              2>&1 | tee /tmp/iwyu_ci.out
-    python3 "/include-what-you-use/fix_includes.py" --nosafe_headers < /tmp/iwyu_ci.out
+    python3 "/include-what-you-use/fix_includes.py" --nosafe_headers --ignore_re='(^|/)src/bench/nanobench\.h$' < /tmp/iwyu_ci.out
     # Undo edits to subtree headers. Subtree sources are filtered out of the
     # compilation database above, but IWYU can still edit a subtree header it
     # treats as associated with a source file outside the subtree (e.g.

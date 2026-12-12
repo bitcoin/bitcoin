@@ -65,7 +65,7 @@ static void WalletLoadingDescriptors(benchmark::Bench& bench)
     options.require_existing = true;
 
     bench.epochs(std::min(bench.epochs(), size_t{5}))
-        .setup([&] {
+        .epochIterations(1).setup([&] {
             TestUnloadWallet(std::move(wallet));
             database = MakeWalletDatabase("", options, status, error);
         })

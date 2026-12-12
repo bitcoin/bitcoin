@@ -55,7 +55,7 @@ static void WalletCreate(benchmark::Bench& bench, bool encrypted)
         fs::remove(wallet_path / "wallet.dat");
         fs::remove(wallet_path);
     }};
-    bench.setup(cleanup).run([&] {
+    bench.epochIterations(1).setup(cleanup).run([&] {
         wallet = CreateWallet(context, wallet_name, /*load_on_start=*/std::nullopt, options, status, error_string, warnings);
         assert(status == DatabaseStatus::SUCCESS);
         assert(wallet != nullptr);

@@ -38,7 +38,7 @@ static void CheckBlockTest(benchmark::Bench& bench)
 
     CBlock block;
     bench.unit("block")
-        .setup([&] {
+        .epochIterations(1).setup([&] {
             block = CBlock{};
             SpanReader{block_data} >> TX_WITH_WITNESS(block);
             assert(block.vtx.size() == 1557);

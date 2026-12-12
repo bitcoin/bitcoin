@@ -113,8 +113,7 @@ static void CoinSelection(benchmark::Bench& bench)
     std::optional<FastRandomContext> rng;
     std::optional<CoinSelectionParams> params;
     std::vector<wallet::OutputGroupTypeMap> groups;
-    bench.batch(NUM_TARGETS).unit("selection").epochIterations(1)
-        .setup([&] {
+    bench.batch(NUM_TARGETS).unit("selection").epochIterations(1).setup([&] {
             rng.emplace(/*fDeterministic=*/true);
             params.emplace(*rng);
 
@@ -167,7 +166,7 @@ static void BnBExhaustion(benchmark::Bench& bench)
 {
     std::vector<OutputGroup> utxo_pool;
     CAmount target;
-    bench.setup([&] { target = make_hard_case(17, utxo_pool); })
+    bench.epochIterations(1).setup([&] { target = make_hard_case(17, utxo_pool); })
         .run([&] {
             auto res{SelectCoinsBnB(utxo_pool, target, /*cost_of_change=*/0, MAX_STANDARD_TX_WEIGHT)}; // Should exhaust
             ankerl::nanobench::doNotOptimizeAway(res);

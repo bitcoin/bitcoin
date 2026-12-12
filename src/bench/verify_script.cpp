@@ -123,7 +123,7 @@ static void VerifyNestedIfScript(benchmark::Bench& bench)
         script << OP_ENDIF;
     }
     bench.unit("script")
-        .setup([&] { stack.clear(); })
+        .epochIterations(1).setup([&] { stack.clear(); })
         .run([&] {
             ScriptError error;
             const bool ret{EvalScript(stack, script, /*flags=*/0, BaseSignatureChecker(), SigVersion::BASE, &error)};

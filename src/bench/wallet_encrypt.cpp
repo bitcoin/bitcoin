@@ -60,7 +60,7 @@ static void WalletEncrypt(benchmark::Bench& bench, unsigned int key_count)
 
     std::unique_ptr<WalletDatabase> database;
     std::shared_ptr<CWallet> wallet;
-    bench.batch(key_count).unit("key").setup([&] {
+    bench.batch(key_count).unit("key").epochIterations(1).setup([&] {
             if (wallet) {
                 TestUnloadWallet(std::move(wallet));
             }
