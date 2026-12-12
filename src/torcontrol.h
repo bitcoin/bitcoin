@@ -13,6 +13,7 @@
 #include <util/sock.h>
 #include <util/threadinterrupt.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -112,7 +113,7 @@ private:
     /** Buffer for incoming data */
     std::string m_recv_buffer;
     /** Process complete lines from the receive buffer */
-    bool ProcessBuffer();
+    bool ProcessBuffer(size_t prev_size);
 };
 
 /****** Bitcoin specific TorController implementation ********/
