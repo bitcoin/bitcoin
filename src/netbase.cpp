@@ -780,8 +780,8 @@ public:
     /** Return the next unique proxy credentials. */
     ProxyCredentials Generate() {
         ProxyCredentials auth;
-        auth.username = auth.password = strprintf("%s%i", m_prefix, m_counter);
-        ++m_counter;
+        const uint64_t counter = m_counter.fetch_add(1);
+        auth.username = auth.password = strprintf("%s%i", m_prefix, counter);
         return auth;
     }
 
