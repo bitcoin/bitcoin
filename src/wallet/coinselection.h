@@ -12,7 +12,6 @@
 #include <primitives/transaction.h>
 #include <random.h>
 #include <util/check.h>
-#include <util/insert.h>
 #include <util/result.h>
 
 #include <optional>
@@ -352,7 +351,7 @@ private:
     {
         // Store sum of combined input sets to check that the results have no shared UTXOs
         const size_t expected_count = m_selected_inputs.size() + inputs.size();
-        util::insert(m_selected_inputs, inputs);
+        m_selected_inputs.insert_range(inputs);
         if (m_selected_inputs.size() != expected_count) {
             throw std::runtime_error(STR_INTERNAL_BUG("Shared UTXOs among selection results"));
         }
