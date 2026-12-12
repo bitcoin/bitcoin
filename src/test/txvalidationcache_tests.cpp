@@ -210,6 +210,15 @@ BOOST_FIXTURE_TEST_CASE(checkinputs_test, Dersig100Setup)
         PrecomputedTransactionData ptd_spend_tx;
 
         BOOST_CHECK(!CheckInputScripts(CTransaction(spend_tx), state, &m_node.chainman->ActiveChainstate().CoinsTip(), SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG, CheckInputScriptsFor::Mempool, true, true, ptd_spend_tx, m_node.chainman->m_validation_cache, nullptr));
+        BOOST_CHECK(state.GetResult() == TxValidationResult::TX_NOT_STANDARD);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "mempool-script-verify-flag-failed (Non-canonical DER signature)");
+
+        // Verify the same script failure is reported as a consensus error when
+        // checking a block.
+        TxValidationState block_state;
+        BOOST_CHECK(!CheckInputScripts(CTransaction(spend_tx), block_state, m_node.chainman->ActiveChainstate().CoinsTip(), SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG, CheckInputScriptsFor::Block, /*cacheSigStore=*/true, /*cacheFullScriptStore=*/true, ptd_spend_tx, m_node.chainman->m_validation_cache));
+        BOOST_CHECK(block_state.GetResult() == TxValidationResult::TX_CONSENSUS);
+        BOOST_CHECK_EQUAL(block_state.GetRejectReason(), "block-script-verify-flag-failed (Non-canonical DER signature)");
 
         // If we call again asking for scriptchecks (as happens in
         // ConnectBlock), we should add a script check object for this -- we're
