@@ -5,7 +5,7 @@
 """Test RPC help output."""
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises, assert_raises_rpc_error
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 from collections import defaultdict
 import json
@@ -190,7 +190,10 @@ class HelpRpcTest(BitcoinTestFramework):
     def dump_help(self):
         dump_dir = os.path.join(self.options.tmpdir, 'rpc_help_dump')
         os.mkdir(dump_dir)
-        cli_examples = ("joinpsbts", "simulaterawtransaction")
+        cli_examples = {
+            "joinpsbts": ["mybase64_1", "mybase64_2"],
+            "simulaterawtransaction": ["myhex"],
+        }
         errors = []
         methods = {m["name"]: m["params"] for m in self.nodes[0].getopenrpcinfo(True)["methods"]}
         calls = [line.split(' ', 1)[0] for line in self.nodes[0].help().splitlines() if line and not line.startswith('==')]
@@ -203,7 +206,7 @@ class HelpRpcTest(BitcoinTestFramework):
                 prefix = f"> bitcoin-cli {call} "
                 args = next(line.removeprefix(prefix) for line in help_text.splitlines() if line.startswith(prefix))
                 [arg] = shlex.split(args)
-                assert_raises(json.JSONDecodeError, json.loads, arg)  # TODO: Pass a single JSON array through the shell.
+                assert_equal(json.loads(arg), cli_examples[call])
 
             # Check the JSON syntax and argument types in curl examples.
             for match in re.finditer(r"--data-binary '(.*)' -H", help_text):

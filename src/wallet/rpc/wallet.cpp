@@ -521,7 +521,7 @@ RPCMethod simulaterawtransaction()
             }
         },
         RPCExamples{
-            HelpExampleCli("simulaterawtransaction", "[\"myhex\"]")
+            HelpExampleCli("simulaterawtransaction", R"('["myhex"]')")
             + HelpExampleRpc("simulaterawtransaction", "[\"myhex\"]")
         },
     [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
