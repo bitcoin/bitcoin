@@ -11,14 +11,8 @@ import subprocess
 import sys
 import time
 
-
-def run(cmd, **kwargs):
-    print("+ " + shlex.join(cmd), flush=True)
-    kwargs.setdefault("check", True)
-    try:
-        return subprocess.run(cmd, **kwargs)
-    except Exception as e:
-        sys.exit(str(e))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "test"))
+from subprocess_utils import run
 
 
 def main():

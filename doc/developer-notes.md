@@ -1291,6 +1291,47 @@ To find all previous uses of scripted diffs in the repository, do:
 git log --grep="-BEGIN VERIFY SCRIPT-"
 ```
 
+## Test mutation checks
+
+A test-only commit can prove that it adds coverage by starting its subject with
+`test-mutation:`. Following the scripted-diff convention, put the mutation's
+unified Git diff between `-BEGIN VERIFY MUTATION-` and
+`-END VERIFY MUTATION-`. Use `git commit --cleanup=verbatim` to preserve patch
+whitespace. The same mutation patch must apply to both the parent and the
+test commit. A mutation that cannot be applied or built is invalid for this
+check, not evidence of test coverage.
+
+```text
+test-mutation: cover RFC6598 upper bound
+
+-BEGIN VERIFY MUTATION-
+diff --git a/src/netaddress.cpp b/src/netaddress.cpp
+--- a/src/netaddress.cpp
++++ b/src/netaddress.cpp
+@@ -332,3 +332,3 @@ bool CNetAddr::IsRFC6598() const
+ {
+-    return IsIPv4() && m_addr[0] == 100 && m_addr[1] >= 64 && m_addr[1] <= 127;
++    return IsIPv4() && m_addr[0] == 100 && m_addr[1] >= 64 && m_addr[1] < 127;
+ }
+-END VERIFY MUTATION-
+```
+
+Run `contrib/devtools/check-test-mutation.py <commit-or-range>`
+from the repository. In a temporary checkout, the parent must build and pass
+the full CTest suite and the default functional test suite with the mutation.
+The test commit must build and fail at least one test with the same
+mutation. The verifier runs CTest before the default functional suite and
+stops starting new tests after the first failure. Regular CI already tests
+the unmutated code, so this check does not repeat that work.
+The verifier uses an optimized Debug build with Ninja to enable additional
+checks, including `ABORT_ON_FAILED_ASSUME`, and enables GUI, chainstate and
+ZeroMQ support so their tests are included.
+Only the default functional suite counts towards existing coverage, so adding
+coverage to normal CI is useful even if an extended test (`--extended`)
+already catches the mutation. Fuzz targets and USDT tracing are not part of
+this check.
+Pull request CI runs the verifier for every `test-mutation:` commit in the PR.
+
 ## Release notes
 
 Release notes should be written for any PR that:
