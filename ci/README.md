@@ -109,3 +109,33 @@ In this case, GitHub's cache size limitations may cause caches to be frequently 
 
 It is also possible to use your own WarpBuild Runners in your own fork by replacing the references to `bitcoin/bitcoin` in `../.github/workflows/ci.yml` with the name of your fork (e.g. `your-org/bitcoin`).
 NB that WarpBuild Runners only work at an organisation level, therefore in order to use your own WarpBuild Runners, *the fork must be within your own organisation*.
+
+### Self-hosted Linux runner
+
+A fork can also run the Linux jobs on its own machine, without editing the workflow:
+
+1. Register a self-hosted Linux x86_64 runner with a custom label (for example `bitcoin-ci`).
+   It needs a `docker` command (Docker, or `podman-docker`), `git`, `python3` and `sudo`.
+2. Set the repository (or organization) variable `CI_SELF_HOSTED_LINUX` to that label.
+   Deleting the variable moves the jobs back to GitHub's hosted runners.
+
+The jobs then use the `local` cache provider: container image layers stay in the runner's
+container storage, and ccache, depends and previous releases are kept in
+`${CI_LOCAL_CACHE_DIR:-$HOME/.cache/bitcoin-ci}/<container name>` instead of being
+uploaded. The runner is responsible for its own disk hygiene and for removing containers
+and networks left behind by cancelled jobs, for example from a
+[job-started hook](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts).
+Several runners may share one machine and container engine: container names and subnets
+are fixed per job, so `.github/ci-local-serialize.sh` holds
+`<cache dir>/locks/<container name>.lock` while a job runs and two runs of the same job
+queue instead of colliding. A cleanup hook can use the same lock: a lock that can be taken
+means no job of that name is running. Since every job defaults to `-j$(nproc)`, set
+`MAKEJOBS` in the runners' environment to share the machine sensibly.
+
+The macOS and Windows jobs stay on hosted runners, and so do the matrix entries marked
+`github-hosted-only` (32-bit ARM needs an arm64 host; the TSan and MSan jobs need
+`vm.mmap_rnd_bits=28`, which cannot be set from inside an unprivileged runner).
+
+A self-hosted runner executes the code of every pull request it builds. On a public
+repository, set `Settings -> Actions -> General -> Fork pull request workflows` to require
+approval for all external contributors.
