@@ -26,7 +26,8 @@
 #include <wallet/fees.h>
 #include <wallet/imports.h>
 #include <wallet/load.h>
-#include <wallet/migration.h>
+#include <wallet/legacy/load.h>
+#include <wallet/legacy/migration.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/wallet.h>
 #include <wallet/spend.h>
@@ -629,7 +630,7 @@ public:
     }
     util::Result<WalletMigrationResult> migrateWallet(const std::string& name, const SecureString& passphrase, bool load_wallet) override
     {
-        auto res = wallet::MigrateLegacyToDescriptor(name, passphrase, m_context, load_wallet);
+        auto res = wallet::legacy_migration::MigrateLegacyToDescriptor(name, passphrase, m_context, load_wallet);
         if (!res) return util::Error{util::ErrorString(res)};
         WalletMigrationResult out{
             .wallet = MakeWallet(m_context, res->wallet),
@@ -652,8 +653,7 @@ public:
         bilingual_str error;
         auto db = MakeWalletDatabase(wallet_name, options, status, error);
         if (!db && status == wallet::DatabaseStatus::FAILED_LEGACY_DISABLED) {
-            options.require_format = wallet::DatabaseFormat::BERKELEY_RO;
-            db = MakeWalletDatabase(wallet_name, options, status, error);
+            db = wallet::legacy_migration::MakeMigrationDatabase(wallet_name, status, error);
         }
         if (!db) return false;
         return WalletBatch(*db).IsEncrypted();
