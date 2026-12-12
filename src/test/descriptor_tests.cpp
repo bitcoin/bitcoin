@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <pubkey.h>
+#include <key_io.h>
 #include <script/descriptor.h>
 #include <script/sign.h>
 #include <test/util/common.h>
@@ -1721,6 +1722,36 @@ BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_forms)
     BOOST_REQUIRE(with_h && with_apostrophe);
     BOOST_CHECK_EQUAL(*with_h, *with_apostrophe);
     CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, KEY_A}, OutputType::BECH32), "Duplicate");
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_limits)
+{
+    const size_t origin_end{MULTISIG_KEY_A.find(']') + 1};
+    const std::string origin{MULTISIG_KEY_A.substr(0, origin_end)};
+    const CExtPubKey xpub{DecodeExtPubKey(MULTISIG_KEY_A.substr(origin_end))};
+    BOOST_REQUIRE(xpub.pubkey.IsValid());
+
+    // The same key with different xpub metadata is still a duplicate.
+    CExtPubKey relabelled{xpub};
+    relabelled.nDepth = 1;
+    relabelled.fingerprint = {0xde, 0xad, 0xbe, 0xef};
+    relabelled.nChild = 7;
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, origin + EncodeExtPubKey(relabelled)}, OutputType::BECH32), "Duplicate");
+
+    // A key too deep to derive /<0;1>/* from is rejected.
+    CExtPubKey deep{xpub};
+    deep.nDepth = 254;
+    CheckMultisigError(CreateMultisigDescriptor(1, {origin + EncodeExtPubKey(deep), MULTISIG_KEY_B}, OutputType::BECH32), "too deep");
+
+    // P2WSH is limited to 20 keys.
+    std::vector<std::string> keys;
+    for (unsigned int i{0}; i < 21; ++i) {
+        CExtPubKey child;
+        BOOST_REQUIRE(xpub.Derive(child, i));
+        keys.push_back(strprintf("%s/%u]%s", origin.substr(0, origin.size() - 1), i, EncodeExtPubKey(child)));
+    }
+    CheckMultisigError(CreateMultisigDescriptor(1, keys, OutputType::BECH32), "at most 20");
+    BOOST_CHECK(CreateMultisigDescriptor(1, keys, OutputType::BECH32M));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
