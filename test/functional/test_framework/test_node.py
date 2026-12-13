@@ -17,6 +17,8 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
+import unittest
+from unittest.mock import Mock
 import collections
 import sys
 from collections.abc import Iterable
@@ -482,12 +484,13 @@ class TestNode():
 
     def setmocktime(self, timestamp):
         """Wrapper for setmocktime RPC, sets self.mocktime"""
+        result = self.__getattr__('setmocktime')(timestamp)
         if timestamp == 0:
             # setmocktime(0) resets to system time.
             self.mocktime = None
         else:
             self.mocktime = timestamp
-        return self.__getattr__('setmocktime')(timestamp)
+        return result
 
     def get_wallet_rpc(self, wallet_name):
         if self.use_cli:
@@ -910,8 +913,7 @@ class TestNode():
         """Fast forward using setmocktime to self.mocktime + seconds. Requires setmocktime to have
         been called at some point in the past."""
         assert self.mocktime
-        self.mocktime += seconds
-        self.setmocktime(self.mocktime)
+        self.setmocktime(self.mocktime + seconds)
 
     def wait_until(self, test_function, *, timeout=60, check_interval=0.05):
         return wait_until_helper_internal(test_function, timeout=timeout, timeout_factor=self.timeout_factor, check_interval=check_interval)
@@ -1030,3 +1032,32 @@ class TestNodeCLI():
             return json.loads(cli_stdout, parse_float=decimal.Decimal)
         except (json.JSONDecodeError, decimal.InvalidOperation):
             return cli_stdout.rstrip("\n")
+
+
+class TestMockTime(unittest.TestCase):
+    def test_mocktime_updates_only_after_rpc_success(self):
+        for method, value, timestamp, expected in (
+            ("setmocktime", 200, 200, 200),
+            ("setmocktime", 0, 0, None),
+            ("bumpmocktime", 20, 120, 120),
+        ):
+            with self.subTest(method=method, value=value):
+                node = TestNode.__new__(TestNode)
+                node.process = None
+                node.use_cli = False
+                node.rpc_connected = True
+                node.mocktime = 100
+                node._rpc = Mock()
+                rpc = node._rpc.setmocktime
+                rpc.side_effect = RuntimeError("mock RPC failure")
+                update = getattr(node, method)
+
+                with self.assertRaisesRegex(RuntimeError, "mock RPC failure"):
+                    update(value)
+                self.assertEqual(node.mocktime, 100)
+                rpc.assert_called_once_with(timestamp)
+
+                rpc.reset_mock(side_effect=True)
+                update(value)
+                self.assertEqual(node.mocktime, expected)
+                rpc.assert_called_once_with(timestamp)
