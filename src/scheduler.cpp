@@ -40,9 +40,10 @@ void CScheduler::serviceQueue()
 
             while (!shouldStop() && !taskQueue.empty()) {
                 std::chrono::steady_clock::time_point timeToWaitFor = taskQueue.begin()->first;
-                if (newTaskScheduled.wait_until(lock, timeToWaitFor) == std::cv_status::timeout) {
-                    break; // Exit loop after timeout, it means we reached the time of the event
-                }
+                if (timeToWaitFor <= std::chrono::steady_clock::now()) break;
+                // Another worker may consume the head while the wait releases the mutex.
+                // Recheck the current head after every wake, keeping this deadline copy alive.
+                newTaskScheduled.wait_until(lock, timeToWaitFor);
             }
 
             // If there are multiple threads, the queue can empty while we're waiting (another

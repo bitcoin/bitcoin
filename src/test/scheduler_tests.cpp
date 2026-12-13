@@ -8,7 +8,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
 #include <functional>
+#include <latch>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -104,6 +106,38 @@ BOOST_AUTO_TEST_CASE(manythreads)
         counterSum += counter[i];
     }
     BOOST_CHECK_EQUAL(counterSum, 200);
+}
+
+BOOST_AUTO_TEST_CASE(manythreads_not_early)
+{
+    CScheduler scheduler;
+    std::latch workers_ready{2};
+    std::latch release_workers{1};
+    std::atomic<bool> ran_early{false};
+
+    // Hold both workers in callbacks until the timed jobs have been queued.
+    for (int i = 0; i < 2; ++i) {
+        scheduler.scheduleFromNow([&] {
+            workers_ready.count_down();
+            release_workers.wait();
+        }, std::chrono::milliseconds{0});
+    }
+    std::thread worker1([&] { scheduler.serviceQueue(); });
+    std::thread worker2([&] { scheduler.serviceQueue(); });
+    workers_ready.wait();
+
+    const auto first_due = std::chrono::steady_clock::now() + std::chrono::milliseconds{100};
+    const auto later_due = first_due + std::chrono::milliseconds{150};
+    scheduler.schedule([] { std::this_thread::sleep_for(std::chrono::milliseconds{50}); }, first_due);
+    scheduler.schedule([&] {
+        ran_early = std::chrono::steady_clock::now() < later_due;
+    }, later_due);
+    release_workers.count_down();
+
+    scheduler.StopWhenDrained();
+    worker1.join();
+    worker2.join();
+    BOOST_CHECK(!ran_early.load());
 }
 
 BOOST_AUTO_TEST_CASE(wait_until_past)
