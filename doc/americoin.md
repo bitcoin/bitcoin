@@ -37,3 +37,25 @@ never share its private keys. Deleting the node's data directory deletes its
 local blockchain and wallet. Independently mined nodes are not automatically
 the same chain: connect them with `-addnode=<ip>:17776` before mining. There
 are no seeds. Keep RPC access private.
+
+## Local security monitor
+
+With the Americoin node running, from the repository directory run:
+
+```
+python3 contrib/americoin/monitor.py
+```
+
+Add `--watch` to check every 30 seconds; stop it with Ctrl+C. The monitor reports
+the current block height, connected peer count, initial-sync state and, while
+watching, whether a previously observed tip leaves the active chain. No peers
+is normal for a single-node experiment. Alerts are not proof of an attack, and
+the monitor cannot detect every attack or prevent a chain rewrite. It does not
+remember previous tips after it stops.
+
+The monitor only calls `getblockchaininfo`, `getpeerinfo`, and, when needed,
+`getblockheader`; it does not request wallet data. It runs `bitcoin-cli` using
+the node's existing RPC credentials, which may have broader permissions. Keep
+the node's RPC port private and do not share RPC cookies or wallet backups. If
+using an RPC whitelist, allow these three methods. Use `--datadir PATH` for a
+non-default node data directory or `--cli PATH` for a different CLI binary.
