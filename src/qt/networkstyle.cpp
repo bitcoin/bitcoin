@@ -21,6 +21,7 @@ static const struct {
     {ChainType::TESTNET, QAPP_APP_NAME_TESTNET, 70, 30},
     {ChainType::TESTNET4, QAPP_APP_NAME_TESTNET4, 70, 30},
     {ChainType::SIGNET, QAPP_APP_NAME_SIGNET, 35, 15},
+    {ChainType::AMERICOIN, QAPP_APP_NAME_AMERICOIN, 100, 0},
     {ChainType::REGTEST, QAPP_APP_NAME_REGTEST, 160, 30},
 };
 

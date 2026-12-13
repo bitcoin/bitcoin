@@ -55,7 +55,7 @@ std::string GetSignetDataDir(const ArgsManager& args)
 }
 
 /**
- * Port numbers for incoming Tor connections (8334, 18334, 38334, 48334, 18445) have
+ * Port numbers for incoming Tor connections (8334, 18334, 38334, 48334, 18445, 17777) have
  * been chosen arbitrarily to keep ranges of used ports tight.
  */
 std::unique_ptr<CBaseChainParams> CreateBaseChainParams(const ArgsManager& args, const ChainType chain)
@@ -67,6 +67,8 @@ std::unique_ptr<CBaseChainParams> CreateBaseChainParams(const ArgsManager& args,
         return std::make_unique<CBaseChainParams>("testnet3", 18332);
     case ChainType::TESTNET4:
         return std::make_unique<CBaseChainParams>("testnet4", 48332);
+    case ChainType::AMERICOIN:
+        return std::make_unique<CBaseChainParams>("americoin", 17775);
     case ChainType::SIGNET:
         return std::make_unique<CBaseChainParams>(GetSignetDataDir(args), 38332);
     case ChainType::REGTEST:

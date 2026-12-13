@@ -433,6 +433,8 @@ private:
         switch (gArgs.GetChainType()) {
         case ChainType::TESTNET4:
             return " testnet4";
+        case ChainType::AMERICOIN:
+            return " americoin";
         case ChainType::TESTNET:
             return " testnet";
         case ChainType::SIGNET:
