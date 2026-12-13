@@ -6,6 +6,7 @@
 """Utility functions related to output descriptors"""
 
 import re
+import unittest
 
 INPUT_CHARSET = "0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`#\"\\ "
 CHECKSUM_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -54,7 +55,10 @@ def descsum_check(s, require=True):
         return False
     if not all(x in CHECKSUM_CHARSET for x in s[-8:]):
         return False
-    symbols = descsum_expand(s[:-9]) + [CHECKSUM_CHARSET.find(x) for x in s[-8:]]
+    symbols = descsum_expand(s[:-9])
+    if symbols is None:
+        return False
+    symbols.extend(CHECKSUM_CHARSET.find(x) for x in s[-8:])
     return descsum_polymod(symbols) == 1
 
 def drop_origins(s):
@@ -63,3 +67,22 @@ def drop_origins(s):
     if '#' in s:
         desc = desc[:desc.index('#')]
     return descsum_create(desc)
+
+
+class TestFrameworkDescriptors(unittest.TestCase):
+    def test_checksum(self):
+        # BIP 380 checksum and character set test vectors.
+        self.assertEqual(descsum_create("raw(deadbeef)"), "raw(deadbeef)#89f8spxm")
+        self.assertTrue(descsum_check("raw(deadbeef)#89f8spxm"))
+        self.assertTrue(descsum_check("raw(deadbeef)", require=False))
+        for desc in (
+            "raw(deadbeef)",
+            "raw(deadbeef)#",
+            "raw(deadbeef)#89f8spxmx",
+            "raw(deadbeef)#89f8spx",
+            "raw(deedbeef)#89f8spxm",
+            "raw(deedbeef)##9f8spxm",
+            "raw(Ü)#00000000",
+        ):
+            with self.subTest(desc=desc):
+                self.assertFalse(descsum_check(desc))

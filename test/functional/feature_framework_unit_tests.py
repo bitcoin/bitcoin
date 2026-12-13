@@ -20,6 +20,7 @@ TEST_FRAMEWORK_MODULES = [
     "crypto.bip324_cipher",
     "blocktools",
     "compressor",
+    "descriptors",
     "crypto.chacha20",
     "crypto.ellswift",
     "extendedkey",
