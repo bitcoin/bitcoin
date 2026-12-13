@@ -57,7 +57,7 @@ With the /notxdetails/ option JSON response will only contain the transaction ha
 - `GET /rest/blockpart/<BLOCK-HASH>.<bin|hex>?offset=<OFFSET>&size=<SIZE>`
 
 Given a block hash: returns a block part, in binary or hex-encoded binary formats.
-Responds with 404 if the block or the byte range doesn't exist.
+Responds with 404 if the block doesn't exist, and with 400 if the byte range is invalid or out of bounds.
 
 #### Blockheaders
 `GET /rest/headers/<BLOCK-HASH>.<bin|hex|json>?count=<COUNT=5>`
