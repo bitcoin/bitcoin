@@ -332,6 +332,14 @@ BOOST_AUTO_TEST_CASE(orphan_vote_is_cached_and_applied_when_parent_arrives)
     BOOST_CHECK_EQUAL(hash_to_request, parent_hash);
     BOOST_CHECK(govman.GetOrphanVoteObjectHashes() == std::vector<uint256>{parent_hash});
 
+    // Every orphan vote for the object is kept, not only the first one.
+    CGovernanceVote second_vote{MakeVote(parent_hash, VOTE_SIGNAL_VALID, VOTE_OUTCOME_YES)};
+    SignWithOperatorKey(second_vote, mn_operator_key);
+    CGovernanceException second_exception;
+    uint256 second_hash_to_request;
+    BOOST_CHECK(!govman.ProcessVote(second_vote, second_exception, second_hash_to_request));
+    BOOST_CHECK_EQUAL(second_hash_to_request, parent_hash);
+
     const uint256 collateral_hash{ConfirmProposalCollateral(parent_hash)};
     CGovernanceObject proposal{MakeProposal(collateral_hash)};
     BOOST_REQUIRE_EQUAL(proposal.GetHash(), parent_hash);
@@ -342,9 +350,10 @@ BOOST_AUTO_TEST_CASE(orphan_vote_is_cached_and_applied_when_parent_arrives)
     auto stored = govman.FindConstGovernanceObject(parent_hash);
     BOOST_REQUIRE(stored != nullptr);
     BOOST_CHECK_EQUAL(stored->GetAbsoluteYesCount(tip_mn_list(), VOTE_SIGNAL_FUNDING), 1);
-    BOOST_CHECK_EQUAL(govman.GetCurrentVotes(parent_hash, mn_collateral).size(), 1U);
+    BOOST_CHECK_EQUAL(govman.GetCurrentVotes(parent_hash, mn_collateral).size(), 2U);
     BOOST_CHECK(govman.GetOrphanVoteObjectHashes().empty());
     BOOST_CHECK(govman.HaveVoteForHash(vote.GetHash()));
+    BOOST_CHECK(govman.HaveVoteForHash(second_vote.GetHash()));
     CDataStream serialized_vote{SER_NETWORK, PROTOCOL_VERSION};
     BOOST_CHECK(govman.SerializeVoteForHash(vote.GetHash(), serialized_vote));
     if (!serialized_vote.empty()) {
