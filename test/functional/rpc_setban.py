@@ -4,7 +4,6 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the setban rpc call."""
 
-from contextlib import ExitStack
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     p2p_port,
@@ -32,21 +31,23 @@ class SetBanTests(BitcoinTestFramework):
 
         # Node 0 should not be able to reconnect
         self.restart_node(1, [])
-        context = ExitStack()
-        context.enter_context(self.nodes[1].assert_debug_log(expected_msgs=["dropped (banned)\n"]))
-        # When disconnected right after connecting, a v2 node will attempt to reconnect with v1.
-        # Wait for all disconnects on node0, so that it cannot mess with later tests.
-        context.enter_context(self.nodes[0].assert_debug_log(
-            expected_msgs=[
-                "retrying with v1 transport protocol for peer=2",
-                "Cleared nodestate for peer=2",
-                "Cleared nodestate for peer=3",
-            ] if self.options.v2transport else [
-                "Cleared nodestate for peer=2",  # Just one v1 disconnect to wait for
-            ],
-            timeout=8))
-        with context:
+        log_start = self.nodes[0].debug_log_size(mode="rb")
+        with self.nodes[1].assert_debug_log(expected_msgs=["dropped (banned)\n"]), \
+             self.nodes[0].assert_debug_log(expected_msgs=["Cleared nodestate for peer=2"], timeout=8):
             self.nodes[0].addnode("127.0.0.1:" + str(p2p_port(1)), "onetry")
+        # When disconnected right after connecting, a v2 node may attempt to reconnect with v1.
+        # Whether it does depends on how many bytes of the v2 handshake made it onto the wire
+        # before the disconnect was noticed (at least a v1 header's worth must have been sent),
+        # which depends on TCP send timing and is not deterministic. The retry decision is
+        # logged before the peer is finalized, so it is known by now. If a retry was scheduled,
+        # wait for that disconnect too, so that it cannot mess with later tests.
+        def node0_log_contains(msg):
+            with open(self.nodes[0].debug_log_path, "rb") as dl:
+                dl.seek(log_start)
+                return msg in dl.read()
+        if node0_log_contains(b"retrying with v1 transport protocol for peer=2"):
+            assert self.options.v2transport
+            self.wait_until(lambda: node0_log_contains(b"Cleared nodestate for peer=3"), timeout=8)
         assert not self.nodes[0].is_connected_to(self.nodes[1])
 
         # However, node 0 should be able to reconnect if it has noban permission
