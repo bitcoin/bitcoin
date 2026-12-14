@@ -20,6 +20,7 @@
 #include <cassert>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 /**
@@ -278,6 +279,8 @@ public:
     //! Efficiently find an ancestor of this block.
     CBlockIndex* GetAncestor(int height);
     const CBlockIndex* GetAncestor(int height) const;
+    //! Like GetAncestor, but also return the number of pointers followed to get there.
+    std::pair<const CBlockIndex*, int> GetAncestorWithSteps(int height) const;
 
     CBlockIndex() = default;
     ~CBlockIndex() = default;
@@ -297,6 +300,9 @@ protected:
     CBlockIndex(CBlockIndex&&) = delete;
     CBlockIndex& operator=(CBlockIndex&&) = delete;
 };
+
+/** Compute what height to jump back to with the CBlockIndex::pskip pointer. */
+int GetSkipHeight(int height);
 
 /** Compute how much work an nBits value corresponds to. */
 arith_uint256 GetBitsProof(uint32_t bits);
