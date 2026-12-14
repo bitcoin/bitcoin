@@ -102,7 +102,15 @@ class connection
         //! disconnected during a call is destroyed when the call returns.
         detail::atomic_shared_ptr<const void> m_callback;
 
-        void disconnect() { m_callback.store(nullptr); }
+        //! False once disconnect() has been called. May be briefly out of sync
+        //! with m_callback.
+        std::atomic_bool m_connected{true};
+
+        void disconnect()
+        {
+            m_connected.store(false);
+            m_callback.store(nullptr);
+        }
 
     protected:
         explicit liveness(std::shared_ptr<const void> callback) : m_callback{std::move(callback)} {}
@@ -110,7 +118,12 @@ class connection
         std::shared_ptr<const void> load() const { return m_callback.load(); }
 
     public:
-        bool connected() const { return load() != nullptr; }
+        bool connected() const
+        {
+            //! Does not load m_callback to avoid increasing refcount, ensuring
+            //! it can never be destroyed here.
+            return m_connected.load();
+        }
     };
 
     /**
