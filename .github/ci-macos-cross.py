@@ -78,6 +78,7 @@ def run_unit_tests():
 def run_functional_tests():
     workspace = Path.cwd()
     os.environ["DYLD_LIBRARY_PATH"] = str(workspace / "lib")
+    os.environ["UV_HTTP_RETRIES"] = "5"
     num_procs = str(os.cpu_count())
     test_runner_cmd = [
         # Use uv (with .python-version) so a prebuilt pycapnp wheel is available without Homebrew Cap'n Proto.
