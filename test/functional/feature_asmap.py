@@ -14,10 +14,13 @@ The tests are order-independent.
 import hashlib
 import os
 import shutil
+import subprocess
+import sys
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
+    assert_raises_process_error,
     assert_raises_rpc_error,
 )
 
@@ -162,6 +165,25 @@ class AsmapTest(BitcoinTestFramework):
 
         os.remove(export_path)
 
+    def test_asmap_tool(self):
+        tool = os.path.join(self.config["environment"]["SRCDIR"], "contrib", "asmap", "asmap-tool.py")
+        path = self.datadir / "map.dat"
+        for command in ("encode", "decode"):
+            self.log.info(f"Test asmap-tool.py {command} with an existing output file")
+            cmd = [sys.executable, tool, command]
+            path.write_bytes(b"previous contents")
+            assert_raises_process_error(
+                1, "neither a valid binary asmap file nor valid text input",
+                subprocess.check_output, [*cmd, "-", path], input="invalid map input\n", text=True, stderr=subprocess.STDOUT,
+            )
+            assert_equal(path.read_bytes(), b"")  # TODO: Invalid input should leave the destination intact.
+
+            shutil.copyfile(self.asmap_raw, path)
+            expected = subprocess.check_output([*cmd, self.asmap_raw])
+            assert expected
+            subprocess.run([*cmd, path, path], check=True)
+            assert_equal(path.read_bytes(), b"")  # TODO: Converting in place should give the same output as writing to stdout.
+
     def run_test(self):
         self.node = self.nodes[0]
         self.datadir = self.node.chain_path
@@ -179,6 +201,7 @@ class AsmapTest(BitcoinTestFramework):
         self.test_empty_asmap()
         self.test_asmap_health_check()
         self.test_export_embedded_asmap()
+        self.test_asmap_tool()
 
 
 if __name__ == '__main__':
