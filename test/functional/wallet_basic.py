@@ -618,6 +618,7 @@ class WalletTest(BitcoinTestFramework):
                 "timestamp": "now",
             },
         ])
+        wo_wallet.rescanblockchain()
         coins = wo_wallet.listunspent(minconf=0)
         assert_equal(len(coins), 2)
         coin_a = next(c for c in coins if c["txid"] == txid_a)
