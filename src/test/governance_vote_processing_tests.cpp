@@ -722,6 +722,60 @@ BOOST_FIXTURE_TEST_CASE(rejected_triggers_are_not_verified_stored_or_counted, Go
     BOOST_CHECK(m_node.govman->HaveSyncableObjectForHash(live.GetHash()));
 }
 
+// Which of a masternode's live triggers pass its rate limit depends on the order a node received
+// them in, so a node can refuse the trigger the rest of the network funds. Once masternodes with the
+// weight a proposal needs to be funded have voted YES-FUNDING on it, the trigger is accepted anyway.
+BOOST_FIXTURE_TEST_CASE(funding_votes_override_the_masternode_rate_limit, GovernanceTriggerSetup)
+{
+    auto& govman = *m_node.govman;
+    const int64_t now{GetTime()};
+    for (int i = 0; i < RATE_BUFFER_SIZE - 1; ++i) {
+        CGovernanceObject decoy{MakeTrigger(now, 2 * COIN + i)};
+        BOOST_CHECK(ProcessObject(decoy));
+        BOOST_REQUIRE(govman.HaveSyncableObjectForHash(decoy.GetHash()));
+    }
+
+    struct Case {
+        vote_signal_enum_t signal{VOTE_SIGNAL_NONE};
+        vote_outcome_enum_t outcome{VOTE_OUTCOME_NONE};
+        bool operator_key{false};
+        std::chrono::seconds time_offset{0};
+        bool accepted{false};
+    };
+    // Only a YES-FUNDING vote signed with the operator key, the key trigger votes are checked
+    // against, counts. The fixture has one masternode, so its weight alone reaches the threshold.
+    // The votes lift only the rate limit, not the bounds on the trigger's creation time (at most 1h ahead).
+    const std::vector<Case> cases{
+        {VOTE_SIGNAL_FUNDING, VOTE_OUTCOME_NO, /*operator_key=*/true, /*time_offset=*/0s, /*accepted=*/false},
+        {VOTE_SIGNAL_VALID, VOTE_OUTCOME_YES, /*operator_key=*/true, /*time_offset=*/0s, /*accepted=*/false},
+        {VOTE_SIGNAL_FUNDING, VOTE_OUTCOME_YES, /*operator_key=*/false, /*time_offset=*/0s, /*accepted=*/false},
+        {VOTE_SIGNAL_FUNDING, VOTE_OUTCOME_YES, /*operator_key=*/true, /*time_offset=*/2h, /*accepted=*/false},
+        {VOTE_SIGNAL_FUNDING, VOTE_OUTCOME_YES, /*operator_key=*/true, /*time_offset=*/0s, /*accepted=*/true},
+    };
+    for (size_t i = 0; i < cases.size(); ++i) {
+        const auto& c{cases[i]};
+        CGovernanceObject trigger{MakeTrigger(now + count_seconds(c.time_offset), COIN + i)};
+        const uint256 hash{trigger.GetHash()};
+        BOOST_CHECK(ProcessObject(trigger));
+        BOOST_REQUIRE(!govman.HaveObjectForHash(hash));
+
+        CGovernanceVote vote{MakeVote(hash, c.signal, c.outcome)};
+        if (c.operator_key) {
+            SignWithOperatorKey(vote, mn_operator_key);
+        } else {
+            SignWithVotingKey(vote, mn_voting_key);
+        }
+        CGovernanceException exception;
+        uint256 hash_to_request;
+        BOOST_CHECK(!govman.ProcessVote(vote, exception, hash_to_request));
+        BOOST_REQUIRE_EQUAL(hash_to_request, hash);
+
+        BOOST_CHECK(ProcessObject(trigger));
+        BOOST_CHECK_EQUAL(govman.HaveSyncableObjectForHash(hash), c.accepted);
+        BOOST_CHECK_EQUAL(govman.HaveVoteForHash(vote.GetHash()), c.accepted);
+    }
+}
+
 // Scheduling the deferred re-announcement of a trigger created close to the future-deviation limit
 // must wait for AddTrigger: a trigger that AddTrigger rejected would otherwise be announced, and
 // served on GETDATA, once it aged past RELIABLE_PROPAGATION_TIME. ProcessObject turns such a trigger

@@ -29,6 +29,7 @@
 #include <univalue.h>
 
 #include <ranges>
+#include <set>
 
 const std::string GovernanceStore::SERIALIZATION_VERSION_STRING = "CGovernanceManager-Version-17";
 
@@ -38,6 +39,37 @@ constexpr std::chrono::seconds GOVERNANCE_ORPHAN_EXPIRATION_TIME{10min};
 constexpr std::chrono::seconds MAX_TIME_FUTURE_DEVIATION{1h};
 // Margin below MAX_TIME_FUTURE_DEVIATION so lagging-clock peers don't reject near-limit objects.
 constexpr std::chrono::seconds RELIABLE_PROPAGATION_TIME{60};
+
+//! A trigger must be dated within the last two superblock cycles and not too far in the future.
+bool IsTriggerTimeInRange(const CGovernanceObject& govobj)
+{
+    const COutPoint& masternodeOutpoint = govobj.GetMasternodeOutpoint();
+    const auto timestamp{govobj.CreationTime()};
+    const auto now{std::chrono::time_point_cast<std::chrono::seconds>(GetAdjustedTime())};
+    const auto superblock_cycle{Params().GetConsensus().nSuperblockCycle * Params().GetConsensus().PowTargetSpacing()};
+
+    std::string strHash = govobj.GetHash().ToString();
+
+    if (timestamp < now - 2 * superblock_cycle) {
+        LogPrint(BCLog::GOBJECT, /* Continued */
+                 "CGovernanceManager::MasternodeRateCheck -- object %s rejected due to too old timestamp, masternode = "
+                 "%s, timestamp = %d, current time = %d\n",
+                 strHash, masternodeOutpoint.ToStringShort(), govobj.GetCreationTime(),
+                 TicksSinceEpoch<std::chrono::seconds>(now));
+        return false;
+    }
+
+    if (timestamp > now + MAX_TIME_FUTURE_DEVIATION) {
+        LogPrint(BCLog::GOBJECT, /* Continued */
+                 "CGovernanceManager::MasternodeRateCheck -- object %s rejected due to too new (future) timestamp, "
+                 "masternode = %s, timestamp = %d, current time = %d\n",
+                 strHash, masternodeOutpoint.ToStringShort(), govobj.GetCreationTime(),
+                 TicksSinceEpoch<std::chrono::seconds>(now));
+        return false;
+    }
+
+    return true;
+}
 
 bool IsSyncableObject(const std::shared_ptr<CGovernanceObject>& govobj)
 {
@@ -256,8 +288,17 @@ bool CGovernanceManager::ProcessObject(const std::string& peer_str, const uint25
         }
     }
 
+    const auto tip_mn_list = m_dmnman.GetListAtChainTip();
+    // Which of a masternode's triggers pass the rate check depends on the order a node received them
+    // in, which the masternode can choose per peer. Every node must accept a trigger the network may
+    // fund, so masternode votes to fund it outweigh the rate limit.
+    const auto has_funding_votes = [&]() EXCLUSIVE_LOCKS_REQUIRED(cs_store) {
+        return govobj.GetObjectType() == GovernanceObject::TRIGGER && IsTriggerTimeInRange(govobj) &&
+               OrphanVotesReachFundingThreshold(nHash, tip_mn_list);
+    };
+
     bool fRateCheckBypassed = false;
-    if (!MasternodeRateCheck(govobj, true, false, fRateCheckBypassed)) {
+    if (!MasternodeRateCheck(govobj, true, false, fRateCheckBypassed) && !has_funding_votes()) {
         LogPrint(BCLog::GOBJECT, "MNGOVERNANCEOBJECT -- masternode rate check failed - %s - (current block height %d) \n",
                  strHash, nCachedBlockHeight);
         return true;
@@ -266,12 +307,11 @@ bool CGovernanceManager::ProcessObject(const std::string& peer_str, const uint25
     std::string strError;
     // CHECK OBJECT AGAINST LOCAL BLOCKCHAIN
 
-    const auto tip_mn_list = m_dmnman.GetListAtChainTip();
     bool fMissingConfirmations = false;
     bool fIsValid = govobj.IsValidLocally(tip_mn_list, m_chainman, strError, fMissingConfirmations, true);
 
     bool unused_rcb;
-    if (fRateCheckBypassed && fIsValid && !MasternodeRateCheck(govobj, true, true, unused_rcb)) {
+    if (fRateCheckBypassed && fIsValid && !MasternodeRateCheck(govobj, true, true, unused_rcb) && !has_funding_votes()) {
         LogPrint(BCLog::GOBJECT, /* Continued */
                  "MNGOVERNANCEOBJECT -- masternode rate check failed (after signature verification) - %s - (current "
                  "block height %d)\n",
@@ -292,6 +332,54 @@ bool CGovernanceManager::ProcessObject(const std::string& peer_str, const uint25
 
     AddGovernanceObjectInternal(govobj, peer_str);
     return true;
+}
+
+bool CGovernanceManager::OrphanVotesReachFundingThreshold(const uint256& nHash, const CDeterministicMNList& tip_mn_list)
+{
+    AssertLockHeld(cs_store);
+
+    std::vector<governance::OrphanVote> orphan_votes;
+    cmmapOrphanVotes.GetAll(nHash, orphan_votes);
+
+    struct YesVote {
+        const CGovernanceVote& vote;
+        int weight{0};
+    };
+    std::vector<YesVote> yes_votes;
+    std::set<COutPoint> voters;
+    int max_weight{0};
+    const auto now{Now<NodeSeconds>()};
+    for (const auto& orphan_vote : orphan_votes) {
+        const auto& vote{orphan_vote.vote};
+        if (orphan_vote.expiration < now || vote.GetSignal() != VOTE_SIGNAL_FUNDING ||
+            vote.GetOutcome() != VOTE_OUTCOME_YES) {
+            continue;
+        }
+        const auto dmn{tip_mn_list.GetMNByCollateral(vote.GetMasternodeOutpoint())};
+        if (!dmn) continue;
+        const int weight{GetMnType(dmn->nType).voting_weight};
+        yes_votes.push_back({vote, weight});
+        if (voters.insert(vote.GetMasternodeOutpoint()).second) {
+            max_weight += weight;
+        }
+    }
+
+    // Same threshold as GetApprovedProposals() and CGovernanceObject::UpdateSentinelVariables()
+    const int weighted_mn_count = tip_mn_list.GetCounts().m_valid_weighted;
+    const int threshold{std::max(Params().GetConsensus().nGovernanceMinQuorum, weighted_mn_count / 10)};
+    if (max_weight < threshold) return false;
+
+    // Votes on triggers are signed with the operator key. Verify signatures only once enough weight is
+    // there, and only one vote per masternode, so the work is bounded by the number of masternodes.
+    voters.clear();
+    int weight{0};
+    for (const auto& yes_vote : yes_votes) {
+        if (!voters.insert(yes_vote.vote.GetMasternodeOutpoint()).second) continue;
+        if (!yes_vote.vote.IsValid(tip_mn_list, /*useVotingKey=*/false)) continue;
+        weight += yes_vote.weight;
+        if (weight >= threshold) return true;
+    }
+    return false;
 }
 
 void CGovernanceManager::CheckOrphanVotes(const std::shared_ptr<CGovernanceObject>& govobj)
@@ -782,24 +870,13 @@ bool CGovernanceManager::MasternodeRateCheck(const CGovernanceObject& govobj, bo
         return true;
     }
 
+    if (!IsTriggerTimeInRange(govobj)) {
+        return false;
+    }
+
     const COutPoint& masternodeOutpoint = govobj.GetMasternodeOutpoint();
-    const auto timestamp{govobj.CreationTime()};
-    const auto now{std::chrono::time_point_cast<std::chrono::seconds>(GetAdjustedTime())};
+    const std::string strHash = govobj.GetHash().ToString();
     const auto superblock_cycle{Params().GetConsensus().nSuperblockCycle * Params().GetConsensus().PowTargetSpacing()};
-
-    std::string strHash = govobj.GetHash().ToString();
-
-    if (timestamp < now - 2 * superblock_cycle) {
-        LogPrint(BCLog::GOBJECT, "CGovernanceManager::MasternodeRateCheck -- object %s rejected due to too old timestamp, masternode = %s, timestamp = %d, current time = %d\n",
-            strHash, masternodeOutpoint.ToStringShort(), govobj.GetCreationTime(), TicksSinceEpoch<std::chrono::seconds>(now));
-        return false;
-    }
-
-    if (timestamp > now + MAX_TIME_FUTURE_DEVIATION) {
-        LogPrint(BCLog::GOBJECT, "CGovernanceManager::MasternodeRateCheck -- object %s rejected due to too new (future) timestamp, masternode = %s, timestamp = %d, current time = %d\n",
-            strHash, masternodeOutpoint.ToStringShort(), govobj.GetCreationTime(), TicksSinceEpoch<std::chrono::seconds>(now));
-        return false;
-    }
 
     auto it = mapLastMasternodeObject.find(masternodeOutpoint);
     if (it == mapLastMasternodeObject.end()) return true;
