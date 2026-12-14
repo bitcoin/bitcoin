@@ -1086,7 +1086,6 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
         all_requests += keepalive_request;
     }
 
-#ifndef __MINGW32__
     // After retrying the failed Recv(), read the first two requests.
     DebugLogHelper find_two_requests{strprintf("Received %d bytes from", all_requests.size())};
 
@@ -1108,7 +1107,6 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
                                   [&](const std::string* s) {
                                       return true;
                                    }};
-#endif
 
     // Connect the ErrorSock as mock client with the preloaded data and get a handle on the I/O pipes
     std::shared_ptr<ErrorSock::Pipes> mock_client_socket_pipes{
@@ -1159,21 +1157,10 @@ BOOST_AUTO_TEST_CASE(http_socket_error_tests)
         --attempts;
     }
 
-#ifdef __MINGW32__
-    // TODO: The recoverable socket receive error should not disconnect the client.
-    // Currently for MinGW, the test expects the socket to be closed and no data to be sent or received.
-    BOOST_CHECK(actual.empty());
-    BOOST_CHECK_EQUAL(mock_client_socket_pipes->send.GetBytes(buf, sizeof(buf), MSG_PEEK), 0);
-    BOOST_CHECK_EQUAL(
-        mock_client_socket_pipes->recv.GetBytes(buf, sizeof(buf), MSG_PEEK),
-        static_cast<ssize_t>(all_requests.size() + keepalive_request.size()));
-    BOOST_CHECK_EQUAL(height.load(), 0);
-#else
     // All replies were received
     for (int i = 0; i < num_requests; i++) {
         BOOST_REQUIRE(actual.find(strprintf("height: %d", i)) != std::string::npos);
     }
-#endif
 
     // Close the keep-alive connection
     server.DisconnectAllClients();

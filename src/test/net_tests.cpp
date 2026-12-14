@@ -1908,14 +1908,6 @@ BOOST_AUTO_TEST_CASE(socket_error_tests)
     m_node.peerman->InitializeNode(node, NODE_NONE);
     connman.AddTestNode(*pnode.release());
 
-#ifdef __MINGW32__
-    // TODO: The recoverable socket send error should not disconnect the client.
-    // Currently for MinGW32, the test expects the socket to be closed and no data to be sent or received.
-    connman.PushMessage(&node, NetMsg::Make(NetMsgType::VERACK));
-    BOOST_REQUIRE(node.fDisconnect);
-    BOOST_CHECK_EQUAL(WITH_LOCK(node.cs_vSend, return node.nSendBytes), 0U);
-    BOOST_CHECK_EQUAL(WITH_LOCK(node.cs_vRecv, return node.nRecvBytes), 0U);
-#else
     // Queue the test message for sending via the socket.
     // First send returns a recoverable error.
     connman.PushMessage(&node, NetMsg::Make(NetMsgType::VERACK));
@@ -1945,7 +1937,6 @@ BOOST_AUTO_TEST_CASE(socket_error_tests)
     connman.SocketHandlerPublic();
     BOOST_REQUIRE(!node.fDisconnect);
     BOOST_CHECK_EQUAL(WITH_LOCK(node.cs_vRecv, return node.nRecvBytes), bytes.size());
-#endif
 }
 
 BOOST_AUTO_TEST_SUITE_END()
