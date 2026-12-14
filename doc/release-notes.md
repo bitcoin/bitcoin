@@ -1,17 +1,19 @@
-# Dash Core version v24.0.6
+# Dash Core version v24.0.7
 
-This is a new patch version release. It stops a masternode from casting extra
-governance votes once `v24` is active, fixes several denial-of-service issues
-in the InstantSend, CoinJoin, governance, DKG and peer connection code,
-tightens two ChainLock checks in block validation, and fixes a node abort and
-two crashes in the GUI.
+This is a new patch version release. It fixes a way for the operator of a
+single masternode to make nodes disagree on whether a superblock is paid,
+which could split the network at a superblock height, and a way for any
+peer to stop a masternode's CoinJoin mixing transactions from being relayed.
+It also stops a misbehaving peer from getting other peers on the same IP address
+disconnected, speeds up block sync for descriptor wallets, and fixes button
+colors in the GUI.
 
-Like v24.0.0 to v24.0.5, this release carries the `v24` network upgrade (hard
-fork), which is **mandatory** for all nodes: every node must run v24.0.0 or
-later before the hard fork activates. Upgrading to v24.0.6 is strongly
+Like v24.0.0 to v24.0.6, this release carries the `v24` network upgrade (hard
+fork), which is **mandatory** for all nodes. Upgrading to v24.0.7 is strongly
 recommended for all nodes. Masternodes, miners and nodes that follow
-governance should upgrade before `v24` activates (see "Governance" below). The
-upgrade itself and everything else introduced in v24 are described in the
+governance should upgrade before the next superblock (see "Governance"
+below). The upgrade itself and everything else introduced in v24 are
+described in the
 [v24.0.0 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.0.md),
 the fixes for `v24` activation in the
 [v24.0.1 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.1.md),
@@ -19,8 +21,10 @@ the memory leak fix in the
 [v24.0.2 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.2.md),
 further fixes in the
 [v24.0.3 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.3.md),
-and the changes to InstantSend locks in a full mempool in the
-[v24.0.5 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.5.md).
+the changes to InstantSend locks in a full mempool in the
+[v24.0.5 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.5.md),
+and the governance, ChainLock and denial-of-service fixes in the
+[v24.0.6 release notes](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.6.md).
 
 Please report bugs using the issue tracker at GitHub:
 
@@ -35,8 +39,8 @@ shut down (which might take a few minutes for older versions), then run the
 installer (on Windows) or just copy over /Applications/Dash-Qt (on Mac) or
 dashd/dash-qt (on Linux).
 
-Upgrading from v24.0.5 needs no further steps. Upgrading from v24.0.0,
-v24.0.1, v24.0.2 or v24.0.3 needs none either, with one exception: a
+Upgrading from v24.0.5 or v24.0.6 needs no further steps. Upgrading from
+v24.0.0, v24.0.1, v24.0.2 or v24.0.3 needs none either, with one exception: a
 masternode that sets `-maxmempool` below 500 refuses to start since v24.0.5.
 Remove the setting or raise it to at least 500 before upgrading. If you are
 upgrading from v23.1.x or older, read "How to Upgrade" in the
@@ -46,10 +50,10 @@ some settings changed.
 
 ## Downgrade warning
 
-### Downgrade to v24.0.0, v24.0.1, v24.0.2, v24.0.3 or v24.0.5
+### Downgrade to v24.0.0, v24.0.1, v24.0.2, v24.0.3, v24.0.5 or v24.0.6
 
-Downgrading to v24.0.0, v24.0.1, v24.0.2, v24.0.3 or v24.0.5 is possible and
-needs no special steps.
+Downgrading to v24.0.0, v24.0.1, v24.0.2, v24.0.3, v24.0.5 or v24.0.6 is
+possible and needs no special steps.
 
 ### Downgrade to a version < v24.0.0
 
@@ -61,84 +65,66 @@ activation has caveats. See "Downgrade warning" in the
 
 ## Governance
 
-- A masternode can no longer vote with anything but its own collateral. Once
-  `v24` is active, a masternode can register Tor, I2P and domain addresses.
-  Such an address could be passed off as a collateral outpoint of that
-  masternode, which let it cast one more governance vote for each such
-  address and sign superblock triggers under that outpoint. Votes and
-  triggers are now accepted only for the outpoint that is the masternode's
-  collateral.
-- v24.0.0 to v24.0.5 still accept and relay such votes once `v24` is active,
-  and they count them. Masternodes, miners and nodes that follow governance
-  should therefore run v24.0.6 before `v24` activates. A v24.0.6 node ignores
-  these votes when an older node relays them and does not penalize that node.
-- The limit on how many superblock triggers a masternode may create now also
-  applies while a node is still syncing governance data.
-- A superblock trigger for an invalid height, or for a height more than two
-  superblock cycles ahead, is rejected on every network. A trigger that has
-  expired is no longer stored.
-- Syncing governance data at startup now takes at most five minutes. A node
-  that has not received everything by then finishes the sync and keeps
-  requesting the remaining votes afterwards, as it already did when a sync
-  stalled.
+A node accepts only a few superblock triggers from each masternode per
+superblock cycle. Which triggers it accepted depended on the order in which
+they reached it, and a masternode operator can choose that order for each
+peer. Nodes could therefore disagree on which trigger is funded, and at the
+superblock height each group rejected the blocks of the other.
 
-## ChainLocks
+- A node accepts a superblock trigger regardless of that limit once
+  masternodes with enough voting weight to fund a proposal have voted to fund
+  the trigger. The limit on how far the trigger's creation time may lie in the
+  past or the future still applies.
+- A node now keeps every vote that arrives before the object it belongs to.
+  It used to keep only the first such vote per object.
+- A masternode now votes to fund every trigger with exactly the same data as
+  the trigger it supports, not only the first such trigger it saw. Such
+  triggers pay the same outputs, so funding any of them gives the same block.
+- Triggers that a node does not keep no longer count against the masternode's
+  limit, and a node no longer checks their signature or stores them. A peer
+  that sends a trigger whose data cannot be read is penalized. A trigger for a
+  superblock that is not current yet or no longer, or for a height that cannot
+  hold a superblock, is ignored without a penalty, because older versions
+  relay such triggers.
 
-- A block's coinbase names the best ChainLock its miner knew. A node that knows
-  a ChainLock for the same height skips verifying that signature again; it now
-  does so only if its own ChainLock is for the same block, not merely for the
-  same height.
-- A node skips checking the payments of a superblock that a ChainLock covers.
-  It now skips them only for the blocks on the ChainLocked chain, no longer for
-  every block at or below the ChainLocked height.
-- Both changes make a node check what a node without that ChainLock already
-  checks. No valid block is rejected.
+Each node that upgrades accepts the funded trigger once it has received
+votes for it from enough masternodes. The voting change takes effect as
+masternodes upgrade.
 
-## Denial-of-service fixes
+## CoinJoin
 
-These issues do not affect consensus rules or put funds at risk, but each one
-could be used to disturb a node or a quorum.
+- A node counts each mixing transaction a masternode signs against that
+  masternode's allowance. Resending already-mined mixing transactions could
+  use up the allowance, so the node refused the masternode's next real mixing
+  transaction. A node now remembers a mined mixing transaction until its
+  signature is more than an hour old, ignores mixing transactions signed more
+  than an hour away from its own time, and penalizes a peer that resends one
+  mined before its tip.
 
-- InstantSend locks waiting for signature verification are now limited to
-  16 MiB in total. The limit was 1024 locks before, and a lock for a
-  transaction with very many inputs is large, so a peer could make a node hold
-  close to 2 GB of unverified locks.
-- A CoinJoin collateral must now have exactly one input and one output, which
-  is what every wallet creates. A masternode looked up every input of a
-  collateral it was sent, so a peer could stall it with a collateral that had
-  tens of thousands of inputs.
-- A member of a DKG that sent no contribution can no longer get other members
-  excluded from the quorum by complaining about them. One such member could
-  make a DKG fail.
-- An active masternode briefly protects new inbound connections from eviction
-  so that another masternode has time to authenticate. That protection is now
-  limited to 2 connections per network group and 16 in total, and to at most a
-  quarter of the inbound slots. Without a limit, a flood of idle connections
-  could leave a full masternode unable to accept connections from its quorum
-  peers. A masternode also closes an evicted connection at once, so a burst of
-  new connections no longer evicts more peers than it replaces.
+## P2P
 
-## Masternode list database
+- When a peer misbehaves, only that peer is disconnected. Other peers with the
+  same IP address, for example inbound peers that connect through the same Tor
+  exit node, stay connected. The address is still discouraged as before.
+  (#8447)
 
-- Fixed a node aborting with `EvoDB list diff mismatch` when it connects a
-  block for the second time, for example after `invalidateblock`. After a
-  restart such a node aborted again on every start. (#8362)
+## Wallet
+
+- A descriptor wallet no longer writes its descriptor to disk for every
+  received output when nothing new had to be derived. Block sync of a SQLite
+  wallet that receives many payments is faster. (#8367)
 
 ## GUI
 
-- Fixed a crash on shutdown while blocks are still being connected. (#8369)
-- Fixed a crash in the transaction list when a transaction with many wallet
-  outputs arrives while the wallet is syncing. (#8311)
-- On macOS, context menus in the Light and Dark themes no longer show light
-  pixels outside their rounded corners. (#8239)
+- Fixed unreadable button labels on the Send screen when the stylesheet files
+  have Windows (CRLF) line endings. (#8309)
 
-## Startup
+## Build
 
-- A node that synced from an empty data directory no longer scans every stored
-  masternode list on its first restart. Near the chain tip that scan took
-  minutes. `-forceevodbrepair` still runs it. (#8316)
+- `contrib/guix/guix-attest` no longer forces SHA-256 signatures, so signers
+  can use ECDSA keys larger than 256 bits. (#8379)
 
-# v24.0.6 Change log
+# v24.0.7 Change log
 
 See detailed [set of changes][set-of-changes].
 
@@ -156,6 +142,7 @@ As well as everyone that submitted issues and reviewed pull requests.
 
 These releases are considered obsolete. Old release notes can be found here:
 
+- [v24.0.6](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.6.md) released Dec/9/2026
 - [v24.0.5](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.5.md) released Dec/3/2026
 - [v24.0.3](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.3.md) released Nov/23/2026
 - [v24.0.2](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-24.0.2.md) released Nov/14/2026
@@ -229,4 +216,4 @@ These releases are considered obsolete. Old release notes can be found here:
 - [v0.10.x](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-0.10.0.md) released Sep/25/2014
 - [v0.9.x](https://github.com/dashpay/dash/blob/master/doc/release-notes/dash/release-notes-0.9.0.md) released Mar/13/2014
 
-[set-of-changes]: https://github.com/dashpay/dash/compare/v24.0.5...dashpay:v24.0.6
+[set-of-changes]: https://github.com/dashpay/dash/compare/v24.0.6...dashpay:v24.0.7
