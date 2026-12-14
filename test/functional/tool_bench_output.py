@@ -36,10 +36,10 @@ class BenchOutputTest(BitcoinTestFramework):
 
     def run_test(self):
         results = self.results("SHA512", "-asymptote=10,20,40")
-        assert_equal([r["complexityN"] for r in results], [40])  # TODO: Export all three sizes
+        assert_equal([r["complexityN"] for r in results], [10, 20, 40])
 
         results = self.results("MerkleRoot")
-        assert_equal([r["name"] for r in results], ["MerkleRootWithMutation"])  # TODO: Export both runs
+        assert_equal([r["name"] for r in results], ["MerkleRoot", "MerkleRootWithMutation"])
 
 
 if __name__ == "__main__":
