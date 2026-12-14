@@ -1,9 +1,9 @@
-v32.2rc1 Release Notes
+v32.2 Release Notes
 ===================
 
-Bitcoin Core version 32.2rc1 is now available from:
+Bitcoin Core version 32.2 is now available from:
 
-  <https://bitcoincore.org/bin/bitcoin-core-32.2/test.rc1/>
+  <https://bitcoincore.org/bin/bitcoin-core-32.2/>
 
 This release includes various bug fixes and performance
 improvements, as well as updated translations.
@@ -88,12 +88,14 @@ Notable changes
 - #36927 build: remove *dev* errors from dev-mode
 - #37008 cmake: Always disable install_name_tool search in macOS cross-builds
 - #37103 depends, qt: Add missing <stdlib.h> for getenv
+- #37256 build: Drop LSArchitecturePriority from Apple plist
 
 ### Test
 
 - #36405 test: look for the wtxid in p2p_blocksonly
 - #36406 test: make p2p_orphan_handling's never-requested checks able to fail
 - #36447 test: Misc fixes for pending validation events races
+- #36467 test: Set socket timeout in interface_http.py
 - #36617 test: Fix intermittent issue in p2p_orphan_handling.py
 - #36982 test: handle mainnet logs in combine_logs.py
 - #37010 test: fix no-immediate-response check in p2p_orphan_handling.py
@@ -102,6 +104,7 @@ Notable changes
 - #37047 fuzz: unpoison argc/argv in LLVMFuzzerInitialize under MSan
 - #37110 test: fix ineffective checks in rpc_psbt.py
 - #37172 test: fix unloaded wallet check in -getinfo test
+- #37228 test: Bump UV_HTTP_RETRIES 3 -> 5
 
 ### Doc
 
@@ -112,11 +115,13 @@ Notable changes
 
 - #35774 ci: test cross-built macos arm64 binaries
 - #36701 ci: Disable tests on ARM32 in GHA yaml
+- #37178 ci: macOS and Windows cross-test follow-ups
 
 ### Misc
 
 - #36869 refactor, memusage: Make fields of STL helper structs public
 - #37007 refactor: Add missing explicit instantiations of function templates
+- #37277 tracing: report ConnectBlock benchmark time in milliseconds
 
 Credits
 =======
