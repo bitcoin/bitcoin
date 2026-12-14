@@ -176,13 +176,13 @@ class AsmapTest(BitcoinTestFramework):
                 1, "neither a valid binary asmap file nor valid text input",
                 subprocess.check_output, [*cmd, "-", path], input="invalid map input\n", text=True, stderr=subprocess.STDOUT,
             )
-            assert_equal(path.read_bytes(), b"")  # TODO: Invalid input should leave the destination intact.
+            assert_equal(path.read_bytes(), b"previous contents")
 
             shutil.copyfile(self.asmap_raw, path)
             expected = subprocess.check_output([*cmd, self.asmap_raw])
             assert expected
             subprocess.run([*cmd, path, path], check=True)
-            assert_equal(path.read_bytes(), b"")  # TODO: Converting in place should give the same output as writing to stdout.
+            assert_equal(path.read_bytes(), expected)
 
     def run_test(self):
         self.node = self.nodes[0]
