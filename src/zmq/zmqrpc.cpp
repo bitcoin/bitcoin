@@ -7,10 +7,8 @@
 #include <rpc/server.h>
 #include <rpc/util.h>
 #include <univalue.h>
-#include <zmq/zmqabstractnotifier.h>
 #include <zmq/zmqnotificationinterface.h>
 
-#include <list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -45,11 +43,11 @@ static RPCMethod getzmqnotifications()
 {
     UniValue result(UniValue::VARR);
     if (g_zmq_notification_interface != nullptr) {
-        for (const auto* n : g_zmq_notification_interface->GetActiveNotifiers()) {
+        for (const auto& n : g_zmq_notification_interface->GetActiveNotifiers()) {
             UniValue obj(UniValue::VOBJ);
-            obj.pushKV("type", n->GetType());
-            obj.pushKV("address", n->GetAddress());
-            obj.pushKV("hwm", n->GetOutboundMessageHighWaterMark());
+            obj.pushKV("type", n.type);
+            obj.pushKV("address", n.address);
+            obj.pushKV("hwm", n.outbound_message_high_water_mark);
             result.push_back(std::move(obj));
         }
     }

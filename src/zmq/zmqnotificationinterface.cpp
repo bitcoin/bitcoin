@@ -32,11 +32,17 @@ CZMQNotificationInterface::~CZMQNotificationInterface()
     Shutdown();
 }
 
-std::list<const CZMQAbstractNotifier*> CZMQNotificationInterface::GetActiveNotifiers() const
+std::vector<CZMQNotificationInterface::NotifierInfo> CZMQNotificationInterface::GetActiveNotifiers() const
 {
-    std::list<const CZMQAbstractNotifier*> result;
+    LOCK(m_notifiers_mutex);
+    std::vector<NotifierInfo> result;
+    result.reserve(notifiers.size());
     for (const auto& n : notifiers) {
-        result.push_back(n.get());
+        result.push_back(NotifierInfo{
+            .type = n->GetType(),
+            .address = n->GetAddress(),
+            .outbound_message_high_water_mark = n->GetOutboundMessageHighWaterMark(),
+        });
     }
     return result;
 }
@@ -74,7 +80,7 @@ std::unique_ptr<CZMQNotificationInterface> CZMQNotificationInterface::Create(std
     if (!notifiers.empty())
     {
         std::unique_ptr<CZMQNotificationInterface> notificationInterface(new CZMQNotificationInterface());
-        notificationInterface->notifiers = std::move(notifiers);
+        WITH_LOCK(notificationInterface->m_notifiers_mutex, notificationInterface->notifiers = std::move(notifiers));
 
         if (notificationInterface->Initialize()) {
             return notificationInterface;
@@ -92,6 +98,7 @@ bool CZMQNotificationInterface::Initialize()
     LogDebug(BCLog::ZMQ, "version %d.%d.%d\n", major, minor, patch);
 
     LogDebug(BCLog::ZMQ, "Initialize notification interface\n");
+    LOCK(m_notifiers_mutex);
     assert(!pcontext);
 
     pcontext = zmq_ctx_new();
@@ -118,23 +125,24 @@ bool CZMQNotificationInterface::Initialize()
 void CZMQNotificationInterface::Shutdown()
 {
     LogDebug(BCLog::ZMQ, "Shutdown notification interface\n");
+    LOCK(m_notifiers_mutex);
     if (pcontext)
     {
         for (auto& notifier : notifiers) {
             LogDebug(BCLog::ZMQ, "Shutdown notifier %s at %s\n", notifier->GetType(), notifier->GetAddress());
             notifier->Shutdown();
         }
+        notifiers.clear();
         zmq_ctx_term(pcontext);
 
         pcontext = nullptr;
     }
 }
 
-namespace {
-
 template <typename Function>
-void TryForEachAndRemoveFailed(std::list<std::unique_ptr<CZMQAbstractNotifier>>& notifiers, const Function& func)
+void CZMQNotificationInterface::TryForEachAndRemoveFailed(const Function& func)
 {
+    LOCK(m_notifiers_mutex);
     for (auto i = notifiers.begin(); i != notifiers.end(); ) {
         CZMQAbstractNotifier* notifier = i->get();
         if (func(notifier)) {
@@ -146,14 +154,12 @@ void TryForEachAndRemoveFailed(std::list<std::unique_ptr<CZMQAbstractNotifier>>&
     }
 }
 
-} // anonymous namespace
-
 void CZMQNotificationInterface::UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlockIndex *pindexFork, bool fInitialDownload)
 {
     if (fInitialDownload || pindexNew == pindexFork) // In IBD or blocks were disconnected without any new ones
         return;
 
-    TryForEachAndRemoveFailed(notifiers, [pindexNew](CZMQAbstractNotifier* notifier) {
+    TryForEachAndRemoveFailed([pindexNew](CZMQAbstractNotifier* notifier) {
         return notifier->NotifyBlock(pindexNew);
     });
 }
@@ -162,7 +168,7 @@ void CZMQNotificationInterface::TransactionAddedToMempool(const NewMempoolTransa
 {
     const CTransaction& tx = *(ptx.info.m_tx);
 
-    TryForEachAndRemoveFailed(notifiers, [&tx, mempool_sequence](CZMQAbstractNotifier* notifier) {
+    TryForEachAndRemoveFailed([&tx, mempool_sequence](CZMQAbstractNotifier* notifier) {
         return notifier->NotifyTransaction(tx) && notifier->NotifyTransactionAcceptance(tx, mempool_sequence);
     });
 }
@@ -172,7 +178,7 @@ void CZMQNotificationInterface::TransactionRemovedFromMempool(const CTransaction
     // Called for all non-block inclusion reasons
     const CTransaction& tx = *ptx;
 
-    TryForEachAndRemoveFailed(notifiers, [&tx, mempool_sequence](CZMQAbstractNotifier* notifier) {
+    TryForEachAndRemoveFailed([&tx, mempool_sequence](CZMQAbstractNotifier* notifier) {
         return notifier->NotifyTransactionRemoval(tx, mempool_sequence);
     });
 }
@@ -184,13 +190,13 @@ void CZMQNotificationInterface::BlockConnected(const ChainstateRole& role, const
     }
     for (const CTransactionRef& ptx : pblock->vtx) {
         const CTransaction& tx = *ptx;
-        TryForEachAndRemoveFailed(notifiers, [&tx](CZMQAbstractNotifier* notifier) {
+        TryForEachAndRemoveFailed([&tx](CZMQAbstractNotifier* notifier) {
             return notifier->NotifyTransaction(tx);
         });
     }
 
     // Next we notify BlockConnect listeners for *all* blocks
-    TryForEachAndRemoveFailed(notifiers, [pindexConnected](CZMQAbstractNotifier* notifier) {
+    TryForEachAndRemoveFailed([pindexConnected](CZMQAbstractNotifier* notifier) {
         return notifier->NotifyBlockConnect(pindexConnected);
     });
 }
@@ -199,13 +205,13 @@ void CZMQNotificationInterface::BlockDisconnected(const std::shared_ptr<const CB
 {
     for (const CTransactionRef& ptx : pblock->vtx) {
         const CTransaction& tx = *ptx;
-        TryForEachAndRemoveFailed(notifiers, [&tx](CZMQAbstractNotifier* notifier) {
+        TryForEachAndRemoveFailed([&tx](CZMQAbstractNotifier* notifier) {
             return notifier->NotifyTransaction(tx);
         });
     }
 
     // Next we notify BlockDisconnect listeners for *all* blocks
-    TryForEachAndRemoveFailed(notifiers, [pindexDisconnected](CZMQAbstractNotifier* notifier) {
+    TryForEachAndRemoveFailed([pindexDisconnected](CZMQAbstractNotifier* notifier) {
         return notifier->NotifyBlockDisconnect(pindexDisconnected);
     });
 }
