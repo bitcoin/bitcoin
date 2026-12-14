@@ -7,8 +7,10 @@ import asyncio
 import json
 
 from contextlib import ExitStack
+from test_framework.messages import COIN
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+from test_framework.wallet import MiniWallet
 from test_framework.ipc_util import (
     assert_capnp_raises,
     load_capnp_modules,
@@ -52,6 +54,47 @@ class IPCInterfaceTest(BitcoinTestFramework):
             self.log.debug("Destroy the Echo object")
             echo.destroy(ctx)
         asyncio.run(capnp.run(async_routine()))
+
+    def run_chain_test(self):
+        self.log.info("Running chain test")
+        node = self.nodes[0]
+        tip_hash = node.getbestblockhash()
+        tip_height = node.getblockcount()
+        tip_time = node.getblockheader(tip_hash)["time"]
+        mempool_tx = MiniWallet(node).send_self_transfer(from_node=node)
+        mempool_entry = node.getmempoolentry(mempool_tx["txid"])
+
+        async def async_routine():
+            ctx, init = await make_capnp_init_ctx(self)
+            chain_capnp = self.capnp_modules['chain']
+            want = chain_capnp.FoundBlockParam(wantHeight=True, wantTime=True)
+
+            self.log.debug("Call a method on the stable Chain interface")
+            chain = init.makeChain(ctx).result
+            result = await chain.findBlock(ctx, bytes.fromhex(tip_hash)[::-1], want)
+            assert result.result
+            assert_equal(result.block.height, tip_height)
+            assert_equal(result.block.time, tip_time)
+            await chain.destroy(ctx)
+
+            self.log.debug("Call methods on the UnstableChain interface, including one inherited from Chain")
+            unstable_chain = init.makeUnstableChain(ctx).result
+            result = await unstable_chain.getHeight(ctx)
+            assert result.hasResult
+            assert_equal(result.result, tip_height)
+            result = await unstable_chain.findAncestorByHeight(ctx, bytes.fromhex(tip_hash)[::-1], 0, want)
+            assert result.result
+            assert_equal(result.ancestor.height, 0)
+
+            self.log.debug("Call getTransactionAncestry for a transaction in the mempool")
+            result = await unstable_chain.getTransactionAncestry(ctx, bytes.fromhex(mempool_tx["txid"])[::-1])
+            assert_equal(result.ancestors, mempool_entry["ancestorcount"])
+            assert_equal(result.clusterCount, 1)
+            assert_equal(result.ancestorsize, mempool_entry["ancestorsize"])
+            assert_equal(result.ancestorfees, mempool_entry["fees"]["ancestor"] * COIN)
+            await unstable_chain.destroy(ctx)
+        asyncio.run(capnp.run(async_routine()))
+        self.generate(node, 1)
 
     def run_rpc_invalid_json_test(self):
         self.log.info("Running RPC invalid JSON test")
@@ -181,6 +224,7 @@ class IPCInterfaceTest(BitcoinTestFramework):
 
     def run_test(self):
         self.run_echo_test()
+        self.run_chain_test()
         self.run_rpc_invalid_json_test()
         self.run_mining_test()
         self.run_deprecated_mining_test()

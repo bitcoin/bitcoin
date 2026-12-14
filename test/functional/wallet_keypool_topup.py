@@ -72,7 +72,7 @@ class KeypoolRestoreTest(BitcoinTestFramework):
             self.stop_node(idx)
             shutil.copyfile(node.datadir_path / "wallet.bak", node.wallets_path / self.default_wallet_name / self.wallet_data_filename)
             # The backup predates the funding transactions, so the restored wallet can only find them by rescanning
-            with node.assert_debug_log(expected_msgs=["Rescanning last"]):
+            with node.assert_debug_log(expected_msgs=["Rescanning last"], wallet=True):
                 self.start_node(idx, self.extra_args[idx])
             self.connect_nodes(0, idx)
             self.sync_all()
