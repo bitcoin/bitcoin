@@ -31,37 +31,48 @@
  * - Each transaction has the same number of inputs and outputs
  * - All Taproot inputs use simple key path spends (no script path spends)
  * - All signatures use SIGHASH_ALL (default sighash)
- * - Each transaction spends all outputs from the previous transaction
+ * - Each chain spends a distinct set of funding outputs, then all outputs of its predecessor
  */
 CBlock CreateTestBlock(
     TestChain100Setup& test_setup,
     const std::vector<CKey>& keys,
     const std::vector<CTxOut>& outputs,
-    int num_txs = 1000)
+    size_t num_txs,
+    size_t num_chains)
 {
     Chainstate& chainstate{test_setup.m_node.chainman->ActiveChainstate()};
 
     const WitnessV1Taproot coinbase_taproot{XOnlyPubKey(test_setup.coinbaseKey.GetPubKey())};
 
-    // Create the outputs that will be spent in the first transaction of the test block
+    // Create the funding outputs for the first transaction of each chain
     // Doing this in a separate block excludes the validation of its inputs from the benchmark
+    assert(num_chains > 0 && num_txs % num_chains == 0);
+    std::vector<CTxOut> funding_outputs;
+    funding_outputs.reserve(outputs.size() * num_chains);
+    for (size_t i{0}; i < num_chains; ++i) {
+        funding_outputs.insert(funding_outputs.end(), outputs.begin(), outputs.end());
+    }
+
     auto& coinbase_to_spend{test_setup.m_coinbase_txns[0]};
     const auto [first_tx, _]{test_setup.CreateValidTransaction(
         {coinbase_to_spend},
         {COutPoint(coinbase_to_spend->GetHash(), 0)},
-        chainstate.m_chain.Height() + 1, keys, outputs, {}, {})};
+        chainstate.m_chain.Height() + 1, keys, funding_outputs, {}, {})};
     const CScript coinbase_spk{GetScriptForDestination(coinbase_taproot)};
     test_setup.CreateAndProcessBlock({first_tx}, coinbase_spk);
 
     std::vector<CMutableTransaction> txs;
     txs.reserve(num_txs);
-    CTransactionRef tx_to_spend{MakeTransactionRef(first_tx)};
-    for (int i{0}; i < num_txs; i++) {
+    // Interleave independent chains, each spending a distinct set of funding outputs.
+    std::vector<CTransactionRef> tips(num_chains, MakeTransactionRef(first_tx));
+    for (size_t i{0}; i < num_txs; ++i) {
+        auto& tx_to_spend{tips[i % num_chains]};
+        const size_t offset{i < num_chains ? i * outputs.size() : 0};
         std::vector<COutPoint> inputs;
         inputs.reserve(outputs.size());
 
         for (size_t j{0}; j < outputs.size(); j++) {
-            inputs.emplace_back(tx_to_spend->GetHash(), j);
+            inputs.emplace_back(tx_to_spend->GetHash(), offset + j);
         }
 
         const auto [tx, _]{test_setup.CreateValidTransaction(
@@ -101,9 +112,9 @@ std::pair<std::vector<CKey>, std::vector<CTxOut>> CreateKeysAndOutputs(const CKe
     return {keys, outputs};
 }
 
-void BenchmarkConnectBlock(benchmark::Bench& bench, std::vector<CKey>& keys, std::vector<CTxOut>& outputs, TestChain100Setup& test_setup)
+void BenchmarkConnectBlock(benchmark::Bench& bench, std::vector<CKey>& keys, std::vector<CTxOut>& outputs, TestChain100Setup& test_setup, size_t num_chains = 1)
 {
-    const auto& test_block{CreateTestBlock(test_setup, keys, outputs)};
+    const auto& test_block{CreateTestBlock(test_setup, keys, outputs, /*num_txs=*/1000, num_chains)};
     bench.unit("block").run([&] {
         LOCK(cs_main);
         auto& chainman{test_setup.m_node.chainman};
@@ -138,6 +149,19 @@ static void ConnectBlockAllEcdsa(benchmark::Bench& bench)
     BenchmarkConnectBlock(bench, keys, outputs, *test_setup);
 }
 
+static void ConnectBlockMixedIndependentChains(benchmark::Bench& bench)
+{
+    const auto test_setup{MakeNoLogFileContext<TestChain100Setup>()};
+    auto [keys, outputs]{CreateKeysAndOutputs(test_setup->coinbaseKey, /*num_schnorr=*/1, /*num_ecdsa=*/4)};
+    constexpr size_t NUM_CHAINS{100};
+    // Keep the total funding amount constant across all chains.
+    for (auto& output : outputs) {
+        output.nValue /= NUM_CHAINS;
+    }
+    BenchmarkConnectBlock(bench, keys, outputs, *test_setup, NUM_CHAINS);
+}
+
+BENCHMARK(ConnectBlockMixedIndependentChains);
 BENCHMARK(ConnectBlockAllSchnorr);
 BENCHMARK(ConnectBlockMixedEcdsaSchnorr);
 BENCHMARK(ConnectBlockAllEcdsa);
