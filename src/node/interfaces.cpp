@@ -888,13 +888,15 @@ public:
     {
     }
 
-    CBlockHeader getBlockHeader() override
+    CBlockHeader getBlockHeader() override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
+        LOCK(m_block_mutex);
         return m_block_template->block;
     }
 
-    CBlock getBlock() override
+    CBlock getBlock() override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
+        LOCK(m_block_mutex);
         return m_block_template->block;
     }
 
@@ -913,16 +915,22 @@ public:
         return m_block_template->m_coinbase_tx;
     }
 
-    std::vector<uint256> getCoinbaseMerklePath() override
+    std::vector<uint256> getCoinbaseMerklePath() override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
+        LOCK(m_block_mutex);
         return TransactionMerklePath(m_block_template->block, 0);
     }
 
-    bool submitSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, std::string& reason, std::string& debug) override
+    bool submitSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, std::string& reason, std::string& debug) override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
         if (!coinbase) return false;
-        AddMerkleRootAndCoinbase(m_block_template->block, std::move(coinbase), version, timestamp, nonce);
-        return block_template_manager().SubmitBlock(std::make_shared<const CBlock>(m_block_template->block), reason, debug);
+        std::shared_ptr<const CBlock> block;
+        {
+            LOCK(m_block_mutex);
+            AddMerkleRootAndCoinbase(m_block_template->block, std::move(coinbase), version, timestamp, nonce);
+            block = std::make_shared<const CBlock>(m_block_template->block);
+        }
+        return block_template_manager().SubmitBlock(block, reason, debug);
     }
 
     std::unique_ptr<BlockTemplate> waitNext(BlockWaitOptions options) override
@@ -942,6 +950,10 @@ public:
 
     const BlockCreateOptions m_create_options;
 
+    // Guards mutable fields of m_block_template->block modified by submitSolution().
+    // Other fields (vTxFees, vTxSigOpsCost, m_coinbase_tx, block.hashPrevBlock) are immutable.
+    // Must not be held across cs_main / SubmitBlock() / TestBlockValidity().
+    Mutex m_block_mutex;
     const util::NotNullUniquePtr<CBlockTemplate> m_block_template;
 
     bool m_interrupt_wait{false};
