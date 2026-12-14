@@ -90,10 +90,18 @@ bool CCoinJoinBroadcastTx::CheckSignature(const CBLSPublicKey& blsPubKey) const
     return true;
 }
 
+bool CCoinJoinBroadcastTx::IsTimeOutOfBounds() const
+{
+    const int64_t now{TicksSinceEpoch<std::chrono::seconds>(NodeClock::now())};
+    return sigTime < now - COINJOIN_DSTX_TIMEOUT || sigTime > now + COINJOIN_DSTX_TIMEOUT;
+}
+
 bool CCoinJoinBroadcastTx::IsExpired(const CBlockIndex* pindex, const chainlock::Chainlocks& clhandler) const
 {
     // expire confirmed DSTXes after ~1h since confirmation or chainlocked confirmation
     if (!nConfirmedHeight.has_value() || pindex->nHeight < *nConfirmedHeight) return false; // not mined yet
+    // Remember a mined DSTX until its signature time alone gets a replay of it ignored
+    if (sigTime >= TicksSinceEpoch<std::chrono::seconds>(NodeClock::now()) - COINJOIN_DSTX_TIMEOUT) return false;
     if (pindex->nHeight - *nConfirmedHeight > 24) return true; // mined more than an hour ago
     return clhandler.HasChainLock(pindex->nHeight, *pindex->phashBlock);
 }

@@ -12,8 +12,6 @@ stronger penalty. Also exercises the cumulative behavior so that a peer
 flooding unknown-MN DSTXes is eventually discouraged.
 """
 
-import time
-
 from test_framework.messages import (
     CCoinJoinBroadcastTx,
     COIN,
@@ -86,7 +84,7 @@ class P2PDSTXTest(BitcoinTestFramework):
             tx=tx,
             m_protxHash=1,
             vchSig=b"\x01" * 96,
-            sigTime=int(time.time()),
+            sigTime=self.mocktime,
         )
 
     def run_test(self):

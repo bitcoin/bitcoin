@@ -3606,6 +3606,7 @@ enum class DSTXValidationScore : int {
     UNKNOWN_MASTERNODE = 1,
     PREMATURE = 1, // deliberately shares UNKNOWN_MASTERNODE's weight: both are tip-skew tolerances
     INVALID = 10,
+    MINED = 10,
 };
 
 //! Whether a DSTX may be announced as MSG_DSTX to a peer at the given negotiated protocol
@@ -3644,8 +3645,13 @@ static DSTXValidationResult ValidateDSTX(CDeterministicMNManager& dmnman, CDSTXM
 {
     assert(mn_metaman.IsValid());
 
-    if (dstxman.GetDSTX(hashTx)) {
+    if (const auto known_dstx{dstxman.GetDSTX(hashTx)}) {
         LogPrint(BCLog::COINJOIN, "DSTX -- Already have %s, skipping...\n", hashTx.ToString());
+        // Only a replay sends a DSTX mined before our tip; one mined at the tip may have crossed the block
+        const auto& confirmed_height{known_dstx.GetConfirmedHeight()};
+        if (confirmed_height && WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) > *confirmed_height) {
+            return {DSTXValidationScore::MINED, true};
+        }
         return {DSTXValidationScore::NONE, true}; // not an error
     }
 
@@ -3670,6 +3676,12 @@ static DSTXValidationResult ValidateDSTX(CDeterministicMNManager& dmnman, CDSTXM
         }
         return {DSTXValidationScore::INVALID, true};
     }
+
+    if (dstx.IsTimeOutOfBounds()) {
+        LogPrint(BCLog::COINJOIN, "DSTX -- Ignoring %s signed at %d\n", hashTx.ToString(), dstx.sigTime);
+        return {DSTXValidationScore::NONE, true};
+    }
+
     // It could be that a MN is no longer in the list but its DSTX is not yet mined.
     // Try to find a MN up to 24 blocks deep to make sure such dstx-es are relayed and processed correctly.
     if (dstx.masternodeOutpoint.IsNull()) {
