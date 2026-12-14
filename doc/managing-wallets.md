@@ -94,13 +94,17 @@ If both the wallet and all backups are lost for any reason, the bitcoins related
 
 The original Bitcoin Core wallet was a collection of unrelated private keys. If a non-HD wallet had received funds to an address and then was restored from a backup made before the address was generated, then any funds sent to that address would have been lost because there was no deterministic mechanism to derive the address again.
 
-Bitcoin Core [version 0.13](/doc/release-notes/release-notes-0.13.0.md) introduced HD wallets with deterministic key derivation. With HD wallets, users no longer lose funds when restoring old backups because all addresses are derived from the HD wallet seed.
+Bitcoin Core [version 0.13](/doc/release-notes/release-notes-0.13.0.md) introduced HD wallets with deterministic key derivation. A backup containing the wallet's HD seed lets you recover keys the wallet later derives from that seed.
 
-This means that a single backup is enough to recover the coins at any time. It is still recommended to make regular backups (once a week) or after a significant number of new transactions to maintain the metadata, such as labels. Metadata cannot be retrieved from a blockchain rescan, so if the backup is too old, the metadata will be lost forever.
+Back up your wallet regularly (once a week or after a significant number of new transactions) to preserve metadata such as labels. A blockchain rescan cannot recover this information.
+
+Suppose you back up your wallet and then send an invoice with a new receiving address. If no payment to that address has been confirmed, a blockchain rescan cannot tell that you gave it out. The restored wallet may offer the same address again.
 
 Wallets created before version 0.13 are not HD and must be backed up every 100 keys used since the previous backup, or even more often to maintain the metadata.
 
 ### 1.6 Restoring the Wallet From a Backup
+
+Use the most recent backup you trust. [Avoid using multiple copies of a wallet at once](files.md#multi-wallet-environment). The copies do not synchronize, so they can generate the same receiving or change addresses.
 
 To restore a wallet, the `restorewallet` RPC or the `Restore Wallet` GUI menu item (`File` -> `Restore Wallet…`) must be used.
 
@@ -108,7 +112,7 @@ To restore a wallet, the `restorewallet` RPC or the `Restore Wallet` GUI menu it
 $ bitcoin-cli restorewallet "restored-wallet" /home/node01/Backups/backup-01.dat
 ```
 
-After that, `getwalletinfo` can be used to check if the wallet has been fully restored.
+The `scanning` field of `getwalletinfo` shows whether a rescan is in progress.
 
 ```
 $ bitcoin-cli -rpcwallet="restored-wallet" getwalletinfo
