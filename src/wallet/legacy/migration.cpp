@@ -196,7 +196,7 @@ util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& conte
                                                              uint64_t additional_flags,
                                                              const std::unordered_set<std::string>& additional_skip) -> util::Result<std::shared_ptr<CWallet>> {
         // Make an in memory database and populate it with migrated records
-        std::unique_ptr<WalletDatastore> datastore = std::make_unique<WalletDatastore>(MakeInMemoryWalletDatabase());
+        std::unique_ptr<WalletDatastore> datastore = MakeInMemoryWalletDatastore();
 
         CopyMigrationRecords(legacy_wallet.GetBDBRODatabase(), datastore->GetDatabase(), additional_skip);
 

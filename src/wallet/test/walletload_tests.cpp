@@ -51,7 +51,7 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_descriptors, TestingSetup)
 {
     bilingual_str _error;
     std::vector<bilingual_str> _warnings;
-    std::unique_ptr<WalletDatastore> datastore = std::make_unique<WalletDatastore>(CreateMockableWalletDatabase());
+    std::unique_ptr<WalletDatastore> datastore = CreateMockableWalletDatastore();
     {
         // Write unknown active descriptor
         std::string unknown_desc = "trx(tpubD6NzVbkrYhZ4Y4S7m6Y5s9GD8FqEMBy56AGphZXuagajudVZEnYyBahZMgHNCTJc2at82YX6s8JiL1Lohu5A3v1Ur76qguNH4QVQ7qYrBQx/86'/1'/0'/0/*)#8pn8tzdt";
@@ -68,7 +68,7 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_descriptors, TestingSetup)
 
     // Test 2
     // Now write a valid descriptor with a different ID which must be accepted
-    datastore = std::make_unique<WalletDatastore>(CreateMockableWalletDatabase());
+    datastore = CreateMockableWalletDatastore();
 
     {
         // Write valid descriptor with arbitrary ID
@@ -100,7 +100,7 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_descriptor_cache_invalid_xpub_size, TestingS
     const uint256 desc_id = CompatDescriptorHash(*descriptor);
 
     auto make_db_with_short_cache_xpub = [&](const std::string& cache_type) {
-        std::unique_ptr<WalletDatastore> datastore = std::make_unique<WalletDatastore>(CreateMockableWalletDatabase());
+        std::unique_ptr<WalletDatastore> datastore = CreateMockableWalletDatastore();
         {
             WalletDescriptor wallet_descriptor(descriptor, 0, 0, 0, 0);
             BOOST_CHECK(datastore->WriteDescriptor(desc_id, wallet_descriptor));

@@ -1076,4 +1076,9 @@ std::unique_ptr<WalletDatabase> MakeDatabase(const fs::path& path, const Databas
     status = DatabaseStatus::FAILED_BAD_FORMAT;
     return nullptr;
 }
+
+std::unique_ptr<WalletDatastore> MakeInMemoryWalletDatastore()
+{
+    return std::make_unique<WalletDatastore>(MakeInMemoryWalletDatabase());
+}
 } // namespace wallet

@@ -100,7 +100,7 @@ FUZZ_TARGET(scriptpubkeyman, .init = initialize_spkm)
     FakeNodeClock clock{ConsumeTime(fuzzed_data_provider)};
     const auto& node{g_setup->m_node};
     Chainstate& chainstate{node.chainman->ActiveChainstate()};
-    std::unique_ptr<CWallet> wallet_ptr{std::make_unique<CWallet>(node.chain.get(), "", CreateMockableWalletDatabase())};
+    std::unique_ptr<CWallet> wallet_ptr{std::make_unique<CWallet>(node.chain.get(), "", CreateMockableWalletDatastore())};
     CWallet& wallet{*wallet_ptr};
     {
         LOCK(wallet.cs_wallet);

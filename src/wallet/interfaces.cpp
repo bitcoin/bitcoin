@@ -643,14 +643,14 @@ public:
         options.require_existing = true;
         DatabaseStatus status;
         bilingual_str error;
-        auto db = MakeWalletDatabase(wallet_name, options, status, error);
+        auto db = MakeWalletDatastore(wallet_name, options, status, error);
         if (!db && status == wallet::DatabaseStatus::FAILED_LEGACY_DISABLED) {
             auto legacy_db = wallet::legacy_migration::MakeMigrationDatabase(wallet_name, status, error);
             if (!legacy_db) return false;
             return legacy_db->IsEncrypted();
         }
         if (!db) return false;
-        return WalletDatastore(std::move(db)).IsEncrypted();
+        return db->IsEncrypted();
     }
     std::string getWalletDir() override
     {

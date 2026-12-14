@@ -53,8 +53,8 @@ static void WalletLoadingDescriptors(benchmark::Bench& bench)
     options.require_format = DatabaseFormat::SQLITE;
     options.require_create = true;
     bilingual_str error;
-    auto database = MakeWalletDatabase("", options, status, error);
-    auto wallet = TestCreateWallet(std::move(database), context, create_flags);
+    auto datastore = MakeWalletDatastore("", options, status, error);
+    auto wallet = TestCreateWallet(std::move(datastore), context, create_flags);
 
     // Generate a bunch of transactions and addresses to put into the wallet
     for (int i = 0; i < 1000; ++i) {
@@ -67,10 +67,10 @@ static void WalletLoadingDescriptors(benchmark::Bench& bench)
     bench.epochs(std::min(bench.epochs(), size_t{5}))
         .setup([&] {
             TestUnloadWallet(std::move(wallet));
-            database = MakeWalletDatabase("", options, status, error);
+            datastore = MakeWalletDatastore("", options, status, error);
         })
         .run([&] {
-            wallet = TestLoadWallet(std::move(database), context);
+            wallet = TestLoadWallet(std::move(datastore), context);
         });
 
     // Cleanup

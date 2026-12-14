@@ -68,7 +68,7 @@ static std::vector<std::unique_ptr<WalletDatabase>> TestDatabases(const fs::path
     bilingual_str error;
     // Unable to test BerkeleyRO since we cannot create a new BDB database to open
     dbs.emplace_back(MakeSQLiteDatabase(path_root / "sqlite", options, status, error));
-    dbs.emplace_back(CreateMockableWalletDatabase());
+    dbs.emplace_back(std::make_unique<MockableSQLiteDatabase>());
     return dbs;
 }
 

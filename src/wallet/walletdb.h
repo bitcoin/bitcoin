@@ -266,6 +266,8 @@ private:
  * @return true if the db txn executed successfully, false otherwise.
  */
 bool RunWithinTxn(WalletDatastore& datastore, std::string_view process_desc, const std::function<bool(WalletDatastore&)>& func);
+
+std::unique_ptr<WalletDatastore> MakeInMemoryWalletDatastore();
 } // namespace wallet
 
 #endif // BITCOIN_WALLET_WALLETDB_H

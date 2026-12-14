@@ -147,7 +147,7 @@ struct EncryptionFailureSetup : TestingSetup {
         if (wallet) TestUnloadWallet(std::move(wallet));
         auto database{std::make_unique<FaultInjectingDatabase>()};
         fail_db = database.get();
-        wallet = TestCreateWallet(std::move(database), context, create_flags);
+        wallet = TestCreateWallet(std::make_unique<WalletDatastore>(std::move(database)), context, create_flags);
     }
 
     ~EncryptionFailureSetup() { TestUnloadWallet(std::move(wallet)); }
@@ -305,7 +305,7 @@ BOOST_FIXTURE_TEST_CASE(add_descriptor_key_database_failure, EncryptionFailureSe
 
 BOOST_FIXTURE_TEST_CASE(update_non_range_descriptor, TestingSetup)
 {
-    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatastore());
     {
         LOCK(wallet.cs_wallet);
         wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
@@ -416,8 +416,8 @@ void TestLoadWallet(const std::string& name, DatabaseFormat format, std::functio
     DatabaseStatus status;
     bilingual_str error;
     std::vector<bilingual_str> warnings;
-    auto database{MakeWalletDatabase(name, options, status, error)};
-    auto wallet{std::make_shared<CWallet>(chain.get(), "", std::move(database))};
+    auto datastore{MakeWalletDatastore(name, options, status, error)};
+    auto wallet{std::make_shared<CWallet>(chain.get(), "", std::move(datastore))};
     BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(error, warnings), DBErrors::LOAD_OK);
     WITH_LOCK(wallet->cs_wallet, f(wallet));
 }
@@ -600,7 +600,7 @@ BOOST_FIXTURE_TEST_CASE(BasicOutputTypesTest, ListCoinsTest)
 
 BOOST_FIXTURE_TEST_CASE(wallet_disableprivkeys, BasicTestingSetup)
 {
-    const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatastore());
     LOCK(wallet->cs_wallet);
     wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     wallet->SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
