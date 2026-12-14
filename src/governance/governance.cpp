@@ -239,6 +239,23 @@ bool CGovernanceManager::ProcessObject(const std::string& peer_str, const uint25
         return true;
     }
 
+    // Settle whether a trigger can be kept before its signature is checked or it is stored. A trigger
+    // that is not live at our tip can come from an honest peer, one whose tip is a few blocks away or
+    // that runs a version which keeps triggers for any height; data that cannot be read cannot.
+    if (govobj.GetObjectType() == GovernanceObject::TRIGGER) {
+        switch (governance::CheckTrigger(govobj, nCachedBlockHeight)) {
+        case governance::TriggerStatus::Live:
+            break;
+        case governance::TriggerStatus::Malformed:
+            LogPrint(BCLog::GOBJECT, "MNGOVERNANCEOBJECT -- trigger data is not a superblock - %s\n", strHash);
+            return false;
+        case governance::TriggerStatus::NotLive:
+            LogPrint(BCLog::GOBJECT, "MNGOVERNANCEOBJECT -- trigger is not live at height %d - %s\n",
+                     nCachedBlockHeight, strHash);
+            return true;
+        }
+    }
+
     bool fRateCheckBypassed = false;
     if (!MasternodeRateCheck(govobj, true, false, fRateCheckBypassed)) {
         LogPrint(BCLog::GOBJECT, "MNGOVERNANCEOBJECT -- masternode rate check failed - %s - (current block height %d) \n",
@@ -350,16 +367,16 @@ void CGovernanceManager::AddGovernanceObjectInternal(CGovernanceObject& insert_o
     LogPrint(BCLog::GOBJECT, "CGovernanceManager::AddGovernanceObject -- Before trigger block, GetDataAsPlainString = %s, nObjectType = %d\n",
                 Assert(govobj)->GetDataAsPlainString(), std23::to_underlying(govobj->GetObjectType()));
 
-    // Count the attempt before AddTrigger can reject it: MasternodeRateCheck allows any
-    // masternode without a rate-buffer entry, so a key whose triggers all fail AddTrigger
-    // would otherwise never be throttled.
-    MasternodeRateUpdate(*govobj);
-
     if (govobj->GetObjectType() == GovernanceObject::TRIGGER && !m_superblocks.AddTrigger(govobj, nCachedBlockHeight)) {
         LogPrint(BCLog::GOBJECT, "CGovernanceManager::AddGovernanceObject -- undo adding invalid trigger object: hash = %s\n", nHash.ToString());
         govobj->PrepareDeletion(GetTime<std::chrono::seconds>().count());
         return;
     }
+
+    // Count only triggers we keep. Counting rejected ones would let a masternode use up its
+    // allowance on chosen nodes alone, with triggers that are never relayed, and so decide
+    // which nodes can accept its later triggers.
+    MasternodeRateUpdate(*govobj);
 
     // Only objects we keep may be announced. Scheduling this before the AddTrigger
     // check would make us re-announce, and serve on GETDATA, a trigger we just

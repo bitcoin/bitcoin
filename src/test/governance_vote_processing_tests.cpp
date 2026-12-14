@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bls/bls.h>
+#include <chainparams.h>
 #include <consensus/amount.h>
 #include <evo/chainhelper.h>
 #include <evo/deterministicmns.h>
@@ -12,6 +13,7 @@
 #include <evo/specialtx.h>
 #include <governance/governance.h>
 #include <governance/object.h>
+#include <governance/superblock.h>
 #include <governance/vote.h>
 #include <index/txindex.h>
 #include <interfaces/chain.h>
@@ -93,8 +95,8 @@ struct GovernanceVoteSetup : public TestChainSetup {
     int64_t proposal_time{0};
     std::string proposal_payment_address;
 
-    explicit GovernanceVoteSetup(const char* dip3_params = "-dip3params=109:500") :
-        TestChainSetup(DIP3_ACTIVATION_HEIGHT - 2, CBaseChainParams::REGTEST, {dip3_params})
+    explicit GovernanceVoteSetup(const std::vector<const char*>& extra_args = {"-dip3params=109:500"}) :
+        TestChainSetup(DIP3_ACTIVATION_HEIGHT - 2, CBaseChainParams::REGTEST, extra_args)
     {
         // A failed BOOST_REQUIRE below throws, and a throwing constructor means no destructor runs.
         // Tear the globals down by hand so one broken invariant here doesn't leave a live tx index
@@ -239,7 +241,7 @@ BOOST_FIXTURE_TEST_SUITE(governance_vote_processing_tests, GovernanceVoteSetup)
 
 struct GovernanceReorgSetup : GovernanceVoteSetup {
     GovernanceReorgSetup() :
-        GovernanceVoteSetup("-dip3params=109:109")
+        GovernanceVoteSetup({"-dip3params=109:109"})
     {
     }
 };
@@ -645,34 +647,76 @@ BOOST_AUTO_TEST_CASE(legacy_governance_cache_is_discarded)
     BOOST_CHECK(saved.empty());
 }
 
-// MasternodeRateCheck allows a masternode that has no rate-buffer entry yet, and only accepted
-// triggers used to create one. A key whose triggers all fail AddTrigger was therefore never
-// throttled: every one cost a BLS verification and a mapErasedGovernanceObjects entry.
-BOOST_AUTO_TEST_CASE(failed_triggers_advance_the_masternode_rate_limit)
+//! Puts the first superblock within two cycles of the tip, so a trigger for it is live.
+struct GovernanceTriggerSetup : GovernanceVoteSetup {
+    static constexpr int SUPERBLOCK_HEIGHT{120};
+
+    GovernanceTriggerSetup() :
+        GovernanceVoteSetup({"-dip3params=109:500", "-budgetparams=240:1000:120"})
+    {
+        m_node.govman->UpdatedBlockTip(WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip()));
+    }
+
+    //! Different amounts give different payment lists from the same masternode at the same time.
+    CGovernanceObject MakeTrigger(int64_t creation_time, CAmount amount, int superblock_height = SUPERBLOCK_HEIGHT) const
+    {
+        const CGovernancePayment payment{DecodeDestination(proposal_payment_address), amount, uint256::ONE};
+        BOOST_REQUIRE(payment.IsValid());
+        const CSuperblock sb{superblock_height, {payment}};
+        CGovernanceObject govobj{uint256{}, /*revision=*/1, creation_time, uint256{}, sb.GetHexStrData()};
+        BOOST_REQUIRE(govobj.GetObjectType() == GovernanceObject::TRIGGER);
+        govobj.SetMasternodeOutpoint(mn_collateral);
+        govobj.SetSignature(mn_operator_key.Sign(govobj.GetSignatureHash(), /*specificLegacyScheme=*/false)
+                                .ToByteVector(/*specificLegacyScheme=*/false));
+        return govobj;
+    }
+
+    bool ProcessObject(CGovernanceObject& govobj)
+    {
+        return WITH_LOCK(::cs_main,
+                         return m_node.govman->ProcessObject(/*peer_str=*/"test-peer", govobj.GetHash(), govobj));
+    }
+};
+
+// A trigger that cannot be kept is turned away before its signature is checked or it is stored, so a
+// masternode key cannot make a node verify or store such triggers, and it does not use up the
+// masternode's trigger allowance. Such triggers are never relayed, so counting them would let a
+// masternode use up its allowance on chosen nodes alone and decide which nodes can accept its live
+// trigger. Data that cannot be read as a trigger is misbehaviour. A trigger that is not live can come
+// from an honest peer whose tip differs from ours, and nodes before v24.0.6 keep and relay triggers
+// for heights that cannot hold a superblock.
+BOOST_FIXTURE_TEST_CASE(rejected_triggers_are_not_verified_stored_or_counted, GovernanceTriggerSetup)
 {
     const int64_t now{GetTime()};
-    constexpr int attempts{12};
-    int stored{0};
-    for (int i = 0; i < attempts; ++i) {
-        CGovernanceObject govobj{MakeFailedTrigger(mn_collateral, mn_operator_key, now + i, /*salt=*/i)};
-        const uint256 hash{govobj.GetHash()};
-        // Rate rejection is not misbehaviour, so ProcessObject reports success either way.
-        WITH_LOCK(::cs_main, BOOST_CHECK(m_node.govman->ProcessObject(/*peer_str=*/"test-peer", hash, govobj)));
-        if (m_node.govman->HaveObjectForHash(hash)) {
-            ++stored;
-            BOOST_CHECK(Assert(m_node.govman->FindGovernanceObject(hash))->IsSetCachedDelete());
+    const int too_far_ahead_height{SUPERBLOCK_HEIGHT + 2 * Params().GetConsensus().nSuperblockCycle};
+    for (int i = 0; i < 2 * RATE_BUFFER_SIZE; ++i) {
+        for (const bool signed_trigger : {true, false}) {
+            CGovernanceObject malformed{MakeFailedTrigger(mn_collateral, mn_operator_key, now + i, /*salt=*/i)};
+            CGovernanceObject too_far_ahead{MakeTrigger(now + i, COIN, too_far_ahead_height)};
+            CGovernanceObject not_a_superblock_height{MakeTrigger(now + i, COIN, SUPERBLOCK_HEIGHT + 1)};
+            if (!signed_trigger) {
+                malformed.SetSignature({});
+                too_far_ahead.SetSignature({});
+                not_a_superblock_height.SetSignature({});
+            }
+            BOOST_CHECK(!ProcessObject(malformed));
+            BOOST_CHECK(!m_node.govman->HaveObjectForHash(malformed.GetHash()));
+            for (auto* not_live : {&too_far_ahead, &not_a_superblock_height}) {
+                BOOST_CHECK(ProcessObject(*not_live));
+                BOOST_CHECK(!m_node.govman->HaveObjectForHash(not_live->GetHash()));
+            }
         }
     }
 
-    // The rate is only computed over a full buffer, so the attempt that would fill it is the
-    // first one rated, and these timestamps are far too close together to pass.
-    BOOST_CHECK_EQUAL(stored, RATE_BUFFER_SIZE - 1);
-    BOOST_CHECK(m_node.govman->FetchRelayInventory().empty());
+    CGovernanceObject live{MakeTrigger(now, COIN)};
+    BOOST_CHECK(ProcessObject(live));
+    BOOST_CHECK(m_node.govman->HaveSyncableObjectForHash(live.GetHash()));
 }
 
-// Rate accounting now runs before AddTrigger, but scheduling the deferred re-announcement of a
-// trigger created close to the future-deviation limit must not: a trigger that AddTrigger rejected
-// would be announced, and served on GETDATA, once it aged past RELIABLE_PROPAGATION_TIME.
+// Scheduling the deferred re-announcement of a trigger created close to the future-deviation limit
+// must wait for AddTrigger: a trigger that AddTrigger rejected would otherwise be announced, and
+// served on GETDATA, once it aged past RELIABLE_PROPAGATION_TIME. ProcessObject turns such a trigger
+// away before this point, so add it the way a locally created object is added.
 BOOST_AUTO_TEST_CASE(failed_trigger_is_not_scheduled_for_deferred_relay)
 {
     const int64_t now{GetTime()};
@@ -680,7 +724,7 @@ BOOST_AUTO_TEST_CASE(failed_trigger_is_not_scheduled_for_deferred_relay)
     // i.e. 1h - 60s < offset <= 1h: accepted by MasternodeRateCheck, too new to propagate reliably.
     CGovernanceObject govobj{MakeFailedTrigger(mn_collateral, mn_operator_key, now + 3550, /*salt=*/0)};
     const uint256 hash{govobj.GetHash()};
-    WITH_LOCK(::cs_main, BOOST_CHECK(m_node.govman->ProcessObject(/*peer_str=*/"test-peer", hash, govobj)));
+    m_node.govman->AddGovernanceObject(govobj, /*peer_str=*/"test-peer");
     BOOST_REQUIRE(m_node.govman->HaveObjectForHash(hash));
     BOOST_CHECK(!m_node.govman->HaveSyncableObjectForHash(hash));
     BOOST_CHECK(m_node.govman->FetchRelayInventory().empty());
