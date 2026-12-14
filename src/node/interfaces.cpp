@@ -877,6 +877,15 @@ public:
     NodeContext& m_node;
 };
 
+bool CheckBlockValidity(ChainstateManager& chainman, const CBlock& block, const node::BlockCheckOptions& options, std::string& reason, std::string& debug)
+{
+    LOCK(chainman.GetMutex());
+    BlockValidationState state{TestBlockValidity(chainman.ActiveChainstate(), block, /*check_pow=*/options.check_pow, /*check_merkle_root=*/options.check_merkle_root)};
+    reason = state.GetRejectReason();
+    debug = state.GetDebugMessage();
+    return state.IsValid();
+}
+
 class BlockTemplateImpl : public BlockTemplate
 {
 public:
@@ -1020,11 +1029,7 @@ public:
 
     bool checkBlock(const CBlock& block, const node::BlockCheckOptions& options, std::string& reason, std::string& debug) override
     {
-        LOCK(chainman().GetMutex());
-        BlockValidationState state{TestBlockValidity(chainman().ActiveChainstate(), block, /*check_pow=*/options.check_pow, /*check_merkle_root=*/options.check_merkle_root)};
-        reason = state.GetRejectReason();
-        debug = state.GetDebugMessage();
-        return state.IsValid();
+        return CheckBlockValidity(chainman(), block, options, reason, debug);
     }
 
     bool submitBlock(const CBlock& block_in, std::string& reason, std::string& debug) override
