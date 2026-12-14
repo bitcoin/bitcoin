@@ -932,7 +932,11 @@ public:
 
     bool submitSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, std::string& reason, std::string& debug) override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
-        if (!coinbase) return false;
+        if (!coinbase) {
+            reason.clear();
+            debug.clear();
+            return false;
+        }
         std::shared_ptr<const CBlock> block;
         {
             LOCK(m_block_mutex);
@@ -940,6 +944,18 @@ public:
             block = std::make_shared<const CBlock>(m_block_template->block);
         }
         return block_template_manager().SubmitBlock(block, reason, debug);
+    }
+
+    bool checkSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, const node::BlockCheckOptions& options, std::string& reason, std::string& debug) override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
+    {
+        if (!coinbase) {
+            reason.clear();
+            debug.clear();
+            return false;
+        }
+        CBlock candidate{WITH_LOCK(m_block_mutex, return m_block_template->block)};
+        AddMerkleRootAndCoinbase(candidate, std::move(coinbase), version, timestamp, nonce);
+        return CheckBlockValidity(chainman(), candidate, options, reason, debug);
     }
 
     std::unique_ptr<BlockTemplate> waitNext(BlockWaitOptions options) override
@@ -966,6 +982,7 @@ public:
     const util::NotNullUniquePtr<CBlockTemplate> m_block_template;
 
     bool m_interrupt_wait{false};
+    ChainstateManager& chainman() { return *Assert(m_node.chainman); }
     node::BlockTemplateManager& block_template_manager() { return *Assert(m_node.block_template_manager); }
     const NodeContext& m_node;
 };

@@ -87,6 +87,47 @@ public:
      */
     virtual bool submitSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, std::string& reason, std::string& debug) = 0;
 
+    /**
+     * Validate a candidate solution against this template without mutating the
+     * template or submitting the block.
+     *
+     * @param[in] version version block header field
+     * @param[in] timestamp time block header field (unix timestamp)
+     * @param[in] nonce nonce block header field
+     * @param[in] coinbase complete coinbase transaction (including witness)
+     * @param[in] options verification options: the proof-of-work check can be
+     *                    skipped in order to pre-validate a custom coinbase
+     *                    before finding a valid proof-of-work.
+     * @param[out] reason failure reason (BIP22)
+     * @param[out] debug  more detailed rejection reason
+     *
+     * @note Unlike the submitblock RPC, this method does not call
+     *       UpdateUncommittedBlockStructures to add a missing coinbase witness
+     *       reserved value. Callers must provide a complete coinbase transaction,
+     *       including the witness when a witness commitment is present.
+     *
+     * @note For signets the challenge verification is skipped when check_pow is false.
+     *
+     * @note The transaction merkle root is always computed when assembling the
+     *       candidate block before acquiring cs_main. Setting
+     *       check_merkle_root to false skips CheckMerkleRoot() (both root
+     *       comparison and transaction merkle mutation detection,
+     *       bad-txns-duplicate); witness commitment verification still runs
+     *       separately. This shortcut is intended for preflighting a
+     *       node-built template rather than validating arbitrary block data.
+     *
+     * @note Acquires cs_main via TestBlockValidity(). Avoid calling this on
+     *       every low-difficulty share. Treat a passing result as a
+     *       point-in-time check for the given candidate (header fields and
+     *       coinbase), options, and active tip; re-check when any
+     *       validation-relevant input changes and discard cached results when
+     *       the tip changes.
+     *
+     * @returns whether the candidate block is valid (false with empty reason
+     *          and debug if coinbase is null)
+     */
+    virtual bool checkSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, const node::BlockCheckOptions& options, std::string& reason, std::string& debug) = 0;
+
     //! Deprecated older method preserved to return an explicit error for IPC
     //! clients using mining.capnp @7.
     [[noreturn]] virtual bool submitSolutionOld7(uint32_t, uint32_t, uint32_t, CTransactionRef)
