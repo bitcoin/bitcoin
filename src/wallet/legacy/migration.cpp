@@ -202,7 +202,7 @@ util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& conte
 
         {
             // Update flags with descriptors and disable private keys before loading
-            WalletBatch batch(*database);
+            WalletDatastore batch(*database);
             std::optional<uint64_t> flags = batch.ReadWalletFlags();
             if (!flags) {
                 flags.emplace(0);

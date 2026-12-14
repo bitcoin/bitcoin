@@ -650,7 +650,7 @@ public:
             return legacy_db->IsEncrypted();
         }
         if (!db) return false;
-        return WalletBatch(*db).IsEncrypted();
+        return WalletDatastore(*db).IsEncrypted();
     }
     std::string getWalletDir() override
     {
