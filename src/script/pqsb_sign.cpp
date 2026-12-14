@@ -602,12 +602,16 @@ std::optional<uint64_t> Sign(const SecretKey& key, const CKey& cosigner, CMutabl
         FastRandomContext rng;
         while (!done) {
             const auto midstates{signer.Prepare(options.output_nonce ? tx.vin[nIn].nSequence : RandomSequence(rng))};
+            // The locktimes of a batch are a random one and those that follow it. To draw every one of them takes
+            // a twentieth of the time of a search with the prefilter.
+            uint32_t next{static_cast<uint32_t>(rng.randbits(NONCE_LOCKTIME_BITS))};
+            const auto locktime{[&next] { return LOCKTIME_THRESHOLD + (next++ & ((uint32_t{1} << NONCE_LOCKTIME_BITS) - 1)); }};
             uint64_t batch{0};
             while (batch < BATCH && !done) {
                 if (lanes == 0) {
                     ++batch;
                     auto solution{options.output_nonce ? signer.Try(midstates, tx.nLockTime, rng.rand256()) :
-                                                         signer.Try(midstates, LOCKTIME_THRESHOLD + static_cast<uint32_t>(rng.randbits(NONCE_LOCKTIME_BITS)))};
+                                                         signer.Try(midstates, locktime())};
                     // Only the first thread with a solution gets to store it.
                     if (solution && !done.exchange(true)) signed_tx = std::move(solution);
                     continue;
@@ -615,8 +619,7 @@ std::optional<uint64_t> Sign(const SecretKey& key, const CKey& cosigner, CMutabl
                 // Nearly all nonces fail at the first position, which the prefilter finds out for several of them at once.
                 std::array<uint32_t, prefilter::MAX_LANES> locktimes;
                 std::array<bool, prefilter::MAX_LANES> may_solve;
-                // The nonces are drawn as without the prefilter: a random locktime for every one of them.
-                for (size_t i{0}; i < lanes; ++i) locktimes[i] = LOCKTIME_THRESHOLD + static_cast<uint32_t>(rng.randbits(NONCE_LOCKTIME_BITS));
+                for (size_t i{0}; i < lanes; ++i) locktimes[i] = locktime();
                 signer.Prefilter(midstates, std::span{locktimes}.first(lanes), std::span{may_solve}.first(lanes));
                 batch += lanes;
                 for (size_t i{0}; i < lanes; ++i) {
