@@ -58,8 +58,6 @@ const Num R_INVERSE{UintToArith256(uint256{"8eb3eaf183366f8dec875d3d1a86c367b75c
 constexpr uint32_t SIG_OVERHEAD{28};
 //! Number of nonces that a thread tries with one nSequence.
 constexpr uint64_t BATCH{1 << 14};
-//! Most by which twice the difference of the most significant limbs of two digests is off the prefix of the challenge.
-constexpr uint64_t FIRST_PREFIX_ERROR{2};
 
 Num FromBytes(std::span<const unsigned char> big_endian)
 {
@@ -98,20 +96,6 @@ Limbs ToLimbs(const uint256& digest)
     Limbs limbs;
     for (int i{0}; i < 4; ++i) limbs[i] = ReadBE64(digest.begin() + 24 - 8 * i);
     return limbs;
-}
-
-//! Most significant 64 bits of twice the difference of two digests modulo the order, give or take one.
-uint64_t ChallengePrefix(std::span<const uint64_t, 4> before, std::span<const uint64_t, 4> after)
-{
-    uint64_t limbs[4];
-    bool borrow{false};
-    for (int i{0}; i < 4; ++i) {
-        const uint64_t a{after[i]}, b{before[i]};
-        limbs[i] = SubtractLimb(a, b, borrow);
-        // Without a branch: the digests are random, so one would be mispredicted every other time.
-        borrow = static_cast<bool>(static_cast<int>(a < b) | (static_cast<int>(a == b) & static_cast<int>(borrow)));
-    }
-    return (limbs[3] & (std::numeric_limits<uint64_t>::max() >> 1)) << 1 | limbs[2] >> 63;
 }
 
 //! Product of two scalars that are not zero.
@@ -418,6 +402,25 @@ bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound)
     return static_cast<bool>(static_cast<int>(distance_above <= bound) | static_cast<int>(distance_below <= bound));
 }
 
+uint64_t ChallengePrefix(std::span<const uint64_t, 4> before, std::span<const uint64_t, 4> after)
+{
+    uint64_t limbs[4];
+    bool borrow{false};
+    for (int i{0}; i < 4; ++i) {
+        const uint64_t a{after[i]}, b{before[i]};
+        limbs[i] = SubtractLimb(a, b, borrow);
+        // Without a branch: the digests are random, so one would be mispredicted every other time.
+        borrow = static_cast<bool>(static_cast<int>(a < b) | (static_cast<int>(a == b) & static_cast<int>(borrow)));
+    }
+    return (limbs[3] & (std::numeric_limits<uint64_t>::max() >> 1)) << 1 | limbs[2] >> 63;
+}
+
+uint64_t FirstPrefix(uint64_t before, uint64_t after)
+{
+    const uint64_t difference{SubtractLimb(after, before, /*borrow=*/false)};
+    return (difference & (std::numeric_limits<uint64_t>::max() >> 1)) << 1;
+}
+
 SecureVector<uint64_t> NearBuckets(std::span<const uint64_t> points, uint64_t bound)
 {
     constexpr int SHIFT{64 - NEAR_BUCKET_BITS};
@@ -472,13 +475,10 @@ void Signer::Prefilter(const Midstates& midstates, std::span<const uint32_t> loc
     m_hasher->hash(midstates.tails[0], locktimes.data(), before.data());
     m_hasher->hash(midstates.tails[1], locktimes.data(), after.data());
     for (size_t i{0}; i < lanes; ++i) {
-        // Twice the difference of the most significant limbs alone is the prefix of the challenge up to
-        // FIRST_PREFIX_ERROR: the limbs below them take one from the difference or nothing, and give the lowest
-        // bit of its double. Its bucket tells about nearly every nonce that it does not solve the first position,
-        // so the limbs below and the search among the points are for the few that are left.
-        const uint64_t difference{SubtractLimb(after[4 * i + 3], before[4 * i + 3], /*borrow=*/false)};
-        const uint64_t approximate{(difference & (std::numeric_limits<uint64_t>::max() >> 1)) << 1};
-        may_solve[i] = InNearBuckets(m_first_buckets, approximate) &&
+        // The bucket of the prefix that the most significant limbs give tells about nearly every nonce that it does
+        // not solve the first position, so the limbs below and the search among the points are for the few that
+        // are left.
+        may_solve[i] = InNearBuckets(m_first_buckets, FirstPrefix(before[4 * i + 3], after[4 * i + 3])) &&
                        Near(0, ChallengePrefix(std::span{before}.subspan(4 * i).first<4>(), std::span{after}.subspan(4 * i).first<4>()));
     }
 }
