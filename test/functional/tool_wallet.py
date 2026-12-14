@@ -9,12 +9,9 @@ import stat
 import subprocess
 import textwrap
 
-from collections import OrderedDict
-
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
-    assert_greater_than,
     sha256sum_file,
 )
 
@@ -83,52 +80,10 @@ class ToolWalletTest(BitcoinTestFramework):
             Address Book: %d
         ''' % (wallet_name, keypool * output_types, transactions, imported_privs * 3 + address))
 
-    def read_dump(self, filename):
-        dump = OrderedDict()
-        with open(filename, "r") as f:
-            for row in f:
-                row = row.strip()
-                key, value = row.split(',')
-                dump[key] = value
-        return dump
-
     def assert_is_sqlite(self, filename):
         with open(filename, 'rb') as f:
             file_magic = f.read(16)
             assert_equal(file_magic, b'SQLite format 3\x00')
-
-    def write_dump(self, dump, filename, magic=None, skip_checksum=False):
-        if magic is None:
-            magic = "BITCOIN_CORE_WALLET_DUMP"
-        with open(filename, "w") as f:
-            row = ",".join([magic, dump[magic]]) + "\n"
-            f.write(row)
-            for k, v in dump.items():
-                if k == magic or k == "checksum":
-                    continue
-                row = ",".join([k, v]) + "\n"
-                f.write(row)
-            if not skip_checksum:
-                row = ",".join(["checksum", dump["checksum"]]) + "\n"
-                f.write(row)
-
-    def do_tool_createfromdump(self, wallet_name, dumpfile):
-        dumppath = self.nodes[0].datadir_path / dumpfile
-        rt_dumppath = self.nodes[0].datadir_path / "rt-{}.dump".format(wallet_name)
-
-        args = ["-wallet={}".format(wallet_name),
-                "-dumpfile={}".format(dumppath),
-                "-deprecated=createfromdump"]
-        args.append("createfromdump")
-
-        load_output = ""
-        self.assert_tool_output(load_output, *args)
-        assert (self.nodes[0].wallets_path / wallet_name).is_dir()
-
-        self.assert_tool_output("The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n", '-wallet={}'.format(wallet_name), '-dumpfile={}'.format(rt_dumppath), "-deprecated=dump", 'dump')
-
-        wallet_dat = self.nodes[0].wallets_path / wallet_name / "wallet.dat"
-        self.assert_is_sqlite(wallet_dat)
 
     def test_invalid_tool_commands_and_args(self):
         self.log.info('Testing that various invalid commands raise with specific error messages')
@@ -139,7 +94,6 @@ class ToolWalletTest(BitcoinTestFramework):
         self.assert_raises_tool_error('Error parsing command line arguments: Invalid parameter -foo', '-foo')
         self.assert_raises_tool_error('No method provided. Run `bitcoin-wallet -help` for valid methods.')
         self.assert_raises_tool_error('Wallet name must be provided when creating a new wallet.', 'create')
-        self.assert_raises_tool_error('Wallet name must be provided when creating a new wallet.', 'createfromdump')
         error = f"SQLiteDatabase: Unable to obtain an exclusive lock on the database, is it being used by another instance of {self.config['environment']['CLIENT_NAME']}?"
         self.assert_raises_tool_error(
             error,
@@ -251,99 +205,6 @@ class ToolWalletTest(BitcoinTestFramework):
         assert_equal(shasum_after, shasum_before)
         self.log.debug('Wallet file shasum unchanged\n')
 
-    def test_dump_createfromdump(self):
-        self.start_node(0)
-        self.nodes[0].createwallet("todump")
-        file_format = self.nodes[0].get_wallet_rpc("todump").getwalletinfo()["format"]
-        self.nodes[0].createwallet("todump2")
-        self.stop_node(0)
-
-        self.log.info('Checking dump arguments')
-        self.assert_raises_tool_error('No dump file provided. To use dump, -dumpfile=<filename> must be provided.', '-wallet=todump', "-deprecated=dump", 'dump')
-
-        self.log.info('Checking basic dump')
-        wallet_dump = self.nodes[0].datadir_path / "wallet.dump"
-        self.assert_tool_output('The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n', '-wallet=todump', '-dumpfile={}'.format(wallet_dump), "-deprecated=dump", 'dump')
-
-        dump_data = self.read_dump(wallet_dump)
-        orig_dump = dump_data.copy()
-        # Check the dump magic
-        assert_equal(dump_data['BITCOIN_CORE_WALLET_DUMP'], '1')
-        # Check the file format
-        assert_equal(dump_data["format"], file_format)
-
-        self.log.info('Checking that a dumpfile cannot be overwritten')
-        self.assert_raises_tool_error('File {} already exists. If you are sure this is what you want, move it out of the way first.'.format(wallet_dump),  '-wallet=todump2', '-dumpfile={}'.format(wallet_dump), "-deprecated=dump", 'dump')
-
-        if os.name == 'posix':
-            self.log.info('Checking that incomplete dumps fail and are removed')
-
-            def limit_dump_size():
-                import resource
-                import signal
-                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-                resource.setrlimit(resource.RLIMIT_FSIZE, (512, 512))
-
-            limited_dump = self.nodes[0].datadir_path / "wallet-limited.dump"
-            p = self.bitcoin_wallet_process('-wallet=todump', '-dumpfile={}'.format(limited_dump), "-deprecated=dump", 'dump', preexec_fn=limit_dump_size)
-            stdout, stderr = p.communicate()
-            assert_equal(stdout, '')
-            assert_equal(p.poll(), 1)
-            assert "Unable to write complete dump file {}.".format(limited_dump) in stderr.strip()
-            assert not limited_dump.exists()
-
-        self.log.info('Checking createfromdump arguments')
-        self.assert_raises_tool_error('No dump file provided. To use createfromdump, -dumpfile=<filename> must be provided.', '-wallet=todump', "-deprecated=createfromdump", 'createfromdump')
-        non_exist_dump = self.nodes[0].datadir_path / "wallet.nodump"
-        self.assert_raises_tool_error('Dump file {} does not exist.'.format(non_exist_dump), '-wallet=todump', '-dumpfile={}'.format(non_exist_dump), "-deprecated=createfromdump", 'createfromdump')
-        wallet_path = self.nodes[0].wallets_path / "todump2"
-        self.assert_raises_tool_error('Failed to create database path \'{}\'. Database already exists.'.format(wallet_path), '-wallet=todump2', '-dumpfile={}'.format(wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-        self.assert_raises_tool_error("Invalid parameter -descriptors", '-descriptors', '-wallet=todump2', '-dumpfile={}'.format(wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-
-        self.log.info('Checking createfromdump')
-        self.do_tool_createfromdump("load", "wallet.dump")
-
-        self.log.info('Checking createfromdump handling of magic and versions')
-        bad_ver_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_ver1.dump"
-        dump_data["BITCOIN_CORE_WALLET_DUMP"] = "0"
-        self.write_dump(dump_data, bad_ver_wallet_dump)
-        self.assert_raises_tool_error('Error: Dumpfile version is not supported. This version of bitcoin-wallet only supports version 1 dumpfiles. Got dumpfile with version 0', '-wallet=badload', '-dumpfile={}'.format(bad_ver_wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-        assert not (self.nodes[0].wallets_path / "badload").is_dir()
-        bad_ver_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_ver2.dump"
-        dump_data["BITCOIN_CORE_WALLET_DUMP"] = "2"
-        self.write_dump(dump_data, bad_ver_wallet_dump)
-        self.assert_raises_tool_error('Error: Dumpfile version is not supported. This version of bitcoin-wallet only supports version 1 dumpfiles. Got dumpfile with version 2', '-wallet=badload', '-dumpfile={}'.format(bad_ver_wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-        assert not (self.nodes[0].wallets_path / "badload").is_dir()
-        bad_magic_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_magic.dump"
-        del dump_data["BITCOIN_CORE_WALLET_DUMP"]
-        dump_data["not_the_right_magic"] = "1"
-        self.write_dump(dump_data, bad_magic_wallet_dump, "not_the_right_magic")
-        self.assert_raises_tool_error('Error: Dumpfile identifier record is incorrect. Got "not_the_right_magic", expected "BITCOIN_CORE_WALLET_DUMP".', '-wallet=badload', '-dumpfile={}'.format(bad_magic_wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-        assert not (self.nodes[0].wallets_path / "badload").is_dir()
-
-        self.log.info('Checking createfromdump handling of checksums')
-        bad_sum_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_sum1.dump"
-        dump_data = orig_dump.copy()
-        checksum = dump_data["checksum"]
-        dump_data["checksum"] = "1" * 64
-        self.write_dump(dump_data, bad_sum_wallet_dump)
-        self.assert_raises_tool_error('Error: Dumpfile checksum does not match. Computed {}, expected {}'.format(checksum, "1" * 64), '-wallet=bad', '-dumpfile={}'.format(bad_sum_wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-        assert not (self.nodes[0].wallets_path / "badload").is_dir()
-        bad_sum_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_sum2.dump"
-        del dump_data["checksum"]
-        self.write_dump(dump_data, bad_sum_wallet_dump, skip_checksum=True)
-        self.assert_raises_tool_error('Error: Missing checksum', '-wallet=badload', '-dumpfile={}'.format(bad_sum_wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-        assert not (self.nodes[0].wallets_path / "badload").is_dir()
-        bad_sum_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_sum3.dump"
-        dump_data["checksum"] = "2" * 10
-        self.write_dump(dump_data, bad_sum_wallet_dump)
-        self.assert_raises_tool_error('Error: Checksum is not the correct size', '-wallet=badload', '-dumpfile={}'.format(bad_sum_wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-        assert not (self.nodes[0].wallets_path / "badload").is_dir()
-        dump_data["checksum"] = "3" * 66
-        self.write_dump(dump_data, bad_sum_wallet_dump)
-        self.assert_raises_tool_error('Error: Checksum is not the correct size', '-wallet=badload', '-dumpfile={}'.format(bad_sum_wallet_dump), "-deprecated=createfromdump", 'createfromdump')
-        assert not (self.nodes[0].wallets_path / "badload").is_dir()
-
     def test_chainless_conflicts(self):
         self.log.info("Test wallet tool when wallet contains conflicting transactions")
         self.restart_node(0)
@@ -401,42 +262,6 @@ class ToolWalletTest(BitcoinTestFramework):
         ''')
         self.assert_tool_output(expected_output, "-wallet=conflicts", "info")
 
-    def test_dump_very_large_records(self):
-        self.log.info("Test that wallets with large records are successfully dumped")
-
-        self.start_node(0)
-        self.nodes[0].createwallet("bigrecords")
-        wallet = self.nodes[0].get_wallet_rpc("bigrecords")
-
-        # Both BDB and sqlite have maximum page sizes of 65536 bytes, with defaults of 4096
-        # When a record exceeds some size threshold, both BDB and SQLite will store the data
-        # in one or more overflow pages. We want to make sure that our tooling can dump such
-        # records, even when they span multiple pages. To make a large record, we just need
-        # to make a very big transaction.
-        self.generate(self.nodes[0], 101)
-        def_wallet = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
-        outputs = {}
-        for i in range(500):
-            outputs[wallet.getnewaddress(address_type="p2sh-segwit")] = 0.01
-        def_wallet.sendmany(amounts=outputs)
-        self.generate(self.nodes[0], 1)
-        send_res = wallet.sendall([def_wallet.getnewaddress()])
-        self.generate(self.nodes[0], 1)
-        assert_equal(send_res["complete"], True)
-        tx = wallet.gettransaction(txid=send_res["txid"], verbose=True)
-        assert_greater_than(tx["decoded"]["size"], 70000)
-
-        self.stop_node(0)
-
-        wallet_dump = self.nodes[0].datadir_path / "bigrecords.dump"
-        self.assert_tool_output("The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n", "-wallet=bigrecords", f"-dumpfile={wallet_dump}", "-deprecated=dump", "dump")
-        dump = self.read_dump(wallet_dump)
-        for k,v in dump.items():
-            if tx["hex"] in v:
-                break
-        else:
-            assert False, "Big transaction was not found in wallet dump"
-
     def test_no_create_legacy(self):
         self.log.info("Test that legacy wallets cannot be created")
 
@@ -444,21 +269,12 @@ class ToolWalletTest(BitcoinTestFramework):
         assert not (self.nodes[0].wallets_path / "legacy").exists()
         self.assert_raises_tool_error("Invalid parameter -descriptors", "-wallet=legacy", "-descriptors=false", "create")
         assert not (self.nodes[0].wallets_path / "legacy").exists()
-        self.assert_raises_tool_error("The -dumpfile option cannot be used with the 'create' command.", "-wallet=legacy", "-dumpfile=wallet.dump", "create")
 
     def test_no_create_unnamed(self):
         self.log.info("Test that unnamed (default) wallets cannot be created")
 
         self.assert_raises_tool_error("Wallet name cannot be empty", "-wallet=", "create")
         assert not (self.nodes[0].wallets_path / "wallet.dat").exists()
-
-        self.assert_raises_tool_error("Wallet name cannot be empty", "-wallet=", "-dumpfile=wallet.dump", "-deprecated=createfromdump", "createfromdump")
-        assert not (self.nodes[0].wallets_path / "wallet.dat").exists()
-
-    def test_dump_createfromdump_deprecation(self):
-        self.log.info("Test that dump and createfromdump emit deprecation errors")
-        self.assert_raises_tool_error("The 'dump' command is deprecated and will be removed in a future version. Use -deprecated=dump to use this command", "dump")
-        self.assert_raises_tool_error("The 'createfromdump' command is deprecated and will be removed in a future version. Use -deprecated=createfromdump to use this command", "-wallet=deprecated", "createfromdump")
 
     def run_test(self):
         self.wallet_path = self.nodes[0].wallets_path / self.default_wallet_name / self.wallet_data_filename
@@ -468,12 +284,9 @@ class ToolWalletTest(BitcoinTestFramework):
         self.test_tool_wallet_info_after_transaction()
         self.test_tool_wallet_create_on_existing_wallet()
         self.test_getwalletinfo_on_different_wallet()
-        self.test_dump_createfromdump()
         self.test_chainless_conflicts()
-        self.test_dump_very_large_records()
         self.test_no_create_legacy()
         self.test_no_create_unnamed()
-        self.test_dump_createfromdump_deprecation()
 
 
 if __name__ == '__main__':

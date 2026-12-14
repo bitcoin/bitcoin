@@ -8,7 +8,6 @@
 #include <util/check.h>
 #include <util/fs.h>
 #include <util/translation.h>
-#include <wallet/dump.h>
 #include <wallet/wallet.h>
 #include <wallet/walletutil.h>
 
@@ -91,12 +90,6 @@ static void WalletShowInfo(CWallet* wallet_instance)
     tfm::format(std::cout, "Address Book: %zu\n", wallet_instance->m_address_book.size());
 }
 
-static bool IsDeprecatedCommandEnabled(const std::string& command)
-{
-    const std::vector<std::string> enabled_commands = gArgs.GetArgs("-deprecated");
-    return find(enabled_commands.begin(), enabled_commands.end(), command) != enabled_commands.end();
-}
-
 bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
 {
     {
@@ -106,7 +99,7 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
             return false;
         }
     }
-    if ((command == "create" || command == "createfromdump") && !args.IsArgSet("-wallet")) {
+    if (command == "create" && !args.IsArgSet("-wallet")) {
         tfm::format(std::cerr, "Wallet name must be provided when creating a new wallet.\n");
         return false;
     }
@@ -141,47 +134,6 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
         if (!wallet_instance) return false;
         WalletShowInfo(wallet_instance.get());
         wallet_instance->Close();
-    } else if (command == "dump") {
-        if (!IsDeprecatedCommandEnabled(command)) {
-            tfm::format(std::cerr, "The 'dump' command is deprecated and will be removed in a future version. Use -deprecated=dump to use this command\n");
-            return false;
-        }
-
-        DatabaseOptions options;
-        ReadDatabaseArgs(args, options);
-        options.require_existing = true;
-        DatabaseStatus status;
-
-        if (IsBDBFile(BDBDataFile(path))) {
-            options.require_format = DatabaseFormat::BERKELEY_RO;
-        }
-
-        bilingual_str error;
-        std::unique_ptr<WalletDatabase> database = MakeDatabase(path, options, status, error);
-        if (!database) {
-            tfm::format(std::cerr, "%s\n", error.original);
-            return false;
-        }
-
-        bool ret = DumpWallet(args, *database, error);
-        if (!ret && !error.empty()) {
-            tfm::format(std::cerr, "%s\n", error.original);
-            return ret;
-        }
-        tfm::format(std::cout, "The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n");
-        return ret;
-    } else if (command == "createfromdump") {
-        if (!IsDeprecatedCommandEnabled(command)) {
-            tfm::format(std::cerr, "The 'createfromdump' command is deprecated and will be removed in a future version. Use -deprecated=createfromdump to use this command\n");
-            return false;
-        }
-
-        bilingual_str error;
-        bool ret = CreateFromDump(args, name, path, error);
-        if (!ret && !error.empty()) {
-            tfm::format(std::cerr, "%s\n", error.original);
-        }
-        return ret;
     } else {
         tfm::format(std::cerr, "Invalid command: %s\n", command);
         return false;
