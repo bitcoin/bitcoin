@@ -38,6 +38,9 @@ private:
 private:
     struct FundingTriggerVote {
         uint256 hash;
+        //! The payment list we support. CreateSuperblockCandidate returns nothing once we voted YES,
+        //! so this is what other triggers are compared to.
+        uint256 data_hash;
         int superblock_height{0};
     };
     std::optional<FundingTriggerVote> votedFundingYesTrigger{std::nullopt};

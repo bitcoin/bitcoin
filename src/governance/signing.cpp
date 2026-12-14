@@ -194,6 +194,7 @@ void GovernanceSigner::VoteGovernanceTriggers(const std::optional<const CGoverna
         assert(!votedFundingYesTrigger.has_value());
         // Vote YES-FUNDING for the trigger we like, unless we already did
         const uint256 gov_sb_hash = trigger_opt.value().GetHash();
+        const uint256 gov_sb_data_hash = trigger_opt.value().GetDataHash();
         bool voted_already{false};
         if (vote_rec_t voteRecord; trigger_opt.value().GetCurrentMNVotes(m_mn_activeman.GetOutPoint(), voteRecord)) {
             const auto& strFunc = __func__;
@@ -201,7 +202,8 @@ void GovernanceSigner::VoteGovernanceTriggers(const std::optional<const CGoverna
             voted_already = std::ranges::any_of(voteRecord.mapInstances, [&](const auto& voteInstancePair) {
                 if (voteInstancePair.first == VOTE_SIGNAL_FUNDING) {
                     if (voteInstancePair.second.eOutcome == VOTE_OUTCOME_YES) {
-                        votedFundingYesTrigger = FundingTriggerVote{gov_sb_hash, superblock_height.value()};
+                        votedFundingYesTrigger = FundingTriggerVote{gov_sb_hash, gov_sb_data_hash,
+                                                                    superblock_height.value()};
                     }
                     LogPrint(BCLog::GOBJECT, /* Continued */
                              "%s -- Not voting YES-FUNDING for trigger:%s, we voted %s for it already\n", strFunc,
@@ -217,7 +219,7 @@ void GovernanceSigner::VoteGovernanceTriggers(const std::optional<const CGoverna
             if (VoteFundingTrigger(gov_sb_hash, VOTE_OUTCOME_YES)) {
                 LogPrint(BCLog::GOBJECT, "%s -- Voting YES-FUNDING for new trigger:%s success\n", __func__,
                          gov_sb_hash.ToString());
-                votedFundingYesTrigger = FundingTriggerVote{gov_sb_hash, superblock_height.value()};
+                votedFundingYesTrigger = FundingTriggerVote{gov_sb_hash, gov_sb_data_hash, superblock_height.value()};
             } else {
                 LogPrint(BCLog::GOBJECT, "%s -- Voting YES-FUNDING for new trigger:%s failed\n", __func__,
                          gov_sb_hash.ToString());
@@ -234,7 +236,8 @@ void GovernanceSigner::VoteGovernanceTriggers(const std::optional<const CGoverna
         return;
     }
 
-    // Vote NO-FUNDING for the rest of the active triggers
+    // Vote NO-FUNDING for the rest of the active triggers, but YES-FUNDING for any other trigger with the
+    // payments we support: nodes that never accepted the trigger we voted for may fund one of those.
     const auto activeTriggers = m_superblocks.GetActiveTriggers();
     for (const auto& trigger : activeTriggers) {
         auto govobj = m_govman.FindGovernanceObject(trigger->GetGovernanceObjHash());
@@ -278,12 +281,18 @@ void GovernanceSigner::VoteGovernanceTriggers(const std::optional<const CGoverna
                 continue;
             }
         }
-        if (!VoteFundingTrigger(trigger_hash, VOTE_OUTCOME_NO)) {
-            LogPrint(BCLog::GOBJECT, "%s -- Voting NO-FUNDING for trigger:%s failed\n", __func__, trigger_hash.ToString());
+        const bool supported{votedFundingYesTrigger.has_value() &&
+                             govobj->GetDataHash() == votedFundingYesTrigger->data_hash};
+        const vote_outcome_enum_t outcome{supported ? VOTE_OUTCOME_YES : VOTE_OUTCOME_NO};
+        const char* outcome_str{supported ? "YES" : "NO"};
+        if (!VoteFundingTrigger(trigger_hash, outcome)) {
+            LogPrint(BCLog::GOBJECT, "%s -- Voting %s-FUNDING for trigger:%s failed\n", __func__, outcome_str,
+                     trigger_hash.ToString());
             // failing here is ok-ish
             continue;
         }
-        LogPrint(BCLog::GOBJECT, "%s -- Voting NO-FUNDING for trigger:%s success\n", __func__, trigger_hash.ToString());
+        LogPrint(BCLog::GOBJECT, "%s -- Voting %s-FUNDING for trigger:%s success\n", __func__, outcome_str,
+                 trigger_hash.ToString());
     }
 }
 
