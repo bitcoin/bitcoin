@@ -63,6 +63,28 @@ bool Verify(const CMutableTransaction& mtx, const CTxOut& spent)
     return VerifyScript(tx.vin[0].scriptSig, spent.scriptPubKey, &tx.vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS,
                         TransactionSignatureChecker(&tx, 0, spent.nValue, txdata, MissingDataBehavior::ASSERT_FAIL));
 }
+
+//! A digest as limbs, the least significant first. Limbs at the ends of their range make every case of a borrow.
+std::array<uint64_t, 4> RandomLimbs(FastRandomContext& rng)
+{
+    std::array<uint64_t, 4> limbs;
+    for (uint64_t& limb : limbs) limb = rng.randbool() ? rng.rand64() : rng.randbool() ? 0 : std::numeric_limits<uint64_t>::max();
+    return limbs;
+}
+
+arith_uint256 ToNum(const std::array<uint64_t, 4>& limbs)
+{
+    arith_uint256 num;
+    for (const uint64_t limb : limbs | std::views::reverse) num = (num << 64) | arith_uint256{limb};
+    return num;
+}
+
+//! Distance of two values modulo 2^64, by operations that do not wrap around.
+uint64_t Apart(uint64_t a, uint64_t b)
+{
+    const uint64_t apart{a >= b ? a - b : b - a};
+    return apart == 0 ? 0 : std::min(apart, std::numeric_limits<uint64_t>::max() - apart + 1);
+}
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqsb_tests, BasicTestingSetup)
@@ -436,6 +458,45 @@ BOOST_AUTO_TEST_CASE(near_buckets)
     BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 1>{MAX - 100}, 200)), 2);
     BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 0>{}, MAX)), 0);
     BOOST_CHECK_EQUAL(count(pqsb::NearBuckets(std::array<uint64_t, 1>{0}, MAX)), 1 << pqsb::NEAR_BUCKET_BITS);
+}
+
+BOOST_AUTO_TEST_CASE(first_prefix)
+{
+    // The most significant limbs of two digests give the prefix of their challenge up to FIRST_PREFIX_ERROR, and
+    // that far off it they get.
+    uint64_t most{0};
+    for (int i{0}; i < 10'000; ++i) {
+        const auto before{RandomLimbs(m_rng)}, after{RandomLimbs(m_rng)};
+        const uint64_t prefix{(((ToNum(after) - ToNum(before)) << 1) >> 192).GetLow64()};
+        const uint64_t distance{Apart(prefix, pqsb::FirstPrefix(before[3], after[3]))};
+        BOOST_CHECK_LE(distance, pqsb::FIRST_PREFIX_ERROR);
+        most = std::max(most, distance);
+    }
+    BOOST_CHECK_EQUAL(most, pqsb::FIRST_PREFIX_ERROR);
+}
+
+BOOST_AUTO_TEST_CASE(challenge_prefix)
+{
+    // The limbs of two digests give the prefix of their challenge, which is reduced modulo the order of the group,
+    // up to one. Some digests are larger than the order, and some differences are close to zero.
+    const arith_uint256 order{UintToArith256(uint256{"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"})};
+    const auto scalar{[&](const std::array<uint64_t, 4>& limbs) {
+        const arith_uint256 num{ToNum(limbs)};
+        return num >= order ? arith_uint256{num - order} : num;
+    }};
+    uint64_t most{0};
+    for (int i{0}; i < 10'000; ++i) {
+        const auto before{RandomLimbs(m_rng)};
+        auto after{RandomLimbs(m_rng)};
+        if (m_rng.randrange(8) == 0) after = {before[0] ^ m_rng.randrange(4), before[1], before[2], before[3]};
+        const arith_uint256 a{scalar(after)}, b{scalar(before)};
+        const arith_uint256 difference{a >= b ? a - b : order - (b - a)};
+        const arith_uint256 challenge{difference >= order - difference ? difference - (order - difference) : difference + difference};
+        const uint64_t distance{Apart((challenge >> 192).GetLow64(), pqsb::ChallengePrefix(before, after))};
+        BOOST_CHECK_LE(distance, 1U);
+        most = std::max(most, distance);
+    }
+    BOOST_CHECK_EQUAL(most, 1U);
 }
 
 BOOST_AUTO_TEST_CASE(prefilter_first_position)

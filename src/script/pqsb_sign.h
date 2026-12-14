@@ -76,6 +76,18 @@ uint64_t CountArrangements(const Params& params, std::span<const uint32_t> opene
 //! values are written without branches, because a branch predictor cannot guess them. This is not constant time.
 bool NearAny(std::span<const uint64_t> sorted, uint64_t value, uint64_t bound);
 
+//! Most significant 64 bits of twice the difference of two digests modulo the order of the group, the prefix of
+//! their challenge, give or take one. A digest is four limbs of 64 bits, the least significant first.
+uint64_t ChallengePrefix(std::span<const uint64_t, 4> before, std::span<const uint64_t, 4> after);
+
+//! Most by which FirstPrefix is off the prefix of a challenge.
+inline constexpr uint64_t FIRST_PREFIX_ERROR{2};
+
+//! Most significant 64 bits of twice the difference of two digests modulo 2^256, the prefix of their challenge,
+//! from the most significant limbs of the digests alone. It is off by at most FIRST_PREFIX_ERROR: the limbs below
+//! take one from the difference or nothing, and give the lowest bit of its double.
+uint64_t FirstPrefix(uint64_t before, uint64_t after);
+
 //! Number of the most significant bits of a value that give its bucket.
 inline constexpr int NEAR_BUCKET_BITS{16};
 
