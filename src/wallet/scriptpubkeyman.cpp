@@ -2463,8 +2463,12 @@ std::vector<WalletDestination> DescriptorScriptPubKeyMan::MarkUnusedAddresses(Wa
                 result.push_back({dest, std::nullopt});
                 m_wallet_descriptor.next_index++;
             }
+            // Store the advanced index, the top-up below runs only when the keypool is short
+            batch.WriteDescriptor(GetID(), m_wallet_descriptor);
         }
-        if (!TopUp()) {
+        // A new address taken from the keypool also leaves it short
+        const int64_t keypool_size{std::max(gArgs.GetIntArg("-keypool", DEFAULT_KEYPOOL_SIZE), int64_t{1})};
+        if (m_wallet_descriptor.descriptor->IsRange() && m_wallet_descriptor.range_end - m_wallet_descriptor.next_index < keypool_size && !TopUp()) {
             WalletLogPrintf("%s: Topping up keypool failed (locked wallet)\n", __func__);
         }
     }
