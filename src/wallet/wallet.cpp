@@ -438,8 +438,15 @@ CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_
     : m_chain(chain),
       m_scanner(std::make_unique<ChainScanner>(*this)),
       m_name(name),
-      m_database(std::move(database)),
-      m_datastore(std::make_unique<WalletDatastore>(*m_database))
+      m_datastore(std::make_unique<WalletDatastore>(std::move(database)))
+{
+}
+
+CWallet::CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatastore> datastore)
+    : m_chain(chain),
+      m_scanner(std::make_unique<ChainScanner>(*this)),
+      m_name(name),
+      m_datastore(std::move(datastore))
 {
 }
 
@@ -2081,7 +2088,7 @@ DBErrors CWallet::PopulateWalletFromDB(bilingual_str& error, std::vector<bilingu
         assert(m_internal_spk_managers.empty());
     }
 
-    const auto wallet_file = m_database->Filename();
+    const auto wallet_file = GetDatastore().Filename();
     switch (nLoadWalletRet) {
     case DBErrors::LOAD_OK:
         break;
@@ -2780,13 +2787,13 @@ std::shared_ptr<CWallet> CWallet::CreateNew(WalletContext& context, const std::s
     return walletInstance;
 }
 
-std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, bilingual_str& error, std::vector<bilingual_str>& warnings)
+std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatastore> datastore, bilingual_str& error, std::vector<bilingual_str>& warnings)
 {
     interfaces::Chain* chain = context.chain;
-    const std::string& walletFile = database->Filename();
+    const std::string& walletFile = datastore->Filename();
 
     const auto start{SteadyClock::now()};
-    std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(database)), FlushAndDeleteWallet);
+    std::shared_ptr<CWallet> walletInstance(new CWallet(chain, name, std::move(datastore)), FlushAndDeleteWallet);
 
     if (!LoadWalletArgs(walletInstance, context, error, warnings)) {
         return nullptr;
@@ -2823,6 +2830,11 @@ std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std
     return walletInstance;
 }
 
+std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, bilingual_str& error, std::vector<bilingual_str>& warnings)
+{
+    std::unique_ptr<WalletDatastore> datastore = std::make_unique<WalletDatastore>(std::move(database));
+    return CWallet::LoadExisting(context, name, std::move(datastore), error, warnings);
+}
 
 bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interfaces::Chain& chain, const bool rescan_required, bilingual_str& error, std::vector<bilingual_str>& warnings)
 {

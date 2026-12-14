@@ -419,7 +419,6 @@ protected:
     std::string m_name;
 
     /** Internal database handle. */
-    std::unique_ptr<WalletDatabase> m_database;
     std::unique_ptr<WalletDatastore> m_datastore;
 
     std::map<OutputType, ScriptPubKeyMan*> m_external_spk_managers;
@@ -459,6 +458,7 @@ public:
 
     /** Construct wallet with specified name and database implementation. */
     CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database);
+    CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatastore> datastore);
     ~CWallet();
 
     bool IsLocked() const override;
@@ -854,6 +854,7 @@ public:
 
     /* Initializes, loads, and returns a CWallet from an existing wallet; returns a null pointer in case of an error */
     static std::shared_ptr<CWallet> LoadExisting(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, bilingual_str& error, std::vector<bilingual_str>& warnings);
+    static std::shared_ptr<CWallet> LoadExisting(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatastore> datastore, bilingual_str& error, std::vector<bilingual_str>& warnings);
 
     /**
      * Wallet post-init setup

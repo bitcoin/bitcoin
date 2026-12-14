@@ -51,37 +51,35 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_descriptors, TestingSetup)
 {
     bilingual_str _error;
     std::vector<bilingual_str> _warnings;
-    std::unique_ptr<WalletDatabase> database = CreateMockableWalletDatabase();
+    std::unique_ptr<WalletDatastore> datastore = std::make_unique<WalletDatastore>(CreateMockableWalletDatabase());
     {
         // Write unknown active descriptor
-        WalletDatastore batch(*database);
         std::string unknown_desc = "trx(tpubD6NzVbkrYhZ4Y4S7m6Y5s9GD8FqEMBy56AGphZXuagajudVZEnYyBahZMgHNCTJc2at82YX6s8JiL1Lohu5A3v1Ur76qguNH4QVQ7qYrBQx/86'/1'/0'/0/*)#8pn8tzdt";
         WalletDescriptor wallet_descriptor(std::make_shared<DummyDescriptor>(unknown_desc), 0, 0, 0, 0);
-        BOOST_CHECK(batch.WriteDescriptor(uint256(), wallet_descriptor));
-        BOOST_CHECK(batch.WriteActiveScriptPubKeyMan(static_cast<uint8_t>(OutputType::UNKNOWN), uint256(), false));
+        BOOST_CHECK(datastore->WriteDescriptor(uint256(), wallet_descriptor));
+        BOOST_CHECK(datastore->WriteActiveScriptPubKeyMan(static_cast<uint8_t>(OutputType::UNKNOWN), uint256(), false));
     }
 
     {
         // Now try to load the wallet and verify the error.
-        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(datastore)));
         BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(_error, _warnings), DBErrors::UNKNOWN_DESCRIPTOR);
     }
 
     // Test 2
     // Now write a valid descriptor with a different ID which must be accepted
-    database = CreateMockableWalletDatabase();
+    datastore = std::make_unique<WalletDatastore>(CreateMockableWalletDatabase());
 
     {
         // Write valid descriptor with arbitrary ID
-        WalletDatastore batch(*database);
         std::string desc = "wpkh([d34db33f/84h/0h/0h]xpub6DJ2dNUysrn5Vt36jH2KLBT2i1auw1tTSSomg8PhqNiUtx8QX2SvC9nrHu81fT41fvDUnhMjEzQgXnQjKEu3oaqMSzhSrHMxyyoEAmUHQbY/0/*)#cjjspncu";
         WalletDescriptor wallet_descriptor(std::make_shared<DummyDescriptor>(desc), 0, 0, 0, 0);
-        BOOST_CHECK(batch.WriteDescriptor(uint256::ONE, wallet_descriptor));
+        BOOST_CHECK(datastore->WriteDescriptor(uint256::ONE, wallet_descriptor));
     }
 
     {
         // Now try to load the wallet and verify the result.
-        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(datastore)));
         BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(_error, _warnings), DBErrors::LOAD_OK);
     }
 }
@@ -102,29 +100,28 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_descriptor_cache_invalid_xpub_size, TestingS
     const uint256 desc_id = CompatDescriptorHash(*descriptor);
 
     auto make_db_with_short_cache_xpub = [&](const std::string& cache_type) {
-        std::unique_ptr<WalletDatabase> database = CreateMockableWalletDatabase();
+        std::unique_ptr<WalletDatastore> datastore = std::make_unique<WalletDatastore>(CreateMockableWalletDatabase());
         {
-            WalletDatastore batch(*database);
             WalletDescriptor wallet_descriptor(descriptor, 0, 0, 0, 0);
-            BOOST_CHECK(batch.WriteDescriptor(desc_id, wallet_descriptor));
+            BOOST_CHECK(datastore->WriteDescriptor(desc_id, wallet_descriptor));
         }
         const std::vector<unsigned char> short_xpub(BIP32_EXTKEY_SIZE - 1, 0);
-        std::unique_ptr<DatabaseBatch> raw = database->MakeBatch();
+        std::unique_ptr<DatabaseBatch> raw = datastore->GetDatabase().MakeBatch();
         BOOST_CHECK(raw->Write(std::make_pair(std::make_pair(cache_type, desc_id), uint32_t{0}), short_xpub));
-        return database;
+        return datastore;
     };
 
     {
-        std::unique_ptr<WalletDatabase> database = make_db_with_short_cache_xpub("walletdescriptorcache");
+        std::unique_ptr<WalletDatastore> datastore = make_db_with_short_cache_xpub("walletdescriptorcache");
         ASSERT_DEBUG_LOG("descriptor cache xpub has invalid size");
-        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(datastore)));
         BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(error, warnings), DBErrors::CORRUPT);
     }
 
     {
-        std::unique_ptr<WalletDatabase> database = make_db_with_short_cache_xpub("walletdescriptorlhcache");
+        std::unique_ptr<WalletDatastore> datastore = make_db_with_short_cache_xpub("walletdescriptorlhcache");
         ASSERT_DEBUG_LOG("descriptor last hardened cache xpub has invalid size");
-        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(datastore)));
         BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(error, warnings), DBErrors::CORRUPT);
     }
 }

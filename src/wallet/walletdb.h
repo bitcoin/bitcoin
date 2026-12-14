@@ -159,12 +159,12 @@ struct DbTxnListener
 class WalletDatastore
 {
 private:
-    WalletDatabase& m_database;
+    std::unique_ptr<WalletDatabase> m_database;
 
 public:
-    explicit WalletDatastore(WalletDatabase &database) :
-        m_database(database),
-        m_batch(database.MakeBatch())
+    explicit WalletDatastore(std::unique_ptr<WalletDatabase> database) :
+        m_database(std::move(database)),
+        m_batch(m_database->MakeBatch())
     {
     }
     WalletDatastore(const WalletDatastore&) = delete;
@@ -237,13 +237,13 @@ public:
     void RegisterTxnListener(DbTxnListener l);
 
     // Passthrough to the underlying database
-    bool Rewrite() { return m_database.Rewrite(); }
-    bool Backup(const std::string& dest) const { return m_database.Backup(dest); }
-    std::string Filename() { return m_database.Filename(); }
-    std::vector<fs::path> Files() { return m_database.Files(); }
-    std::string Format() { return m_database.Format(); }
+    bool Rewrite() { return m_database->Rewrite(); }
+    bool Backup(const std::string& dest) const { return m_database->Backup(dest); }
+    std::string Filename() { return m_database->Filename(); }
+    std::vector<fs::path> Files() { return m_database->Files(); }
+    std::string Format() { return m_database->Format(); }
 
-    WalletDatabase& GetDatabase() { return m_database; }
+    WalletDatabase& GetDatabase() { return *m_database; }
 
 private:
     std::unique_ptr<DatabaseBatch> m_batch;

@@ -196,28 +196,25 @@ util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& conte
                                                              uint64_t additional_flags,
                                                              const std::unordered_set<std::string>& additional_skip) -> util::Result<std::shared_ptr<CWallet>> {
         // Make an in memory database and populate it with migrated records
-        std::unique_ptr<WalletDatabase> database = MakeInMemoryWalletDatabase();
+        std::unique_ptr<WalletDatastore> datastore = std::make_unique<WalletDatastore>(MakeInMemoryWalletDatabase());
 
-        CopyMigrationRecords(legacy_wallet.GetBDBRODatabase(), *database, additional_skip);
+        CopyMigrationRecords(legacy_wallet.GetBDBRODatabase(), datastore->GetDatabase(), additional_skip);
 
-        {
-            // Update flags with descriptors and disable private keys before loading
-            WalletDatastore batch(*database);
-            std::optional<uint64_t> flags = batch.ReadWalletFlags();
-            if (!flags) {
-                flags.emplace(0);
-            }
-            *flags |= WALLET_FLAG_DESCRIPTORS | additional_flags;
-            if (!batch.WriteWalletFlags(*flags)) {
-                return util::Error{strprintf(_("Error: Unable to write flags to new wallet database"))};
-            }
+        // Update flags with descriptors and disable private keys before loading
+        std::optional<uint64_t> flags = datastore->ReadWalletFlags();
+        if (!flags) {
+            flags.emplace(0);
+        }
+        *flags |= WALLET_FLAG_DESCRIPTORS | additional_flags;
+        if (!datastore->WriteWalletFlags(*flags)) {
+            return util::Error{strprintf(_("Error: Unable to write flags to new wallet database"))};
         }
 
         WalletContext empty_context;
         empty_context.args = context.args;
         std::vector<bilingual_str> warnings;
         bilingual_str load_error;
-        std::shared_ptr<CWallet> out_wallet = CWallet::LoadExisting(empty_context, wallet_name, std::move(database), load_error, warnings);
+        std::shared_ptr<CWallet> out_wallet = CWallet::LoadExisting(empty_context, wallet_name, std::move(datastore), load_error, warnings);
         if (!out_wallet) {
             return util::Error{strprintf(_("Error: Failed to create new wallet '%s': %s"), wallet_name, load_error)};
         }
