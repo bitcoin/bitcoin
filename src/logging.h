@@ -69,6 +69,7 @@ namespace BCLog {
         BLOCKSTORAGE = (1 << 26),
         TXRECONCILIATION = (1 << 27),
         SCAN        = (1 << 28),
+        PRIVBROADCAST = (1 << 30),
 
         //Start Dash
         CHAINLOCKS  = ((uint64_t)1 << 32),
