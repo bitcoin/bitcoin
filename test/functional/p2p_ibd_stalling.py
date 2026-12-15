@@ -78,8 +78,7 @@ class P2PIBDStallingTest(BitcoinTestFramework):
         peers = []
 
         self.log.info("Check that a staller does not get disconnected if the 1024 block lookahead buffer is filled")
-        self.mocktime = int(time.time()) + 1
-        node.setmocktime(self.mocktime)
+        node.setmocktime(int(time.time()) + 1)
         for id in range(NUM_PEERS):
             peers.append(node.add_outbound_p2p_connection(P2PStaller(stall_blocks), p2p_idx=id, connection_type="outbound-full-relay"))
             peers[-1].block_store = block_dict
@@ -90,8 +89,7 @@ class P2PIBDStallingTest(BitcoinTestFramework):
 
         self.all_sync_send_with_ping(peers)
         # If there was a peer marked for stalling, it would get disconnected
-        self.mocktime += 3
-        node.setmocktime(self.mocktime)
+        node.bumpmocktime(3)
         self.all_sync_send_with_ping(peers)
         assert_equal(node.num_test_p2p_connections(), NUM_PEERS)
 
@@ -103,8 +101,7 @@ class P2PIBDStallingTest(BitcoinTestFramework):
             self.all_sync_send_with_ping(peers)
 
         self.log.info("Check that the stalling peer is disconnected after 2 seconds")
-        self.mocktime += 3
-        node.setmocktime(self.mocktime)
+        node.bumpmocktime(3)
         peers[0].wait_for_disconnect()
         assert_equal(node.num_test_p2p_connections(), NUM_PEERS - 1)
         self.wait_until(lambda: self.is_block_requested(peers, stall_blocks[0]))
@@ -114,26 +111,22 @@ class P2PIBDStallingTest(BitcoinTestFramework):
 
         self.log.info("Check that the stalling timeout gets doubled to 4 seconds for the next staller")
         # No disconnect after just 3 seconds
-        self.mocktime += 3
-        node.setmocktime(self.mocktime)
+        node.bumpmocktime(3)
         self.all_sync_send_with_ping(peers)
         assert_equal(node.num_test_p2p_connections(), NUM_PEERS - 1)
 
-        self.mocktime += 2
-        node.setmocktime(self.mocktime)
+        node.bumpmocktime(2)
         self.wait_until(lambda: sum(x.is_connected for x in node.p2ps) == NUM_PEERS - 2)
         self.wait_until(lambda: self.is_block_requested(peers, stall_blocks[0]))
         self.all_sync_send_with_ping(peers)
 
         self.log.info("Check that the stalling timeout gets doubled to 8 seconds for the next staller")
         # No disconnect after just 7 seconds
-        self.mocktime += 7
-        node.setmocktime(self.mocktime)
+        node.bumpmocktime(7)
         self.all_sync_send_with_ping(peers)
         assert_equal(node.num_test_p2p_connections(), NUM_PEERS - 2)
 
-        self.mocktime += 2
-        node.setmocktime(self.mocktime)
+        node.bumpmocktime(2)
         self.wait_until(lambda: sum(x.is_connected for x in node.p2ps) == NUM_PEERS - 3)
         self.wait_until(lambda: self.is_block_requested(peers, stall_blocks[0]))
         self.all_sync_send_with_ping(peers)
@@ -172,8 +165,7 @@ class P2PIBDStallingTest(BitcoinTestFramework):
         headers_message = msg_headers()
         headers_message.headers = [CBlockHeader(b) for b in blocks]
 
-        self.mocktime = int(time.time()) + 1
-        node.setmocktime(self.mocktime)
+        node.setmocktime(int(time.time()) + 1)
 
         self.log.info("Add a manual peer that stalls on block 0")
         manual_peer = node.add_outbound_p2p_connection(
@@ -203,8 +195,7 @@ class P2PIBDStallingTest(BitcoinTestFramework):
 
         self.log.info("Advance time past stalling timeout and pause block downloads from the manual peer")
         with node.assert_debug_log(["Pausing block downloads from stalling manual peer"]):
-            self.mocktime += 3
-            node.setmocktime(self.mocktime)
+            node.bumpmocktime(3)
             manual_peer.sync_with_ping()
 
         assert_equal(manual_peer.is_connected, True)
@@ -229,8 +220,7 @@ class P2PIBDStallingTest(BitcoinTestFramework):
         assert_equal(post_cooldown_block.hash_int in manual_peer.getdata_requests, False)
 
         self.log.info("Verify the manual peer can request blocks after the cooldown")
-        self.mocktime += BLOCK_DOWNLOAD_COOLDOWN + 1
-        node.setmocktime(self.mocktime)
+        node.bumpmocktime(BLOCK_DOWNLOAD_COOLDOWN + 1)
         manual_peer.sync_with_ping()
         self.wait_until(lambda: post_cooldown_block.hash_int in manual_peer.getdata_requests)
         self.wait_until(lambda: node.getblockcount() == NUM_BLOCKS + initial_height + 1)
