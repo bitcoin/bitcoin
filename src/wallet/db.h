@@ -11,6 +11,7 @@
 #include <support/allocators/secure.h>
 #include <util/fs.h>
 #include <util/result.h>
+#include <util/types.h>
 
 #include <memory>
 #include <optional>
@@ -26,6 +27,111 @@ struct BytePrefix {
 };
 bool operator<(BytePrefix a, std::span<const std::byte> b);
 bool operator<(std::span<const std::byte> a, BytePrefix b);
+
+template <typename T>
+concept BindBlob = requires(T a)
+{
+    { a.data() } -> std::convertible_to<const void*>;
+    { a.size() } -> std::convertible_to<size_t>;
+};
+
+template <typename T>
+concept ColumnBlob = requires(T a, T::element_type* data, size_t size)
+{
+    T(data, size);
+};
+
+template <typename T>
+concept ColumnSpanBlob = requires(T a, std::span<const std::byte> s)
+{
+    T(s);
+};
+
+class SQLStatement
+{
+private:
+    virtual util::Result<void> BindInt(int index, int64_t data) = 0;
+    virtual util::Result<void> BindString(int index, std::string_view data) = 0;
+    virtual util::Result<void> BindByteSpan(int index, std::span<const std::byte> data) = 0;
+
+    virtual bool ColumnIsNull(int col) = 0;
+    virtual int64_t ColumnInt(int col) = 0;
+    virtual std::string ColumnString(int col) = 0;
+    virtual std::span<const std::byte> ColumnByteSpan(int col) = 0;
+
+public:
+    enum class Status
+    {
+        FAIL,
+        MORE,
+        DONE,
+    };
+
+    virtual ~SQLStatement() = default;
+
+    virtual Status Step() = 0;
+    virtual void Reset() = 0;
+
+    template<typename T>
+    [[nodiscard]] bool Bind(int index, const T& data, const std::string& description)
+    {
+        std::string error;
+        bool ok = false;
+        if constexpr (std::is_same_v<T, std::string>) { // Check for string first since strings also satisfy BindBlob
+            auto ret = BindString(index, data);
+            ok = ret.has_value();
+            if (!ret) error = util::ErrorString(ret).original;
+        } else if constexpr (BindBlob<T>) {
+            auto ret = BindByteSpan(index, data);
+            ok = ret.has_value();
+            if (!ret) error = util::ErrorString(ret).original;
+        } else if constexpr (std::integral<T> ) {
+            auto ret = BindInt(index, data);
+            ok = ret.has_value();
+            if (!ret) error = util::ErrorString(ret).original;
+        } else {
+            static_assert(ALWAYS_FALSE<T>);
+        }
+
+        if (!ok) {
+            LogWarning("Unable to bind %s to statement: %s", description, error);
+            Reset();
+            return false;
+        }
+
+        return true;
+    }
+
+    template<typename T>
+    std::optional<T> Column(int col)
+    {
+        if (ColumnIsNull(col)) {
+            return std::nullopt;
+        }
+
+        if constexpr (std::integral<T>) {
+            return static_cast<T>(ColumnInt(col));
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            return ColumnString(col);
+        } else if constexpr (ColumnBlob<T>) {
+            std::span<const std::byte> data = ColumnByteSpan(col);
+            return T(
+                reinterpret_cast<T::element_type*>(data.data()),
+                static_cast<size_t>(data.size())
+            );
+        } else if constexpr (ColumnSpanBlob<T>) {
+            std::span<const std::byte> data = ColumnByteSpan(col);
+            return T({data.data(), data.size()});
+        } else if constexpr (std::is_same_v<T, std::vector<unsigned char>>) {
+            std::span<const std::byte> data = ColumnByteSpan(col);
+            return T(reinterpret_cast<const unsigned char*>(data.data()), data.data() + data.size());
+        } else {
+            static_assert(ALWAYS_FALSE<T>);
+        }
+    }
+
+    virtual std::string GetLastErrorMessage() const = 0;
+};
 
 class DatabaseCursor
 {
