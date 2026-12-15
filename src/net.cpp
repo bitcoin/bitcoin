@@ -4,6 +4,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <init_settings.h>
+#include <net_settings.h>
 
 #include <net.h>
 
@@ -154,7 +156,7 @@ void CConnman::AddAddrFetch(const std::string& strDest)
 uint16_t GetListenPort()
 {
     // If -bind= is provided with ":port" part, use that (first one if multiple are provided).
-    for (const std::string& bind_arg : gArgs.GetArgs("-bind")) {
+    for (const std::string& bind_arg : settings::Bind::Get(gArgs)) {
         constexpr uint16_t dummy_port = 0;
 
         const std::optional<CService> bind_addr{Lookup(bind_arg, dummy_port, /*fAllowLookup=*/false)};
@@ -163,7 +165,7 @@ uint16_t GetListenPort()
 
     // Otherwise, if -whitebind= without NetPermissionFlags::NoBan is provided, use that
     // (-whitebind= is required to have ":port").
-    for (const std::string& whitebind_arg : gArgs.GetArgs("-whitebind")) {
+    for (const std::string& whitebind_arg : settings::WhiteBind::Get(gArgs)) {
         NetWhitebindPermissions whitebind;
         bilingual_str error;
         if (NetWhitebindPermissions::TryParse(whitebind_arg, whitebind, error)) {
@@ -174,7 +176,7 @@ uint16_t GetListenPort()
     }
 
     // Otherwise, if -port= is provided, use that. Otherwise use the default port.
-    return static_cast<uint16_t>(gArgs.GetIntArg("-port", Params().GetDefaultPort()));
+    return static_cast<uint16_t>(settings::Port::Get(gArgs, Params().GetDefaultPort()));
 }
 
 // Determine the "best" local address for a particular peer.
@@ -2326,7 +2328,7 @@ void CConnman::ThreadDNSAddressSeed()
 {
     int outbound_connection_count = 0;
 
-    if (!gArgs.GetArgs("-seednode").empty()) {
+    if (!settings::SeedNode::Get(gArgs).empty()) {
         auto start = NodeClock::now();
         constexpr std::chrono::seconds SEEDNODE_TIMEOUT = 30s;
         LogInfo("-seednode enabled. Trying the provided seeds for %d seconds before defaulting to the dnsseeds.\n", SEEDNODE_TIMEOUT.count());
@@ -2355,7 +2357,7 @@ void CConnman::ThreadDNSAddressSeed()
     std::shuffle(seeds.begin(), seeds.end(), rng);
     int seeds_right_now = 0; // Number of seeds left before testing if we have enough connections
 
-    if (gArgs.GetBoolArg("-forcednsseed", DEFAULT_FORCEDNSSEED)) {
+    if (settings::ForceDnsSeed::Get(gArgs)) {
         // When -forcednsseed is provided, query all.
         seeds_right_now = seeds.size();
     } else if (addrman.get().Size() == 0) {
@@ -2669,9 +2671,9 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect, std
     auto next_feeler = start + rng.rand_exp_duration(FEELER_INTERVAL);
     auto next_extra_block_relay = start + rng.rand_exp_duration(EXTRA_BLOCK_RELAY_ONLY_PEER_INTERVAL);
     auto next_extra_network_peer{start + rng.rand_exp_duration(EXTRA_NETWORK_PEER_INTERVAL)};
-    const bool dnsseed = gArgs.GetBoolArg("-dnsseed", DEFAULT_DNSSEED);
-    bool add_fixed_seeds = gArgs.GetBoolArg("-fixedseeds", DEFAULT_FIXEDSEEDS);
-    const bool use_seednodes{!gArgs.GetArgs("-seednode").empty()};
+    const bool dnsseed = settings::DnsSeed::Get(gArgs, DEFAULT_DNSSEED);
+    bool add_fixed_seeds = settings::FixedSeeds::Get(gArgs);
+    const bool use_seednodes{!settings::SeedNode::Get(gArgs).empty()};
 
     auto seed_node_timer = NodeClock::now();
     bool add_addr_fetch{addrman.get().Size() == 0 && !seed_nodes.empty()};
@@ -3695,7 +3697,7 @@ bool CConnman::Start(CScheduler& scheduler, const Options& connOptions)
     // Send and receive from sockets, accept connections
     threadSocketHandler = std::thread(&util::TraceThread, "net", [this] { ThreadSocketHandler(); });
 
-    if (!gArgs.GetBoolArg("-dnsseed", DEFAULT_DNSSEED))
+    if (!settings::DnsSeed::Get(gArgs, DEFAULT_DNSSEED))
         LogInfo("DNS seeding disabled\n");
     else
         threadDNSAddressSeed = std::thread(&util::TraceThread, "dnsseed", [this] { ThreadDNSAddressSeed(); });
@@ -3725,7 +3727,7 @@ bool CConnman::Start(CScheduler& scheduler, const Options& connOptions)
             std::thread(&util::TraceThread, "i2paccept", [this] { ThreadI2PAcceptIncoming(); });
     }
 
-    if (gArgs.GetBoolArg("-privatebroadcast", DEFAULT_PRIVATE_BROADCAST)) {
+    if (settings::PrivateBroadcast::Get(gArgs, DEFAULT_PRIVATE_BROADCAST)) {
         threadPrivateBroadcast =
             std::thread(&util::TraceThread, "privbcast", [this] { ThreadPrivateBroadcast(); });
     }

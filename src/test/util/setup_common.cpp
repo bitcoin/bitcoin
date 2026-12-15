@@ -131,8 +131,7 @@ static NetworkSetup g_networksetup_instance;
 
 void SetupCommonTestArgs(ArgsManager& argsman)
 {
-    argsman.AddArg("-testdatadir", strprintf("Custom data directory (default: %s<random_string>)", fs::PathToString(fs::temp_directory_path() / TEST_DIR_PATH_ELEMENT / "")),
-                   ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
+    settings::TestDataDir::Register(argsman);
 }
 
 /** Test setup failure */
@@ -187,7 +186,7 @@ BasicTestingSetup::BasicTestingSetup(const ChainType chainType, TestOpts opts)
     }
 
     const std::string test_name{G_TEST_GET_FULL_NAME ? G_TEST_GET_FULL_NAME() : ""};
-    if (!m_node.args->IsArgSet("-testdatadir")) {
+    if (settings::TestDataDir::Value(*m_node.args).isNull()) {
         // To avoid colliding with a leftover prior datadir, and to allow
         // tests, such as the fuzz tests to run in several processes at the
         // same time, add a random element to the path. Keep it small enough to
@@ -207,7 +206,7 @@ BasicTestingSetup::BasicTestingSetup(const ChainType chainType, TestOpts opts)
     } else {
         // Custom data directory
         m_has_custom_datadir = true;
-        fs::path root_dir{m_node.args->GetPathArg("-testdatadir")};
+        fs::path root_dir{settings::TestDataDir::Get(*m_node.args)};
         if (root_dir.empty()) ExitFailure("-testdatadir argument is empty, please specify a path");
 
         root_dir = fs::absolute(root_dir);
@@ -327,7 +326,7 @@ ChainTestingSetup::ChainTestingSetup(const ChainType chainType, TestOpts opts)
                 .path = m_args.GetDataDirNet() / "blocks" / "index",
                 .cache_bytes = m_kernel_cache_sizes.block_tree_db,
                 .memory_only = opts.block_tree_db_in_memory,
-                .wipe_data = m_args.GetBoolArg("-reindex", false),
+                .wipe_data = settings::ReIndex::Get(m_args),
             },
         };
         m_node.chainman = std::make_unique<ChainstateManager>(*Assert(m_node.shutdown_signal), chainman_opts, blockman_opts);
@@ -368,11 +367,11 @@ void ChainTestingSetup::LoadVerifyActivateChainstate()
     node::ChainstateLoadOptions options;
     options.mempool = Assert(m_node.mempool.get());
     options.coins_db_in_memory = m_coins_db_in_memory;
-    options.wipe_chainstate_db = m_args.GetBoolArg("-reindex", false) || m_args.GetBoolArg("-reindex-chainstate", false);
+    options.wipe_chainstate_db = settings::ReIndex::Get(m_args) || settings::ReIndexChainstate::Get(m_args);
     options.prune = chainman.m_blockman.IsPruneMode();
-    options.check_blocks = m_args.GetIntArg("-checkblocks", DEFAULT_CHECKBLOCKS);
-    options.check_level = m_args.GetIntArg("-checklevel", DEFAULT_CHECKLEVEL);
-    options.require_full_verification = m_args.IsArgSet("-checkblocks") || m_args.IsArgSet("-checklevel");
+    options.check_blocks = settings::CheckBlocks::Get(m_args);
+    options.check_level = settings::CheckLevel::Get(m_args);
+    options.require_full_verification = !settings::CheckBlocks::Value(m_args).isNull() || !settings::CheckLevel::Value(m_args).isNull();
     auto [status, error] = LoadChainstate(chainman, m_kernel_cache_sizes, options);
     assert(status == node::ChainstateLoadStatus::SUCCESS);
 

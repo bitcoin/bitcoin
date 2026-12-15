@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <init_settings.h>
+#include <qt/bitcoin_settings.h>
 
 #include <qt/bitcoin.h>
 
@@ -106,7 +108,7 @@ static QString GetLangTerritory()
     if(!lang_territory_qsettings.isEmpty())
         lang_territory = lang_territory_qsettings;
     // 3) -lang command line argument
-    lang_territory = QString::fromStdString(gArgs.GetArg("-lang", lang_territory.toStdString()));
+    lang_territory = QString::fromStdString(settings::Lang::Get(gArgs, lang_territory.toStdString()));
     return lang_territory;
 }
 
@@ -213,7 +215,7 @@ void BitcoinApplication::setupPlatformStyle()
     // This must be done inside the BitcoinApplication constructor, or after it, because
     // PlatformStyle::instantiate requires a QApplication
     std::string platformName;
-    platformName = gArgs.GetArg("-uiplatform", BitcoinGUI::DEFAULT_UIPLATFORM);
+    platformName = settings::UiPlatform::Get(gArgs);
     platformStyle = PlatformStyle::instantiate(QString::fromStdString(platformName));
     if (!platformStyle) // Fall back to "other" if specified name not found
         platformStyle = PlatformStyle::instantiate("other");
@@ -396,7 +398,7 @@ void BitcoinApplication::initializeResult(bool success, interfaces::BlockAndHead
     window->setClientModel(clientModel, &tip_info);
 
     // If '-min' option passed, start window minimized (iconified) or minimized to tray
-    bool start_minimized = gArgs.GetBoolArg("-min", false);
+    bool start_minimized = settings::Min::Get(gArgs);
 #ifdef ENABLE_WALLET
     if (WalletModel::isWalletEnabled()) {
         m_wallet_controller = new WalletController(*clientModel, platformStyle, this);
@@ -471,12 +473,12 @@ bool BitcoinApplication::event(QEvent* e)
 
 static void SetupUIArgs(ArgsManager& argsman)
 {
-    argsman.AddArg("-choosedatadir", strprintf("Choose data directory on startup (default: %u)", DEFAULT_CHOOSE_DATADIR), ArgsManager::ALLOW_ANY, OptionsCategory::GUI);
-    argsman.AddArg("-lang=<lang>", "Set language, for example \"de_DE\" (default: system locale)", ArgsManager::ALLOW_ANY, OptionsCategory::GUI);
-    argsman.AddArg("-min", "Start minimized", ArgsManager::ALLOW_ANY, OptionsCategory::GUI);
-    argsman.AddArg("-resetguisettings", "Reset all settings changed in the GUI", ArgsManager::ALLOW_ANY, OptionsCategory::GUI);
-    argsman.AddArg("-splash", strprintf("Show splash screen on startup (default: %u)", DEFAULT_SPLASHSCREEN), ArgsManager::ALLOW_ANY, OptionsCategory::GUI);
-    argsman.AddArg("-uiplatform", strprintf("Select platform to customize UI for (one of windows, macosx, other; default: %s)", BitcoinGUI::DEFAULT_UIPLATFORM), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::GUI);
+    settings::ChooseDataDir::Register(argsman);
+    settings::Lang::Register(argsman);
+    settings::Min::Register(argsman);
+    settings::ResetGuiSettings::Register(argsman);
+    settings::Splash::Register(argsman);
+    settings::UiPlatform::Register(argsman);
 }
 
 int GuiMain(int argc, char* argv[])
@@ -565,8 +567,8 @@ int GuiMain(int argc, char* argv[])
 
     // Show help message immediately after parsing command-line options (for "-lang") and setting locale,
     // but before showing splash screen.
-    if (HelpRequested(gArgs) || gArgs.GetBoolArg("-version", false)) {
-        HelpMessageDialog help(nullptr, gArgs.GetBoolArg("-version", false));
+    if (HelpRequested(gArgs) || settings::Version::Get(gArgs)) {
+        HelpMessageDialog help(nullptr, settings::Version::Get(gArgs));
         help.showOrPrint();
         return EXIT_SUCCESS;
     }
@@ -645,13 +647,13 @@ int GuiMain(int argc, char* argv[])
     app.parameterSetup();
     GUIUtil::LogQtInfo();
 
-    if (gArgs.GetBoolArg("-splash", DEFAULT_SPLASHSCREEN) && !gArgs.GetBoolArg("-min", false))
+    if (settings::Splash::Get(gArgs) && !settings::Min::Get(gArgs))
         app.createSplashScreen(networkStyle.data());
 
     app.createNode(*init);
 
     // Load GUI settings from QSettings
-    if (!app.createOptionsModel(gArgs.GetBoolArg("-resetguisettings", false))) {
+    if (!app.createOptionsModel(settings::ResetGuiSettings::Get(gArgs))) {
         return EXIT_FAILURE;
     }
 

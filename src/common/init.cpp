@@ -6,6 +6,7 @@
 
 #include <chainparams.h>
 #include <common/args.h>
+#include <common/init_settings.h>
 #include <init_settings.h>
 #include <tinyformat.h>
 #include <util/fs.h>
@@ -20,7 +21,7 @@ std::optional<ConfigError> InitConfig(ArgsManager& args, SettingsAbortFn setting
 {
     try {
         if (!CheckDataDirOption(args)) {
-            return ConfigError{ConfigStatus::FAILED, strprintf(_("Specified data directory \"%s\" does not exist."), args.GetArg("-datadir", ""))};
+            return ConfigError{ConfigStatus::FAILED, strprintf(_("Specified data directory \"%s\" does not exist."), settings::DataDir::Get(args))};
         }
 
         // Record original datadir and config paths before parsing the config
@@ -87,7 +88,7 @@ std::optional<ConfigError> InitConfig(ArgsManager& args, SettingsAbortFn setting
                     fs::quoted(BITCOIN_CONF_FILENAME),
                     fs::quoted(fs::PathToString(orig_config_path)),
                     config_source);
-                if (args.GetBoolArg("-allowignoredconf", false)) {
+                if (settings::AllowIgnoredConf::Get(args)) {
                     LogWarning("%s", error);
                 } else {
                     error += "\n- Set allowignoredconf=1 option to treat this condition as a warning, not an error.";

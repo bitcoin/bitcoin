@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <httpserver_settings.h>
+#include <init_settings.h>
 
 #include <httpserver.h>
 
@@ -96,7 +98,7 @@ bool HTTPServer::InitHTTPAllowList()
     m_allow_subnets.clear();
     m_allow_subnets.emplace_back(LookupHost("127.0.0.1", false).value(), 8);  // always allow IPv4 local subnet
     m_allow_subnets.emplace_back(LookupHost("::1", false).value());  // always allow IPv6 localhost
-    for (const std::string& strAllow : gArgs.GetArgs("-rpcallowip")) {
+    for (const std::string& strAllow : settings::RpcAllowIp::Get(gArgs)) {
         const CSubNet subnet{LookupSubNet(strAllow)};
         if (!subnet.IsValid()) {
             uiInterface.ThreadSafeMessageBox(
@@ -207,7 +209,7 @@ static void RejectRequest(std::unique_ptr<HTTPRequest> hreq)
 
 static std::vector<std::pair<std::string, uint16_t>> GetBindAddresses()
 {
-    uint16_t http_port{static_cast<uint16_t>(gArgs.GetIntArg("-rpcport", BaseParams().RPCPort()))};
+    uint16_t http_port{static_cast<uint16_t>(settings::RpcPort::Get(gArgs))};
     std::vector<std::pair<std::string, uint16_t>> endpoints;
 
     // Determine what addresses to bind to
@@ -215,17 +217,17 @@ static std::vector<std::pair<std::string, uint16_t>> GetBindAddresses()
     // interface, require -rpcallowip and -rpcbind to both be specified
     // together. If either is missing, ignore both values, bind to localhost
     // instead, and log warnings.
-    if (gArgs.GetArgs("-rpcallowip").empty() || gArgs.GetArgs("-rpcbind").empty()) { // Default to loopback if not allowing external IPs
+    if (settings::RpcAllowIp::Get(gArgs).empty() || settings::RpcBind::Get(gArgs).empty()) { // Default to loopback if not allowing external IPs
         endpoints.emplace_back("::1", http_port);
         endpoints.emplace_back("127.0.0.1", http_port);
-        if (!gArgs.GetArgs("-rpcallowip").empty()) {
+        if (!settings::RpcAllowIp::Get(gArgs).empty()) {
             LogWarning("Option -rpcallowip was specified without -rpcbind; this doesn't usually make sense");
         }
-        if (!gArgs.GetArgs("-rpcbind").empty()) {
+        if (!settings::RpcBind::Get(gArgs).empty()) {
             LogWarning("Option -rpcbind was ignored because -rpcallowip was not specified, refusing to allow everyone to connect");
         }
     } else { // Specific bind addresses
-        for (const std::string& strRPCBind : gArgs.GetArgs("-rpcbind")) {
+        for (const std::string& strRPCBind : settings::RpcBind::Get(gArgs)) {
             uint16_t port{http_port};
             std::string host;
             if (!SplitHostPort(strRPCBind, port, host)) {
@@ -1358,8 +1360,8 @@ bool InitHTTPServer()
         return false;
     }
 
-    g_http_server->SetServerTimeout(std::chrono::seconds(gArgs.GetIntArg("-rpcservertimeout", DEFAULT_HTTP_SERVER_TIMEOUT)));
-    g_http_server->SetMaxConnections(std::max(gArgs.GetArg<int>("-rpcmaxconnections", DEFAULT_MAX_HTTP_CONNECTIONS), 1));
+    g_http_server->SetServerTimeout(std::chrono::seconds(settings::RpcServerTimeout::Get(gArgs)));
+    g_http_server->SetMaxConnections(std::max(settings::RpcMaxConnections::Get(gArgs), 1));
 
     // Bind HTTP server to specified addresses
     std::vector<std::pair<std::string, uint16_t>> endpoints{GetBindAddresses()};
@@ -1389,7 +1391,7 @@ bool InitHTTPServer()
 
     LogDebug(BCLog::HTTP, "Initialized HTTP server");
 
-    g_max_queue_depth = std::max(gArgs.GetArg<int>("-rpcworkqueue", DEFAULT_HTTP_WORKQUEUE), 1);
+    g_max_queue_depth = std::max(settings::RpcWorkQueue::Get(gArgs), 1);
     LogDebug(BCLog::HTTP, "set work queue of depth %d\n", g_max_queue_depth);
 
     return true;
@@ -1397,7 +1399,7 @@ bool InitHTTPServer()
 
 void StartHTTPServer()
 {
-    auto rpcThreads{std::max(gArgs.GetArg<int>("-rpcthreads", DEFAULT_HTTP_THREADS), 1)};
+    auto rpcThreads{std::max(settings::RpcThreads::Get(gArgs), 1)};
     LogInfo("Starting HTTP server with %d worker threads", rpcThreads);
     g_threadpool_http.Start(rpcThreads);
     g_http_server->StartSocketsThreads();

@@ -140,43 +140,38 @@ static void SetupCliArgs(ArgsManager& argsman)
     const auto signetBaseParams = CreateBaseChainParams(argsman, ChainType::SIGNET);
     const auto regtestBaseParams = CreateBaseChainParams(argsman, ChainType::REGTEST);
 
-    argsman.AddArg("-version", "Print version and exit", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    settings::Version::Register(argsman);
     settings::Conf::Register(argsman);
-    argsman.AddArg("-datadir=<dir>", "Specify data directory", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::OPTIONS);
-    argsman.AddArg("-generate",
-                   strprintf("Generate blocks, equivalent to RPC getnewaddress followed by RPC generatetoaddress. Optional positional integer "
-                             "arguments are number of blocks to generate (default: %s) and maximum iterations to try (default: %s), equivalent to "
-                             "RPC generatetoaddress nblocks and maxtries arguments. Example: bitcoin-cli -generate 4 1000",
-                             DEFAULT_NBLOCKS, DEFAULT_MAX_TRIES),
-                   ArgsManager::ALLOW_ANY, OptionsCategory::CLI_COMMANDS);
-    argsman.AddArg("-addrinfo", "Get the number of addresses known to the node, per network and total.", ArgsManager::ALLOW_ANY, OptionsCategory::CLI_COMMANDS);
-    argsman.AddArg("-getinfo", "Get general information from the remote server. Note that unlike server-side RPC calls, the output of -getinfo is the result of multiple non-atomic requests. Some entries in the output may represent results from different states (e.g. wallet balance may be as of a different block from the chain state reported)", ArgsManager::ALLOW_ANY, OptionsCategory::CLI_COMMANDS);
-    argsman.AddArg("-netinfo", strprintf("Get network peer connection information from the remote server. An optional argument from 0 to %d can be passed for different peers listings (default: 0). If a non-zero value is passed, an additional \"outonly\" (or \"o\") argument can be passed to see outbound peers only. Pass \"help\" (or \"h\") for detailed help documentation.", NETINFO_MAX_LEVEL), ArgsManager::ALLOW_ANY, OptionsCategory::CLI_COMMANDS);
+    settings::DataDir::Register(argsman);
+    settings::Generate::Register(argsman);
+    settings::AddrInfo::Register(argsman);
+    settings::GetInfo::Register(argsman);
+    settings::NetInfo::Register(argsman);
 
     SetupChainParamsBaseOptions(argsman);
-    argsman.AddArg("-color=<when>", strprintf("Color setting for CLI output (default: %s). Valid values: always, auto (add color codes when standard output is connected to a terminal and OS is not WIN32), never. Only applies to the output of -getinfo.", DEFAULT_COLOR_SETTING), ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::OPTIONS);
-    argsman.AddArg("-named", strprintf("Pass named instead of positional arguments (default: %s)", DEFAULT_NAMED), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-rpcid=<id>", strprintf("Set a custom JSON-RPC request ID string (default: %s)", DEFAULT_RPC_REQ_ID), ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION, OptionsCategory::OPTIONS);
-    argsman.AddArg("-rpcclienttimeout=<n>", strprintf("Timeout in seconds during HTTP requests, or 0 for the longest supported timeout (about 24 days). Not implemented for IPC connections (see -ipcconnect). (default: %d)", DEFAULT_HTTP_CLIENT_TIMEOUT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-rpcconnect=<ip>", strprintf("Send commands to node running on <ip> (default: %s)", DEFAULT_RPCCONNECT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    settings::Color::Register(argsman);
+    settings::Named::Register(argsman);
+    settings::RpcId::Register(argsman);
+    settings::RpcClientTimeout::Register(argsman);
+    settings::RpcConnect::Register(argsman);
     settings::RpcCookieFile::Register(argsman);
     settings::RpcPassword::Register(argsman);
-    argsman.AddArg("-rpcport=<port>", strprintf("Connect to JSON-RPC on <port> (default: %u, testnet: %u, testnet4: %u, signet: %u, regtest: %u)", defaultBaseParams->RPCPort(), testnetBaseParams->RPCPort(), testnet4BaseParams->RPCPort(), signetBaseParams->RPCPort(), regtestBaseParams->RPCPort()), ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-rpcuser=<user>", "Username for JSON-RPC connections", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-rpcwait", "Wait for RPC server to start", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-rpcwaittimeout=<n>", strprintf("Timeout in seconds to wait for the RPC server to start, or 0 for no timeout. (default: %d)", DEFAULT_WAIT_CLIENT_TIMEOUT), ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::OPTIONS);
-    argsman.AddArg("-rpcwallet=<walletname>", "Send RPC for non-default wallet on RPC server (needs to exactly match corresponding -wallet option passed to bitcoind). This changes the RPC endpoint used, e.g. http://127.0.0.1:8332/wallet/<walletname>", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-stdin", "Read extra arguments from standard input, one per line until EOF/Ctrl-D (recommended for sensitive information such as passphrases). When combined with -stdinrpcpass, the first line from standard input is used for the RPC password.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-stdinrpcpass", "Read RPC password from standard input as a single line. When combined with -stdin, the first line from standard input is used for the RPC password. When combined with -stdinwalletpassphrase, -stdinrpcpass consumes the first line, and -stdinwalletpassphrase consumes the second.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-stdinwalletpassphrase", "Read wallet passphrase from standard input as a single line. When combined with -stdin, the first line from standard input is used for the wallet passphrase.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-ipcconnect=<address>", "Connect to bitcoin-node through IPC socket instead of TCP socket to execute requests. Valid <address> values are 'auto' to try to connect to default socket path at <datadir>/node.sock but fall back to TCP if it is not available, 'unix' to connect to the default socket and fail if it isn't available, or 'unix:<socket path>' to connect to a socket at a nonstandard path. -noipcconnect can be specified to avoid attempting to use IPC at all. Default value: auto", ArgsManager::ALLOW_ANY, OptionsCategory::IPC);
+    settings::RpcPort::Register(argsman, defaultBaseParams, testnetBaseParams, testnet4BaseParams, signetBaseParams, regtestBaseParams);
+    settings::RpcUser::Register(argsman);
+    settings::RpcWait::Register(argsman);
+    settings::RpcWaitTimeout::Register(argsman);
+    settings::RpcWallet::Register(argsman);
+    settings::Stdin::Register(argsman);
+    settings::StdinRpcPass::Register(argsman);
+    settings::StdinWalletPassphrase::Register(argsman);
+    settings::IpcConnect::Register(argsman);
 }
 
 std::optional<std::string> RpcWalletName(const ArgsManager& args)
 {
     // Check IsArgNegated to return nullopt instead of "0" if -norpcwallet is specified
-    if (args.IsArgNegated("-rpcwallet")) return std::nullopt;
-    return args.GetArg("-rpcwallet");
+    if (settings::RpcWallet::Value(args).isFalse()) return std::nullopt;
+    return settings::RpcWallet::Get(args);
 }
 
 //
@@ -201,10 +196,10 @@ static int AppInitRPC(int argc, char* argv[])
         tfm::format(std::cerr, "Error parsing command line arguments: %s\n", error);
         return EXIT_FAILURE;
     }
-    if (argc < 2 || HelpRequested(gArgs) || gArgs.GetBoolArg("-version", false)) {
+    if (argc < 2 || HelpRequested(gArgs) || settings::Version::Get(gArgs)) {
         std::string strUsage = CLIENT_NAME " RPC client version " + FormatFullVersion() + "\n";
 
-        if (gArgs.GetBoolArg("-version", false)) {
+        if (settings::Version::Get(gArgs)) {
             strUsage += FormatParagraph(LicenseInfo());
         } else {
             strUsage += "\n"
@@ -229,7 +224,7 @@ static int AppInitRPC(int argc, char* argv[])
         return EXIT_SUCCESS;
     }
     if (!CheckDataDirOption(gArgs)) {
-        tfm::format(std::cerr, "Error: Specified data directory \"%s\" does not exist.\n", gArgs.GetArg("-datadir", ""));
+        tfm::format(std::cerr, "Error: Specified data directory \"%s\" does not exist.\n", settings::DataDir::Get(gArgs));
         return EXIT_FAILURE;
     }
     if (!gArgs.ReadConfigFiles(error, true)) {
@@ -775,12 +770,12 @@ struct DefaultRequestHandler : BaseRequestHandler {
     UniValue PrepareRequest(const std::string& method, const std::vector<std::string>& args) override
     {
         UniValue params;
-        if(gArgs.GetBoolArg("-named", DEFAULT_NAMED)) {
+        if(settings::Named::Get(gArgs)) {
             params = RPCConvertNamedValues(method, args);
         } else {
             params = RPCConvertValues(method, args);
         }
-        UniValue id{UniValue::VSTR, gArgs.GetArg("-rpcid", DEFAULT_RPC_REQ_ID)};
+        UniValue id{UniValue::VSTR, settings::RpcId::Get(gArgs)};
         return JSONRPCRequestObj(method, params, id);
     }
 
@@ -792,9 +787,9 @@ struct DefaultRequestHandler : BaseRequestHandler {
 
 static std::optional<UniValue> CallIPC(BaseRequestHandler* rh, const std::string& strMethod, const std::vector<std::string>& args, const std::string& endpoint, const std::string& username)
 {
-    auto ipcconnect{gArgs.GetArg("-ipcconnect", "auto")};
+    auto ipcconnect{settings::IpcConnect::Get(gArgs, "auto")};
     if (ipcconnect == "0") return {}; // Do not attempt IPC if -ipcconnect is disabled.
-    if (gArgs.IsArgSet("-rpcconnect") && !gArgs.IsArgNegated("-rpcconnect")) {
+    if (!settings::RpcConnect::Value(gArgs).isNull() && !settings::RpcConnect::Value(gArgs).isFalse()) {
         if (ipcconnect == "auto") return {}; // Use HTTP if -ipcconnect=auto is set and -rpcconnect is enabled.
         throw std::runtime_error("-rpcconnect and -ipcconnect options cannot both be enabled");
     }
@@ -1148,7 +1143,7 @@ static UniValue CallRPC(BaseRequestHandler* rh, const std::string& strMethod, co
     uint16_t port{BaseParams().RPCPort()};
     {
         uint16_t rpcconnect_port{0};
-        const std::string rpcconnect_str = gArgs.GetArg("-rpcconnect", DEFAULT_RPCCONNECT);
+        const std::string rpcconnect_str = settings::RpcConnect::Get(gArgs);
         if (!SplitHostPort(rpcconnect_str, rpcconnect_port, host)) {
             // Uses argument provided as-is
             // (rather than value parsed)
@@ -1161,7 +1156,7 @@ static UniValue CallRPC(BaseRequestHandler* rh, const std::string& strMethod, co
             } // else, no port was provided in rpcconnect (continue using default one)
         }
 
-        if (std::optional<std::string> rpcport_arg = gArgs.GetArg("-rpcport")) {
+        if (std::optional<std::string> rpcport_arg = settings::RpcPort::Get(gArgs)) {
             // -rpcport was specified
             const uint16_t rpcport_int{ToIntegral<uint16_t>(rpcport_arg.value()).value_or(0)};
             if (rpcport_int == 0) {
@@ -1183,7 +1178,7 @@ static UniValue CallRPC(BaseRequestHandler* rh, const std::string& strMethod, co
     }
 
     // Set connection timeout
-    const int timeout = gArgs.GetIntArg("-rpcclienttimeout", DEFAULT_HTTP_CLIENT_TIMEOUT);
+    const int timeout = settings::RpcClientTimeout::Get(gArgs);
     std::chrono::seconds timeout_duration;
     if (timeout > 0) {
         timeout_duration = std::chrono::seconds(timeout);
@@ -1275,8 +1270,8 @@ static UniValue ConnectAndCallRPC(BaseRequestHandler* rh, const std::string& str
 {
     UniValue response(UniValue::VOBJ);
     // Execute and handle connection failures with -rpcwait.
-    const bool fWait = gArgs.GetBoolArg("-rpcwait", false);
-    const int timeout = gArgs.GetIntArg("-rpcwaittimeout", DEFAULT_WAIT_CLIENT_TIMEOUT);
+    const bool fWait = settings::RpcWait::Get(gArgs);
+    const int timeout = settings::RpcWaitTimeout::Get(gArgs);
     const auto deadline{std::chrono::steady_clock::now() + 1s * timeout};
 
     // check if we should use a special wallet endpoint
@@ -1285,7 +1280,7 @@ static UniValue ConnectAndCallRPC(BaseRequestHandler* rh, const std::string& str
         endpoint = "/wallet/" + UrlEncode(*rpcwallet);
     }
 
-    std::string username{gArgs.GetArg("-rpcuser", "")};
+    std::string username{settings::RpcUser::Get(gArgs)};
     do {
         try {
             if (auto ipc_response{CallIPC(rh, strMethod, args, endpoint, username)}) {
@@ -1409,7 +1404,7 @@ static void ParseGetInfoResult(UniValue& result)
 #endif
 
     {
-        const std::string color{gArgs.GetArg("-color", DEFAULT_COLOR_SETTING)};
+        const std::string color{settings::Color::Get(gArgs)};
         if (color == "always") {
             should_colorize = true;
         } else if (color == "never") {
@@ -1550,7 +1545,7 @@ static int CommandLineRPC(int argc, char *argv[])
             argv++;
         }
         std::string rpcPass;
-        if (gArgs.GetBoolArg("-stdinrpcpass", false)) {
+        if (settings::StdinRpcPass::Get(gArgs)) {
             NO_STDIN_ECHO();
             if (!StdinReady()) {
                 fputs("RPC password> ", stderr);
@@ -1565,7 +1560,7 @@ static int CommandLineRPC(int argc, char *argv[])
             gArgs.ForceSetArg("-rpcpassword", rpcPass);
         }
         std::vector<std::string> args = std::vector<std::string>(&argv[1], &argv[argc]);
-        if (gArgs.GetBoolArg("-stdinwalletpassphrase", false)) {
+        if (settings::StdinWalletPassphrase::Get(gArgs)) {
             NO_STDIN_ECHO();
             std::string walletPass;
             if (args.size() < 1 || !args[0].starts_with("walletpassphrase")) {
@@ -1583,7 +1578,7 @@ static int CommandLineRPC(int argc, char *argv[])
             }
             args.insert(args.begin() + 1, walletPass);
         }
-        if (gArgs.GetBoolArg("-stdin", false)) {
+        if (settings::Stdin::Get(gArgs)) {
             // Read one arg per line from stdin and append
             std::string line;
             while (std::getline(std::cin, line)) {
@@ -1596,15 +1591,15 @@ static int CommandLineRPC(int argc, char *argv[])
         gArgs.CheckMultipleCLIArgs();
         std::unique_ptr<BaseRequestHandler> rh;
         std::string method;
-        if (gArgs.GetBoolArg("-getinfo", false)) {
+        if (settings::GetInfo::Get(gArgs)) {
             rh.reset(new GetinfoRequestHandler());
-        } else if (gArgs.GetBoolArg("-netinfo", false)) {
+        } else if (settings::NetInfo::Get(gArgs)) {
             if (!args.empty() && (args.at(0) == "h" || args.at(0) == "help")) {
                 tfm::format(std::cout, "%s\n", NetinfoRequestHandler().m_help_doc);
                 return 0;
             }
             rh.reset(new NetinfoRequestHandler());
-        } else if (gArgs.GetBoolArg("-generate", false)) {
+        } else if (settings::Generate::Get(gArgs)) {
             const UniValue getnewaddress{GetNewAddress()};
             const UniValue& error{getnewaddress.find_value("error")};
             if (error.isNull()) {
@@ -1613,7 +1608,7 @@ static int CommandLineRPC(int argc, char *argv[])
             } else {
                 ParseError(error, strPrint, nRet);
             }
-        } else if (gArgs.GetBoolArg("-addrinfo", false)) {
+        } else if (settings::AddrInfo::Get(gArgs)) {
             rh.reset(new AddrinfoRequestHandler());
         } else {
             rh.reset(new DefaultRequestHandler());
@@ -1632,7 +1627,7 @@ static int CommandLineRPC(int argc, char *argv[])
             UniValue result = reply.find_value("result");
             const UniValue& error = reply.find_value("error");
             if (error.isNull()) {
-                if (gArgs.GetBoolArg("-getinfo", false)) {
+                if (settings::GetInfo::Get(gArgs)) {
                     if (!wallet_name) {
                         GetWalletBalances(result); // fetch multiwallet balances and append to result
                     }

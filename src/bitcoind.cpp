@@ -4,6 +4,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <bitcoind_settings.h>
+#include <init_settings.h>
 
 #include <chainparams.h>
 #include <clientversion.h>
@@ -137,7 +139,7 @@ static bool ParseArgs(NodeContext& node, int argc, char* argv[])
 static bool ProcessInitCommands(interfaces::Init& init, ArgsManager& args)
 {
     // Process help and version before taking care about datadir
-    if (HelpRequested(args) || args.GetBoolArg("-version", false)) {
+    if (HelpRequested(args) || settings::Version::Get(args)) {
         std::string strUsage = CLIENT_NAME " daemon version " + FormatFullVersion();
         if (const char* exe_name{init.exeName()}) {
             strUsage += ' ';
@@ -145,7 +147,7 @@ static bool ProcessInitCommands(interfaces::Init& init, ArgsManager& args)
         }
         strUsage += '\n';
 
-        if (args.GetBoolArg("-version", false)) {
+        if (settings::Version::Get(args)) {
             strUsage += FormatParagraph(LicenseInfo());
         } else {
             strUsage += "\n"
@@ -205,7 +207,7 @@ static bool AppInit(NodeContext& node)
             return false;
         }
 
-        if (args.GetBoolArg("-daemon", DEFAULT_DAEMON) || args.GetBoolArg("-daemonwait", DEFAULT_DAEMONWAIT)) {
+        if (settings::Daemon::Get(args, DEFAULT_DAEMON) || settings::DaemonWait::Get(args)) {
 #if HAVE_DECL_FORK
             tfm::format(std::cout, CLIENT_NAME " starting\n");
 
@@ -213,7 +215,7 @@ static bool AppInit(NodeContext& node)
             switch (fork_daemon(1, 0, daemon_ep)) { // don't chdir (1), do close FDs (0)
             case 0: // Child: continue.
                 // If -daemonwait is not enabled, immediately send a success token the parent.
-                if (!args.GetBoolArg("-daemonwait", DEFAULT_DAEMONWAIT)) {
+                if (!settings::DaemonWait::Get(args)) {
                     daemon_ep.TokenWrite(1);
                     daemon_ep.Close();
                 }

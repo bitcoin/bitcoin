@@ -28,30 +28,28 @@ public:
 void DummyWalletInit::AddWalletOptions(ArgsManager& argsman) const
 {
     settings::DisableWalletHidden::Register(argsman);
-    argsman.AddHiddenArgs({
-        "-addresstype",
-        "-avoidpartialspends",
-        "-changetype",
-        "-consolidatefeerate=<amt>",
-        "-discardfee=<amt>",
-        "-fallbackfee=<amt>",
-        "-keypool=<n>",
-        "-maxapsfee=<n>",
-        "-maxtxfee=<amt>",
-        "-maxfeerate=<amt>",
-        "-mintxfee=<amt>",
-        "-signer=<cmd>",
-        "-spendzeroconfchange",
-        "-txconfirmtarget=<n>",
-        "-wallet=<path>",
-        "-walletbroadcast",
-        "-walletdir=<dir>",
-        "-walletnotify=<cmd>",
-        "-walletrbf",
-        "-walletrejectlongchains",
-        "-walletcrosschain",
-        "-unsafesqlitesync",
-    });
+    settings::WalletHidden::Register(argsman);
+    settings::AddressTypeHidden::Register(argsman);
+    settings::AvoidPartialSpendsHidden::Register(argsman);
+    settings::ChangeTypeHidden::Register(argsman);
+    settings::ConsolidateFeeRateHidden::Register(argsman);
+    settings::DiscardFeeHidden::Register(argsman);
+    settings::FallbackFeeHidden::Register(argsman);
+    settings::KeyPoolHidden::Register(argsman);
+    settings::MaxApsFeeHidden::Register(argsman);
+    settings::MaxTxFeeHidden::Register(argsman);
+    settings::MaxFeeRateHidden::Register(argsman);
+    settings::MinTxFeeHidden::Register(argsman);
+    settings::SignerHidden::Register(argsman);
+    settings::SpendZeroConfChangeHidden::Register(argsman);
+    settings::TxConfirmTargetHidden::Register(argsman);
+    settings::WalletBroadcastHidden::Register(argsman);
+    settings::WalletDirHidden::Register(argsman);
+    settings::WalletNotifyHidden::Register(argsman);
+    settings::WalletRbfHidden::Register(argsman);
+    settings::WalletRejectLongChainsHidden::Register(argsman);
+    settings::WalletCrossChainHidden::Register(argsman);
+    settings::UnsafeSqliteSyncHidden::Register(argsman);
 }
 
 const WalletInitInterface& g_wallet_init_interface = DummyWalletInit();

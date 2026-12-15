@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <bitcoin_settings.h>
+#include <init_settings.h>
 
 #include <clientversion.h>
 #include <common/args.h>
@@ -169,7 +171,7 @@ bool UseMultiprocess(const CommandLine& cmd)
 
     // If any -ipc* options are set these need to be processed by a
     // multiprocess-capable binary.
-    return args.IsArgSet("-ipcbind") || args.IsArgSet("-ipcconnect") || args.IsArgSet("-ipcchild");
+    return !settings::IpcBind::Value(args).isNull() || !settings::IpcConnect::Value(args).isNull() || !settings::IpcChild::Value(args).isNull();
 }
 
 //! Execute the specified bitcoind, bitcoin-qt or other command line in `args`

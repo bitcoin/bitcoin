@@ -5,10 +5,47 @@
 #ifndef BITCOIN_BENCH_BENCH_BITCOIN_SETTINGS_H
 #define BITCOIN_BENCH_BENCH_BITCOIN_SETTINGS_H
 
+#include <common/setting.h>
+
 #include <cstdint>
 #include <string>
+#include <vector>
 
 static const char* DEFAULT_BENCH_FILTER = ".*";
 static constexpr int64_t DEFAULT_MIN_TIME_MS{10};
+
+namespace settings {
+
+using Asymptote = common::Setting<
+    "-asymptote=<n1,n2,n3,...>", std::string, common::SettingOptions{.legacy = true},
+    "Test asymptotic growth of the runtime of an algorithm, if supported by the benchmark">;
+
+using Filter = common::Setting<
+    "-filter=<regex>", std::string, common::SettingOptions{.legacy = true},
+    "Regular expression filter to select benchmark by name (default: %s)">
+    ::DefaultFn<[] { return DEFAULT_BENCH_FILTER; }>;
+
+using List = common::Setting<
+    "-list", bool, common::SettingOptions{.legacy = true},
+    "List benchmarks without executing them">;
+
+using MinTime = common::Setting<
+    "-min-time=<milliseconds>", int64_t, common::SettingOptions{.legacy = true, .allow_disabled = false},
+    "Minimum runtime per benchmark, in milliseconds (default: %d)">
+    ::Default<DEFAULT_MIN_TIME_MS>;
+
+using OutputCsv = common::Setting<
+    "-output-csv=<output.csv>", fs::path, common::SettingOptions{.legacy = true},
+    "Generate CSV file with the most important benchmark results">;
+
+using OutputJson = common::Setting<
+    "-output-json=<output.json>", fs::path, common::SettingOptions{.legacy = true},
+    "Generate JSON file with all benchmark results">;
+
+using SanityCheck = common::Setting<
+    "-sanity-check", bool, common::SettingOptions{.legacy = true},
+    "Run benchmarks for only one iteration with no output">;
+
+} // namespace settings
 
 #endif // BITCOIN_BENCH_BENCH_BITCOIN_SETTINGS_H

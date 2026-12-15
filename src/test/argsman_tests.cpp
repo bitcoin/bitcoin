@@ -4,6 +4,7 @@
 
 #include <common/args.h>
 #include <sync.h>
+#include <test/argsman_tests_settings.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <test/util/str.h>
@@ -118,33 +119,33 @@ public:
         }
 
         if (expect.default_string) {
-            BOOST_CHECK_EQUAL(test.GetArg("-value", "zzzzz"), "zzzzz");
+            BOOST_CHECK_EQUAL(settings::Value::As<std::string>::Get(test, "zzzzz"), "zzzzz");
         } else if (expect.string_value) {
-            BOOST_CHECK_EQUAL(test.GetArg("-value", "zzzzz"), expect.string_value);
+            BOOST_CHECK_EQUAL(settings::Value::As<std::string>::Get(test, "zzzzz"), expect.string_value);
         } else {
             BOOST_CHECK(!success);
         }
 
         if (expect.default_int) {
-            BOOST_CHECK_EQUAL(test.GetIntArg("-value", 99999), 99999);
+            BOOST_CHECK_EQUAL(settings::Value::As<int64_t>::Get(test, 99999), 99999);
         } else if (expect.int_value) {
-            BOOST_CHECK_EQUAL(test.GetIntArg("-value", 99999), *expect.int_value);
+            BOOST_CHECK_EQUAL(settings::Value::As<int64_t>::Get(test, 99999), *expect.int_value);
         } else {
             BOOST_CHECK(!success);
         }
 
         if (expect.default_bool) {
-            BOOST_CHECK_EQUAL(test.GetBoolArg("-value", false), false);
-            BOOST_CHECK_EQUAL(test.GetBoolArg("-value", true), true);
+            BOOST_CHECK_EQUAL(settings::Value::As<bool>::Get(test, false), false);
+            BOOST_CHECK_EQUAL(settings::Value::As<bool>::Get(test, true), true);
         } else if (expect.bool_value) {
-            BOOST_CHECK_EQUAL(test.GetBoolArg("-value", false), *expect.bool_value);
-            BOOST_CHECK_EQUAL(test.GetBoolArg("-value", true), *expect.bool_value);
+            BOOST_CHECK_EQUAL(settings::Value::As<bool>::Get(test, false), *expect.bool_value);
+            BOOST_CHECK_EQUAL(settings::Value::As<bool>::Get(test, true), *expect.bool_value);
         } else {
             BOOST_CHECK(!success);
         }
 
         if (expect.list_value) {
-            auto l = test.GetArgs("-value");
+            auto l = settings::Value::Get(test);
             BOOST_CHECK_EQUAL_COLLECTIONS(l.begin(), l.end(), expect.list_value->begin(), expect.list_value->end());
         } else {
             BOOST_CHECK(!success);
@@ -218,11 +219,11 @@ BOOST_AUTO_TEST_CASE(util_ParseParameters)
     // expectation: -ignored is ignored (program name argument),
     // -a, -b and -ccc end up in map, -d ignored because it is after
     // a non-option argument (non-GNU option parsing)
-    BOOST_CHECK(testArgs.IsArgSet("-a"));
-    BOOST_CHECK(testArgs.IsArgSet("-b"));
-    BOOST_CHECK(testArgs.IsArgSet("-ccc"));
-    BOOST_CHECK(!testArgs.IsArgSet("f"));
-    BOOST_CHECK(!testArgs.IsArgSet("-d"));
+    BOOST_CHECK(!settings::A::Value(testArgs).isNull());
+    BOOST_CHECK(!settings::B::Value(testArgs).isNull());
+    BOOST_CHECK(!settings::Ccc::Value(testArgs).isNull());
+    BOOST_CHECK(settings::F::Value(testArgs).isNull());
+    BOOST_CHECK(settings::D::Value(testArgs).isNull());
     testArgs.LockSettings([&](const common::Settings& s) {
         BOOST_CHECK(s.command_line_options.size() == 3);
         BOOST_CHECK(s.ro_config.empty());
@@ -238,7 +239,7 @@ BOOST_AUTO_TEST_CASE(util_ParseParameters)
         BOOST_CHECK(s.command_line_options.at("ccc").front().get_str() == "argument");
         BOOST_CHECK(s.command_line_options.at("ccc").back().get_str() == "multiple");
     });
-    BOOST_CHECK(testArgs.GetArgs("-ccc").size() == 2);
+    BOOST_CHECK(settings::Ccc::Get(testArgs).size() == 2);
 }
 
 BOOST_AUTO_TEST_CASE(util_ParseInvalidParameters)
@@ -270,10 +271,10 @@ static void TestParse(const std::string& str, bool expected_bool, int64_t expect
     const char* argv[] = {"ignored", arg.c_str()};
     std::string error;
     BOOST_CHECK(test.ParseParameters(2, argv, error));
-    BOOST_CHECK_EQUAL(test.GetBoolArg("-value", false), expected_bool);
-    BOOST_CHECK_EQUAL(test.GetBoolArg("-value", true), expected_bool);
-    BOOST_CHECK_EQUAL(test.GetIntArg("-value", 99998), expected_int);
-    BOOST_CHECK_EQUAL(test.GetIntArg("-value", 99999), expected_int);
+    BOOST_CHECK_EQUAL(settings::Value::As<bool>::Get(test, false), expected_bool);
+    BOOST_CHECK_EQUAL(settings::Value::As<bool>::Get(test, true), expected_bool);
+    BOOST_CHECK_EQUAL(settings::Value::As<int64_t>::Get(test, 99998), expected_int);
+    BOOST_CHECK_EQUAL(settings::Value::As<int64_t>::Get(test, 99999), expected_int);
 }
 
 // Test bool and int parsing.
@@ -343,19 +344,19 @@ BOOST_AUTO_TEST_CASE(util_GetBoolArg)
     });
 
     // The -no prefix should get stripped on the way in.
-    BOOST_CHECK(!testArgs.IsArgSet("-nob"));
+    BOOST_CHECK(settings::Nob::Value(testArgs).isNull());
 
     // The -b option is flagged as negated, and nothing else is
-    BOOST_CHECK(testArgs.IsArgNegated("-b"));
-    BOOST_CHECK(!testArgs.IsArgNegated("-a"));
+    BOOST_CHECK(settings::B::Value(testArgs).isFalse());
+    BOOST_CHECK(!settings::A::Value(testArgs).isFalse());
 
     // Check expected values.
-    BOOST_CHECK(testArgs.GetBoolArg("-a", false) == true);
-    BOOST_CHECK(testArgs.GetBoolArg("-b", true) == false);
-    BOOST_CHECK(testArgs.GetBoolArg("-c", true) == false);
-    BOOST_CHECK(testArgs.GetBoolArg("-d", false) == true);
-    BOOST_CHECK(testArgs.GetBoolArg("-e", true) == false);
-    BOOST_CHECK(testArgs.GetBoolArg("-f", true) == false);
+    BOOST_CHECK(settings::A::As<bool>::Get(testArgs, false) == true);
+    BOOST_CHECK(settings::B::As<bool>::Get(testArgs, true) == false);
+    BOOST_CHECK(settings::C::Get(testArgs) == false);
+    BOOST_CHECK(settings::D::As<bool>::Get(testArgs, false) == true);
+    BOOST_CHECK(settings::E::Get(testArgs) == false);
+    BOOST_CHECK(settings::F2::Get(testArgs) == false);
 }
 
 BOOST_AUTO_TEST_CASE(util_GetBoolArgEdgeCases)
@@ -372,12 +373,12 @@ BOOST_AUTO_TEST_CASE(util_GetBoolArgEdgeCases)
     BOOST_CHECK(testArgs.ParseParameters(4, argv_test, error));
 
     // This was passed twice, second one overrides the negative setting.
-    BOOST_CHECK(!testArgs.IsArgNegated("-foo"));
-    BOOST_CHECK(testArgs.GetArg("-foo", "xxx") == "");
+    BOOST_CHECK(!settings::Foo::Value(testArgs).isFalse());
+    BOOST_CHECK(settings::Foo::As<std::string>::Get(testArgs, "xxx") == "");
 
     // A double negative is a positive, and not marked as negated.
-    BOOST_CHECK(!testArgs.IsArgNegated("-bar"));
-    BOOST_CHECK(testArgs.GetArg("-bar", "xxx") == "1");
+    BOOST_CHECK(!settings::Bar::Value(testArgs).isFalse());
+    BOOST_CHECK(settings::Bar::As<std::string>::Get(testArgs, "xxx") == "1");
 
     // Config test
     const char *conf_test = "nofoo=1\nfoo=1\nnobar=0\n";
@@ -386,12 +387,12 @@ BOOST_AUTO_TEST_CASE(util_GetBoolArgEdgeCases)
 
     // This was passed twice, second one overrides the negative setting,
     // and the value.
-    BOOST_CHECK(!testArgs.IsArgNegated("-foo"));
-    BOOST_CHECK(testArgs.GetArg("-foo", "xxx") == "1");
+    BOOST_CHECK(!settings::Foo::Value(testArgs).isFalse());
+    BOOST_CHECK(settings::Foo::As<std::string>::Get(testArgs, "xxx") == "1");
 
     // A double negative is a positive, and does not count as negated.
-    BOOST_CHECK(!testArgs.IsArgNegated("-bar"));
-    BOOST_CHECK(testArgs.GetArg("-bar", "xxx") == "1");
+    BOOST_CHECK(!settings::Bar::Value(testArgs).isFalse());
+    BOOST_CHECK(settings::Bar::As<std::string>::Get(testArgs, "xxx") == "1");
 
     // Combined test
     const char *combo_test_args[] = {"ignored", "-nofoo", "-bar"};
@@ -400,15 +401,15 @@ BOOST_AUTO_TEST_CASE(util_GetBoolArgEdgeCases)
     testArgs.ReadConfigString(combo_test_conf);
 
     // Command line overrides, but doesn't erase old setting
-    BOOST_CHECK(testArgs.IsArgNegated("-foo"));
-    BOOST_CHECK(testArgs.GetArg("-foo", "xxx") == "0");
-    BOOST_CHECK(testArgs.GetArgs("-foo").size() == 0);
+    BOOST_CHECK(settings::Foo::Value(testArgs).isFalse());
+    BOOST_CHECK(settings::Foo::As<std::string>::Get(testArgs, "xxx") == "0");
+    BOOST_CHECK(settings::Foo::Get(testArgs).size() == 0);
 
     // Command line overrides, but doesn't erase old setting
-    BOOST_CHECK(!testArgs.IsArgNegated("-bar"));
-    BOOST_CHECK(testArgs.GetArg("-bar", "xxx") == "");
-    BOOST_REQUIRE(testArgs.GetArgs("-bar").size() == 1);
-    BOOST_CHECK(testArgs.GetArgs("-bar").front() == "");
+    BOOST_CHECK(!settings::Bar::Value(testArgs).isFalse());
+    BOOST_CHECK(settings::Bar::As<std::string>::Get(testArgs, "xxx") == "");
+    BOOST_REQUIRE(settings::Bar::Get(testArgs).size() == 1);
+    BOOST_CHECK(settings::Bar::Get(testArgs).front() == "");
 }
 
 BOOST_AUTO_TEST_CASE(util_ReadConfigStream)
@@ -473,108 +474,108 @@ BOOST_AUTO_TEST_CASE(util_ReadConfigStream)
         BOOST_CHECK(s.ro_config.at("sec2").contains("iii"));
     });
 
-    BOOST_CHECK(test_args.IsArgSet("-a"));
-    BOOST_CHECK(test_args.IsArgSet("-b"));
-    BOOST_CHECK(test_args.IsArgSet("-ccc"));
-    BOOST_CHECK(test_args.IsArgSet("-d"));
-    BOOST_CHECK(test_args.IsArgSet("-fff"));
-    BOOST_CHECK(test_args.IsArgSet("-ggg"));
-    BOOST_CHECK(test_args.IsArgSet("-h"));
-    BOOST_CHECK(test_args.IsArgSet("-i"));
-    BOOST_CHECK(!test_args.IsArgSet("-zzz"));
-    BOOST_CHECK(!test_args.IsArgSet("-iii"));
+    BOOST_CHECK(!settings::A::Value(test_args).isNull());
+    BOOST_CHECK(!settings::B::Value(test_args).isNull());
+    BOOST_CHECK(!settings::Ccc::Value(test_args).isNull());
+    BOOST_CHECK(!settings::D::Value(test_args).isNull());
+    BOOST_CHECK(!settings::Fff::Value(test_args).isNull());
+    BOOST_CHECK(!settings::Ggg::Value(test_args).isNull());
+    BOOST_CHECK(!settings::H::Value(test_args).isNull());
+    BOOST_CHECK(!settings::I::Value(test_args).isNull());
+    BOOST_CHECK(settings::Zzz::Value(test_args).isNull());
+    BOOST_CHECK(settings::Iii::Value(test_args).isNull());
 
-    BOOST_CHECK_EQUAL(test_args.GetArg("-a", "xxx"), "");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-b", "xxx"), "1");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-ccc", "xxx"), "argument");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-d", "xxx"), "e");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-fff", "xxx"), "0");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-ggg", "xxx"), "1");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-h", "xxx"), "0");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-i", "xxx"), "1");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-zzz", "xxx"), "xxx");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-iii", "xxx"), "xxx");
+    BOOST_CHECK_EQUAL(settings::A::As<std::string>::Get(test_args, "xxx"), "");
+    BOOST_CHECK_EQUAL(settings::B::As<std::string>::Get(test_args, "xxx"), "1");
+    BOOST_CHECK_EQUAL(settings::Ccc::As<std::string>::Get(test_args, "xxx"), "argument");
+    BOOST_CHECK_EQUAL(settings::D::As<std::string>::Get(test_args, "xxx"), "e");
+    BOOST_CHECK_EQUAL(settings::Fff::As<std::string>::Get(test_args, "xxx"), "0");
+    BOOST_CHECK_EQUAL(settings::Ggg::As<std::string>::Get(test_args, "xxx"), "1");
+    BOOST_CHECK_EQUAL(settings::H::As<std::string>::Get(test_args, "xxx"), "0");
+    BOOST_CHECK_EQUAL(settings::I::As<std::string>::Get(test_args, "xxx"), "1");
+    BOOST_CHECK_EQUAL(settings::Zzz::As<std::string>::Get(test_args, "xxx"), "xxx");
+    BOOST_CHECK_EQUAL(settings::Iii::Get(test_args, "xxx"), "xxx");
 
     for (const bool def : {false, true}) {
-        BOOST_CHECK(test_args.GetBoolArg("-a", def));
-        BOOST_CHECK(test_args.GetBoolArg("-b", def));
-        BOOST_CHECK(!test_args.GetBoolArg("-ccc", def));
-        BOOST_CHECK(!test_args.GetBoolArg("-d", def));
-        BOOST_CHECK(!test_args.GetBoolArg("-fff", def));
-        BOOST_CHECK(test_args.GetBoolArg("-ggg", def));
-        BOOST_CHECK(!test_args.GetBoolArg("-h", def));
-        BOOST_CHECK(test_args.GetBoolArg("-i", def));
-        BOOST_CHECK(test_args.GetBoolArg("-zzz", def) == def);
-        BOOST_CHECK(test_args.GetBoolArg("-iii", def) == def);
+        BOOST_CHECK(settings::A::As<bool>::Get(test_args, def));
+        BOOST_CHECK(settings::B::As<bool>::Get(test_args, def));
+        BOOST_CHECK(!settings::Ccc::As<bool>::Get(test_args, def));
+        BOOST_CHECK(!settings::D::As<bool>::Get(test_args, def));
+        BOOST_CHECK(!settings::Fff::As<bool>::Get(test_args, def));
+        BOOST_CHECK(settings::Ggg::As<bool>::Get(test_args, def));
+        BOOST_CHECK(!settings::H::As<bool>::Get(test_args, def));
+        BOOST_CHECK(settings::I::As<bool>::Get(test_args, def));
+        BOOST_CHECK(settings::Zzz::As<bool>::Get(test_args, def) == def);
+        BOOST_CHECK(settings::Iii::As<bool>::Get(test_args, def) == def);
     }
 
-    BOOST_REQUIRE(test_args.GetArgs("-a").size() == 1);
-    BOOST_CHECK(test_args.GetArgs("-a").front() == "");
-    BOOST_REQUIRE(test_args.GetArgs("-b").size() == 1);
-    BOOST_CHECK(test_args.GetArgs("-b").front() == "1");
-    BOOST_REQUIRE(test_args.GetArgs("-ccc").size() == 2);
-    BOOST_CHECK(test_args.GetArgs("-ccc").front() == "argument");
-    BOOST_CHECK(test_args.GetArgs("-ccc").back() == "multiple");
-    BOOST_CHECK(test_args.GetArgs("-fff").size() == 0);
-    BOOST_CHECK(test_args.GetArgs("-nofff").size() == 0);
-    BOOST_REQUIRE(test_args.GetArgs("-ggg").size() == 1);
-    BOOST_CHECK(test_args.GetArgs("-ggg").front() == "1");
-    BOOST_CHECK(test_args.GetArgs("-noggg").size() == 0);
-    BOOST_CHECK(test_args.GetArgs("-h").size() == 0);
-    BOOST_CHECK(test_args.GetArgs("-noh").size() == 0);
-    BOOST_REQUIRE(test_args.GetArgs("-i").size() == 1);
-    BOOST_CHECK(test_args.GetArgs("-i").front() == "1");
-    BOOST_CHECK(test_args.GetArgs("-noi").size() == 0);
-    BOOST_CHECK(test_args.GetArgs("-zzz").size() == 0);
+    BOOST_REQUIRE(settings::A::Get(test_args).size() == 1);
+    BOOST_CHECK(settings::A::Get(test_args).front() == "");
+    BOOST_REQUIRE(settings::B::Get(test_args).size() == 1);
+    BOOST_CHECK(settings::B::Get(test_args).front() == "1");
+    BOOST_REQUIRE(settings::Ccc::Get(test_args).size() == 2);
+    BOOST_CHECK(settings::Ccc::Get(test_args).front() == "argument");
+    BOOST_CHECK(settings::Ccc::Get(test_args).back() == "multiple");
+    BOOST_CHECK(settings::Fff::Get(test_args).size() == 0);
+    BOOST_CHECK(settings::Nofff::Get(test_args).size() == 0);
+    BOOST_REQUIRE(settings::Ggg::Get(test_args).size() == 1);
+    BOOST_CHECK(settings::Ggg::Get(test_args).front() == "1");
+    BOOST_CHECK(settings::Noggg::Get(test_args).size() == 0);
+    BOOST_CHECK(settings::H::Get(test_args).size() == 0);
+    BOOST_CHECK(settings::Noh::Get(test_args).size() == 0);
+    BOOST_REQUIRE(settings::I::Get(test_args).size() == 1);
+    BOOST_CHECK(settings::I::Get(test_args).front() == "1");
+    BOOST_CHECK(settings::Noi::Get(test_args).size() == 0);
+    BOOST_CHECK(settings::Zzz::Get(test_args).size() == 0);
 
-    BOOST_CHECK(!test_args.IsArgNegated("-a"));
-    BOOST_CHECK(!test_args.IsArgNegated("-b"));
-    BOOST_CHECK(!test_args.IsArgNegated("-ccc"));
-    BOOST_CHECK(!test_args.IsArgNegated("-d"));
-    BOOST_CHECK(test_args.IsArgNegated("-fff"));
-    BOOST_CHECK(!test_args.IsArgNegated("-ggg"));
-    BOOST_CHECK(test_args.IsArgNegated("-h")); // last setting takes precedence
-    BOOST_CHECK(!test_args.IsArgNegated("-i")); // last setting takes precedence
-    BOOST_CHECK(!test_args.IsArgNegated("-zzz"));
+    BOOST_CHECK(!settings::A::Value(test_args).isFalse());
+    BOOST_CHECK(!settings::B::Value(test_args).isFalse());
+    BOOST_CHECK(!settings::Ccc::Value(test_args).isFalse());
+    BOOST_CHECK(!settings::D::Value(test_args).isFalse());
+    BOOST_CHECK(settings::Fff::Value(test_args).isFalse());
+    BOOST_CHECK(!settings::Ggg::Value(test_args).isFalse());
+    BOOST_CHECK(settings::H::Value(test_args).isFalse()); // last setting takes precedence
+    BOOST_CHECK(!settings::I::Value(test_args).isFalse()); // last setting takes precedence
+    BOOST_CHECK(!settings::Zzz::Value(test_args).isFalse());
 
     // Test sections work
     test_args.SelectConfigNetwork("sec1");
 
     // same as original
-    BOOST_CHECK_EQUAL(test_args.GetArg("-a", "xxx"), "");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-b", "xxx"), "1");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-fff", "xxx"), "0");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-ggg", "xxx"), "1");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-zzz", "xxx"), "xxx");
-    BOOST_CHECK_EQUAL(test_args.GetArg("-iii", "xxx"), "xxx");
+    BOOST_CHECK_EQUAL(settings::A::As<std::string>::Get(test_args, "xxx"), "");
+    BOOST_CHECK_EQUAL(settings::B::As<std::string>::Get(test_args, "xxx"), "1");
+    BOOST_CHECK_EQUAL(settings::Fff::As<std::string>::Get(test_args, "xxx"), "0");
+    BOOST_CHECK_EQUAL(settings::Ggg::As<std::string>::Get(test_args, "xxx"), "1");
+    BOOST_CHECK_EQUAL(settings::Zzz::As<std::string>::Get(test_args, "xxx"), "xxx");
+    BOOST_CHECK_EQUAL(settings::Iii::Get(test_args, "xxx"), "xxx");
     // d is overridden
-    BOOST_CHECK(test_args.GetArg("-d", "xxx") == "eee");
+    BOOST_CHECK(settings::D::As<std::string>::Get(test_args, "xxx") == "eee");
     // section-specific setting
-    BOOST_CHECK(test_args.GetArg("-h", "xxx") == "1");
+    BOOST_CHECK(settings::H::As<std::string>::Get(test_args, "xxx") == "1");
     // section takes priority for multiple values
-    BOOST_CHECK(test_args.GetArg("-ccc", "xxx") == "extend1");
+    BOOST_CHECK(settings::Ccc::As<std::string>::Get(test_args, "xxx") == "extend1");
     // check multiple values works
     const std::vector<std::string> sec1_ccc_expected = {"extend1","extend2","argument","multiple"};
-    const auto& sec1_ccc_res = test_args.GetArgs("-ccc");
+    const auto& sec1_ccc_res = settings::Ccc::Get(test_args);
     BOOST_CHECK_EQUAL_COLLECTIONS(sec1_ccc_res.begin(), sec1_ccc_res.end(), sec1_ccc_expected.begin(), sec1_ccc_expected.end());
 
     test_args.SelectConfigNetwork("sec2");
 
     // same as original
-    BOOST_CHECK(test_args.GetArg("-a", "xxx") == "");
-    BOOST_CHECK(test_args.GetArg("-b", "xxx") == "1");
-    BOOST_CHECK(test_args.GetArg("-d", "xxx") == "e");
-    BOOST_CHECK(test_args.GetArg("-fff", "xxx") == "0");
-    BOOST_CHECK(test_args.GetArg("-ggg", "xxx") == "1");
-    BOOST_CHECK(test_args.GetArg("-zzz", "xxx") == "xxx");
-    BOOST_CHECK(test_args.GetArg("-h", "xxx") == "0");
+    BOOST_CHECK(settings::A::As<std::string>::Get(test_args, "xxx") == "");
+    BOOST_CHECK(settings::B::As<std::string>::Get(test_args, "xxx") == "1");
+    BOOST_CHECK(settings::D::As<std::string>::Get(test_args, "xxx") == "e");
+    BOOST_CHECK(settings::Fff::As<std::string>::Get(test_args, "xxx") == "0");
+    BOOST_CHECK(settings::Ggg::As<std::string>::Get(test_args, "xxx") == "1");
+    BOOST_CHECK(settings::Zzz::As<std::string>::Get(test_args, "xxx") == "xxx");
+    BOOST_CHECK(settings::H::As<std::string>::Get(test_args, "xxx") == "0");
     // section-specific setting
-    BOOST_CHECK(test_args.GetArg("-iii", "xxx") == "2");
+    BOOST_CHECK(settings::Iii::Get(test_args, "xxx") == "2");
     // section takes priority for multiple values
-    BOOST_CHECK(test_args.GetArg("-ccc", "xxx") == "extend3");
+    BOOST_CHECK(settings::Ccc::As<std::string>::Get(test_args, "xxx") == "extend3");
     // check multiple values works
     const std::vector<std::string> sec2_ccc_expected = {"extend3","argument","multiple"};
-    const auto& sec2_ccc_res = test_args.GetArgs("-ccc");
+    const auto& sec2_ccc_res = settings::Ccc::Get(test_args);
     BOOST_CHECK_EQUAL_COLLECTIONS(sec2_ccc_res.begin(), sec2_ccc_res.end(), sec2_ccc_expected.begin(), sec2_ccc_expected.end());
 
     // Test section only options
@@ -587,21 +588,21 @@ BOOST_AUTO_TEST_CASE(util_ReadConfigStream)
     test_args.ReadConfigString(str_config);
 
     test_args.SelectConfigNetwork(ChainTypeToString(ChainType::MAIN));
-    BOOST_CHECK(test_args.GetArg("-d", "xxx") == "e");
-    BOOST_CHECK(test_args.GetArgs("-ccc").size() == 2);
-    BOOST_CHECK(test_args.GetArg("-h", "xxx") == "0");
+    BOOST_CHECK(settings::D::As<std::string>::Get(test_args, "xxx") == "e");
+    BOOST_CHECK(settings::Ccc::Get(test_args).size() == 2);
+    BOOST_CHECK(settings::H::As<std::string>::Get(test_args, "xxx") == "0");
 
     test_args.SelectConfigNetwork("sec1");
-    BOOST_CHECK(test_args.GetArg("-d", "xxx") == "eee");
-    BOOST_CHECK(test_args.GetArgs("-d").size() == 1);
-    BOOST_CHECK(test_args.GetArgs("-ccc").size() == 2);
-    BOOST_CHECK(test_args.GetArg("-h", "xxx") == "1");
+    BOOST_CHECK(settings::D::As<std::string>::Get(test_args, "xxx") == "eee");
+    BOOST_CHECK(settings::D::Get(test_args).size() == 1);
+    BOOST_CHECK(settings::Ccc::Get(test_args).size() == 2);
+    BOOST_CHECK(settings::H::As<std::string>::Get(test_args, "xxx") == "1");
 
     test_args.SelectConfigNetwork("sec2");
-    BOOST_CHECK(test_args.GetArg("-d", "xxx") == "xxx");
-    BOOST_CHECK(test_args.GetArgs("-d").size() == 0);
-    BOOST_CHECK(test_args.GetArgs("-ccc").size() == 1);
-    BOOST_CHECK(test_args.GetArg("-h", "xxx") == "0");
+    BOOST_CHECK(settings::D::As<std::string>::Get(test_args, "xxx") == "xxx");
+    BOOST_CHECK(settings::D::Get(test_args).size() == 0);
+    BOOST_CHECK(settings::Ccc::Get(test_args).size() == 1);
+    BOOST_CHECK(settings::H::As<std::string>::Get(test_args, "xxx") == "0");
 }
 
 BOOST_AUTO_TEST_CASE(util_GetArg)
@@ -628,20 +629,20 @@ BOOST_AUTO_TEST_CASE(util_GetArg)
         s.ro_config[""]["pritest4"] = {"c","d"};
     });
 
-    BOOST_CHECK_EQUAL(testArgs.GetArg("strtest1", "default"), "string...");
-    BOOST_CHECK_EQUAL(testArgs.GetArg("strtest2", "default"), "default");
-    BOOST_CHECK_EQUAL(testArgs.GetIntArg("inttest1", -1), 12345);
-    BOOST_CHECK_EQUAL(testArgs.GetIntArg("inttest2", -1), 81985529216486895LL);
-    BOOST_CHECK_EQUAL(testArgs.GetIntArg("inttest3", -1), -1);
-    BOOST_CHECK_EQUAL(testArgs.GetBoolArg("booltest1", false), true);
-    BOOST_CHECK_EQUAL(testArgs.GetBoolArg("booltest2", false), false);
-    BOOST_CHECK_EQUAL(testArgs.GetBoolArg("booltest3", false), false);
-    BOOST_CHECK_EQUAL(testArgs.GetBoolArg("booltest4", false), true);
+    BOOST_CHECK_EQUAL(settings::StrTest1::Get(testArgs, "default"), "string...");
+    BOOST_CHECK_EQUAL(settings::StrTest2::Get(testArgs, "default"), "default");
+    BOOST_CHECK_EQUAL(settings::IntTest1::Get(testArgs), 12345);
+    BOOST_CHECK_EQUAL(settings::IntTest2::Get(testArgs), 81985529216486895LL);
+    BOOST_CHECK_EQUAL(settings::IntTest3::Get(testArgs), -1);
+    BOOST_CHECK_EQUAL(settings::BoolTest1::Get(testArgs), true);
+    BOOST_CHECK_EQUAL(settings::BoolTest2::Get(testArgs), false);
+    BOOST_CHECK_EQUAL(settings::BoolTest3::Get(testArgs), false);
+    BOOST_CHECK_EQUAL(settings::BoolTest4::Get(testArgs), true);
 
-    BOOST_CHECK_EQUAL(testArgs.GetArg("pritest1", "default"), "b");
-    BOOST_CHECK_EQUAL(testArgs.GetArg("pritest2", "default"), "a");
-    BOOST_CHECK_EQUAL(testArgs.GetArg("pritest3", "default"), "a");
-    BOOST_CHECK_EQUAL(testArgs.GetArg("pritest4", "default"), "b");
+    BOOST_CHECK_EQUAL(settings::PriTest1::Get(testArgs, "default"), "b");
+    BOOST_CHECK_EQUAL(settings::PriTest2::Get(testArgs, "default"), "a");
+    BOOST_CHECK_EQUAL(settings::PriTest3::Get(testArgs, "default"), "a");
+    BOOST_CHECK_EQUAL(settings::PriTest4::Get(testArgs, "default"), "b");
 }
 
 BOOST_AUTO_TEST_CASE(util_AddCommand)
@@ -655,9 +656,9 @@ BOOST_AUTO_TEST_CASE(util_AddCommand)
 
     auto testfn = [&](const auto& argv) -> TestFail {
         TestArgsManager test_args;
-        test_args.AddArg("-opt1=<file name>", "Opt 1", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::COMMAND_OPTIONS);
-        test_args.AddArg("-opt2=<file name>", "Opt 2", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::COMMAND_OPTIONS);
-        test_args.AddArg("-opt3=<file name>", "Opt 3", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::OPTIONS);
+        settings::Opt1::Register(test_args);
+        settings::Opt2::Register(test_args);
+        settings::Opt3::Register(test_args);
 
         test_args.AddCommand("cmd1", "No specific options");
         test_args.AddCommand("cmd2", "Opt 1", {"-opt1"});
@@ -1029,8 +1030,8 @@ BOOST_FIXTURE_TEST_CASE(util_ChainMerge, ChainMergeTestingSetup)
 
     ForEachMergeSetup([&](const ActionList& arg_actions, const ActionList& conf_actions) {
         TestArgsManager parser;
-        parser.AddArg("-regtest", "regtest", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-        parser.AddArg("-testnet4", "testnet4", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+        settings::RegTest::Register(parser);
+        settings::TestNet4::Register(parser);
 
         auto arg = [](Action action) { return action == ENABLE_TEST  ? "-testnet4=1"   :
                                               action == DISABLE_TEST ? "-testnet4=0"   :

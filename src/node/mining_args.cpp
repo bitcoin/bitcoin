@@ -8,6 +8,7 @@
 #include <common/messages.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <node/mining_settings.h>
 #include <node/mining_types.h>
 #include <node/settings.h>
 #include <policy/feerate.h>
@@ -64,16 +65,16 @@ Result<void> CheckMiningOptions(BlockCreateOptions options, bool use_argnames)
 Result<BlockCreateOptions> ReadMiningArgs(const ArgsManager& args)
 {
     BlockCreateOptions options;
-    if (const auto arg{args.GetArg("-blockmintxfee")}) {
+    if (const auto arg{settings::BlockMinTxFee::Get(args)}) {
         std::optional<CAmount> block_min_tx_fee{ParseMoney(*arg)};
         if (!block_min_tx_fee) return Error{AmountErrMsg("blockmintxfee", *arg)};
         options.block_min_fee_rate = CFeeRate{*block_min_tx_fee};
     }
 
-    if (const auto arg{args.GetBoolArg("-printpriority")}) options.print_modified_fee = *arg;
+    if (const auto arg{settings::PrintPriority::Get(args)}) options.print_modified_fee = *arg;
 
-    options.block_reserved_weight = args.GetArg<uint64_t>("-blockreservedweight");
-    options.block_max_weight = args.GetArg<uint64_t>("-blockmaxweight");
+    options.block_reserved_weight = settings::BlockReservedWeight::Get(args);
+    options.block_max_weight = settings::BlockMaxWeight::Get(args);
 
     if (auto result{CheckMiningOptions(options, /*use_argnames=*/true)}; !result) return Error{util::ErrorString(result)};
     return options;
