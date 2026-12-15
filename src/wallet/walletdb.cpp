@@ -296,29 +296,31 @@ struct LoadResult
 };
 
 using LoadFunc = std::function<DBErrors(CWallet* pwallet, DataStream& key, DataStream& value, std::string& err)>;
-static LoadResult LoadRecords(CWallet* pwallet, DatabaseBatch& batch, const std::string& key, DataStream& prefix, LoadFunc load_func)
+static LoadResult LoadRecords(CWallet* pwallet, WalletDatabase& db, const std::string& key, DataStream& prefix, LoadFunc load_func)
 {
     LoadResult result;
     DataStream ssKey;
     DataStream ssValue{};
 
     Assume(!prefix.empty());
-    std::unique_ptr<DatabaseCursor> cursor = batch.GetNewPrefixCursor(prefix);
-    if (!cursor) {
-        pwallet->WalletLogPrintf("Error getting database cursor for '%s' records", key);
-        result.m_result = DBErrors::CORRUPT;
-        return result;
-    }
+    std::unique_ptr<SQLStatement> stmt = GetKVPrefixStatement(db, prefix);
 
     while (true) {
-        DatabaseCursor::Status status = cursor->Next(ssKey, ssValue);
-        if (status == DatabaseCursor::Status::DONE) {
+        ssKey.clear();
+        ssValue.clear();
+
+        SQLStatement::Status status = stmt->Step();
+        if (status == SQLStatement::Status::DONE) {
             break;
-        } else if (status == DatabaseCursor::Status::FAIL) {
+        } else if (status == SQLStatement::Status::FAIL) {
             pwallet->WalletLogPrintf("Error reading next '%s' record for wallet database", key);
             result.m_result = DBErrors::CORRUPT;
             return result;
         }
+
+        ssKey.write(*stmt->Column<std::span<const std::byte>>(0));
+        ssValue.write(*stmt->Column<std::span<const std::byte>>(1));
+
         std::string type;
         ssKey >> type;
         assert(type == key);
@@ -335,24 +337,24 @@ static LoadResult LoadRecords(CWallet* pwallet, DatabaseBatch& batch, const std:
     return result;
 }
 
-static LoadResult LoadRecords(CWallet* pwallet, DatabaseBatch& batch, const std::string& key, LoadFunc load_func)
+static LoadResult LoadRecords(CWallet* pwallet, WalletDatabase& db, const std::string& key, LoadFunc load_func)
 {
     DataStream prefix;
     prefix << key;
-    return LoadRecords(pwallet, batch, key, prefix, load_func);
+    return LoadRecords(pwallet, db, key, prefix, load_func);
 }
 
 bool WalletDatastore::IsEncrypted()
 {
     DataStream prefix;
-    auto res = LoadRecords(nullptr, *m_batch, DBKeys::MASTER_KEY, nullptr);
+    auto res = LoadRecords(nullptr, GetDatabase(), DBKeys::MASTER_KEY, nullptr);
     return res.m_records > 0;
 }
 
-static bool HasLegacyRecords(DatabaseBatch& batch)
+static bool HasLegacyRecords(WalletDatabase& db)
 {
     for (const auto& type : DBKeys::LEGACY_TYPES) {
-        auto res = LoadRecords(nullptr, batch, type, nullptr);
+        auto res = LoadRecords(nullptr, db, type, nullptr);
         if (res.m_records > 0) {
             return true;
         }
@@ -368,15 +370,15 @@ static DataStream PrefixStream(const Args&... args)
     return prefix;
 }
 
-static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& batch, int last_client) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, WalletDatabase& db, int last_client) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
 {
     AssertLockHeld(pwallet->cs_wallet);
 
     // Load descriptor record
     int num_keys = 0;
     int num_ckeys= 0;
-    LoadResult desc_res = LoadRecords(pwallet, batch, DBKeys::WALLETDESCRIPTOR,
-        [&batch, &num_keys, &num_ckeys, &last_client] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& strErr) {
+    LoadResult desc_res = LoadRecords(pwallet, db, DBKeys::WALLETDESCRIPTOR,
+        [&db, &num_keys, &num_ckeys, &last_client] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& strErr) {
         DBErrors result = DBErrors::LOAD_OK;
 
         uint256 id;
@@ -398,7 +400,7 @@ static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& bat
 
         // Get key cache for this descriptor
         DataStream prefix = PrefixStream(DBKeys::WALLETDESCRIPTORCACHE, id);
-        LoadResult key_cache_res = LoadRecords(pwallet, batch, DBKeys::WALLETDESCRIPTORCACHE, prefix,
+        LoadResult key_cache_res = LoadRecords(pwallet, db, DBKeys::WALLETDESCRIPTORCACHE, prefix,
             [&id, &cache] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
             bool parent = true;
             uint256 desc_id;
@@ -434,7 +436,7 @@ static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& bat
 
         // Get last hardened cache for this descriptor
         prefix = PrefixStream(DBKeys::WALLETDESCRIPTORLHCACHE, id);
-        LoadResult lh_cache_res = LoadRecords(pwallet, batch, DBKeys::WALLETDESCRIPTORLHCACHE, prefix,
+        LoadResult lh_cache_res = LoadRecords(pwallet, db, DBKeys::WALLETDESCRIPTORLHCACHE, prefix,
             [&id, &cache] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
             uint256 desc_id;
             uint32_t key_exp_index;
@@ -460,7 +462,7 @@ static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& bat
         // Get unencrypted keys
         KeyMap keys;
         prefix = PrefixStream(DBKeys::WALLETDESCRIPTORKEY, id);
-        LoadResult key_res = LoadRecords(pwallet, batch, DBKeys::WALLETDESCRIPTORKEY, prefix,
+        LoadResult key_res = LoadRecords(pwallet, db, DBKeys::WALLETDESCRIPTORKEY, prefix,
             [&id, &keys] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& strErr) {
             uint256 desc_id;
             CPubKey pubkey;
@@ -502,7 +504,7 @@ static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& bat
         // Get encrypted keys
         CryptedKeyMap ckeys;
         prefix = PrefixStream(DBKeys::WALLETDESCRIPTORCKEY, id);
-        LoadResult ckey_res = LoadRecords(pwallet, batch, DBKeys::WALLETDESCRIPTORCKEY, prefix,
+        LoadResult ckey_res = LoadRecords(pwallet, db, DBKeys::WALLETDESCRIPTORCKEY, prefix,
             [&id, &ckeys] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
             uint256 desc_id;
             CPubKey pubkey;
@@ -542,13 +544,13 @@ static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& bat
     return desc_res.m_result;
 }
 
-static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadAddressBookRecords(CWallet* pwallet, WalletDatabase& db) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
 {
     AssertLockHeld(pwallet->cs_wallet);
     DBErrors result = DBErrors::LOAD_OK;
 
     // Load name record
-    LoadResult name_res = LoadRecords(pwallet, batch, DBKeys::NAME,
+    LoadResult name_res = LoadRecords(pwallet, db, DBKeys::NAME,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
         std::string strAddress;
         key >> strAddress;
@@ -560,7 +562,7 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
     result = std::max(result, name_res.m_result);
 
     // Load purpose record
-    LoadResult purpose_res = LoadRecords(pwallet, batch, DBKeys::PURPOSE,
+    LoadResult purpose_res = LoadRecords(pwallet, db, DBKeys::PURPOSE,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
         std::string strAddress;
         key >> strAddress;
@@ -576,7 +578,7 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
     result = std::max(result, purpose_res.m_result);
 
     // Load destination data record
-    LoadResult dest_res = LoadRecords(pwallet, batch, DBKeys::DESTDATA,
+    LoadResult dest_res = LoadRecords(pwallet, db, DBKeys::DESTDATA,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
         std::string strAddress, strKey, strValue;
         key >> strAddress;
@@ -603,13 +605,13 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
     return result;
 }
 
-static std::map<Wtxid, CTransactionRef> ReadWtxVariants(CWallet* pwallet, DatabaseBatch& batch, const Txid& txid)
+static std::map<Wtxid, CTransactionRef> ReadWtxVariants(CWallet* pwallet, WalletDatabase& db, const Txid& txid)
 {
     std::map<Wtxid, CTransactionRef> variants;
 
     DataStream prefix;
     prefix << DBKeys::WTX_VARIANT << txid;
-    (void)LoadRecords(pwallet, batch, DBKeys::WTX_VARIANT, prefix,
+    (void)LoadRecords(pwallet, db, DBKeys::WTX_VARIANT, prefix,
         [&variants, &txid](CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
         CTransactionRef tx;
         value >> TX_WITH_WITNESS(tx);
@@ -624,19 +626,19 @@ static std::map<Wtxid, CTransactionRef> ReadWtxVariants(CWallet* pwallet, Databa
     return variants;
 }
 
-static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadTxRecords(CWallet* pwallet, WalletDatabase& db) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
 {
     AssertLockHeld(pwallet->cs_wallet);
     DBErrors result = DBErrors::LOAD_OK;
 
     // Load tx record
-    LoadResult tx_res = LoadRecords(pwallet, batch, DBKeys::TX,
-        [&batch] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+    LoadResult tx_res = LoadRecords(pwallet, db, DBKeys::TX,
+        [&db] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
         DBErrors result = DBErrors::LOAD_OK;
         Txid hash;
         key >> hash;
         try {
-            CWalletTx wtx{deserialize, value, ReadWtxVariants(pwallet, batch, hash)};
+            CWalletTx wtx{deserialize, value, ReadWtxVariants(pwallet, db, hash)};
             if (wtx.GetHash() != hash) {
                 result = std::max(result, DBErrors::NEED_RESCAN);
             }
@@ -659,7 +661,7 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_
     result = std::max(result, tx_res.m_result);
 
     // Load locked utxo record
-    LoadResult locked_utxo_res = LoadRecords(pwallet, batch, DBKeys::LOCKED_UTXO,
+    LoadResult locked_utxo_res = LoadRecords(pwallet, db, DBKeys::LOCKED_UTXO,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
         Txid hash;
         uint32_t n;
@@ -672,7 +674,7 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_
 
     // Load orderposnext record
     // Note: There should only be one ORDERPOSNEXT record with nothing trailing the type
-    LoadResult order_pos_res = LoadRecords(pwallet, batch, DBKeys::ORDERPOSNEXT,
+    LoadResult order_pos_res = LoadRecords(pwallet, db, DBKeys::ORDERPOSNEXT,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
         try {
             value >> pwallet->nOrderPosNext;
@@ -695,7 +697,7 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_
     return result;
 }
 
-static DBErrors LoadActiveSPKMs(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadActiveSPKMs(CWallet* pwallet, WalletDatabase& db) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
 {
     AssertLockHeld(pwallet->cs_wallet);
     DBErrors result = DBErrors::LOAD_OK;
@@ -703,7 +705,7 @@ static DBErrors LoadActiveSPKMs(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIV
     // Load spk records
     std::set<std::pair<OutputType, bool>> seen_spks;
     for (const auto& spk_key : {DBKeys::ACTIVEEXTERNALSPK, DBKeys::ACTIVEINTERNALSPK}) {
-        LoadResult spkm_res = LoadRecords(pwallet, batch, spk_key,
+        LoadResult spkm_res = LoadRecords(pwallet, db, spk_key,
             [&seen_spks, &spk_key] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& strErr) {
             uint8_t output_type;
             key >> output_type;
@@ -724,12 +726,12 @@ static DBErrors LoadActiveSPKMs(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIV
     return result;
 }
 
-static DBErrors LoadDecryptionKeys(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadDecryptionKeys(CWallet* pwallet, WalletDatabase& db) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
 {
     AssertLockHeld(pwallet->cs_wallet);
 
     // Load decryption key (mkey) records
-    LoadResult mkey_res = LoadRecords(pwallet, batch, DBKeys::MASTER_KEY,
+    LoadResult mkey_res = LoadRecords(pwallet, db, DBKeys::MASTER_KEY,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
         if (!LoadEncryptionKey(pwallet, key, value, err)) {
             return DBErrors::CORRUPT;
@@ -776,29 +778,29 @@ DBErrors WalletDatastore::LoadWallet(CWallet* pwallet)
 #endif
 
         // Make sure there are no legacy records
-        if (HasLegacyRecords(*m_batch)) {
+        if (HasLegacyRecords(GetDatabase())) {
             pwallet->WalletLogPrintf("Error: Unexpected legacy entry found in descriptor wallet %s. The wallet might have been tampered with or created with malicious intent.", pwallet->GetName());
             return DBErrors::UNEXPECTED_LEGACY_ENTRY;
         }
 
         // Load descriptors
-        result = std::max(LoadDescriptorWalletRecords(pwallet, *m_batch, last_client), result);
+        result = std::max(LoadDescriptorWalletRecords(pwallet, GetDatabase(), last_client), result);
         // Early return if there are unknown descriptors. Later loading of ACTIVEINTERNALSPK and ACTIVEEXTERNALEXPK
         // may reference the unknown descriptor's ID which can result in a misleading corruption error
         // when in reality the wallet is simply too new.
         if (result == DBErrors::UNKNOWN_DESCRIPTOR) return result;
 
         // Load address book
-        result = std::max(LoadAddressBookRecords(pwallet, *m_batch), result);
+        result = std::max(LoadAddressBookRecords(pwallet, GetDatabase()), result);
 
         // Load SPKMs
-        result = std::max(LoadActiveSPKMs(pwallet, *m_batch), result);
+        result = std::max(LoadActiveSPKMs(pwallet, GetDatabase()), result);
 
         // Load decryption keys
-        result = std::max(LoadDecryptionKeys(pwallet, *m_batch), result);
+        result = std::max(LoadDecryptionKeys(pwallet, GetDatabase()), result);
 
         // Load tx records
-        result = std::max(LoadTxRecords(pwallet, *m_batch), result);
+        result = std::max(LoadTxRecords(pwallet, GetDatabase()), result);
     } catch (std::runtime_error& e) {
         // Exceptions that can be ignored or treated as non-critical are handled by the individual loading functions.
         // Any uncaught exceptions will be caught here and treated as critical.
