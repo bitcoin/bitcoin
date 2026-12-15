@@ -901,7 +901,7 @@ void loadStyleSheet(bool fForceUpdate)
 
             for (const auto& file : vecFiles) {
                 QFile qFile(file);
-                if (!qFile.open(QFile::ReadOnly)) {
+                if (!qFile.open(QFile::ReadOnly | QFile::Text)) {
                     throw std::runtime_error(strprintf("%s: Failed to open file: %s", __func__, file.toStdString()));
                 }
 
@@ -1109,6 +1109,8 @@ QString ConnectionTypeToQString(ConnectionType conn_type, bool prepend_direction
     case ConnectionType::FEELER: return prefix + QObject::tr("Feeler");
     //: Short-lived peer connection type that solicits known addresses from a peer.
     case ConnectionType::ADDR_FETCH: return prefix + QObject::tr("Address Fetch");
+    //: Short-lived peer connection type that is used for broadcasting privacy-sensitive data.
+    case ConnectionType::PRIVATE_BROADCAST: return prefix + QObject::tr("Private Broadcast");
     } // no default case, so the compiler can warn about missing cases
     assert(false);
 }

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,11 @@ public:
     bool IsValid() const { return fValid; }
 };
 
+
+//! Thrown by CSuperblock for a trigger whose event_block_height cannot hold a superblock.
+struct InvalidSuperblockHeight : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 /**
 *  Trigger : Superblock
@@ -132,6 +138,19 @@ struct ProposalWindow {
  */
 ProposalWindow EstimateProposalWindow(int first_superblock, int payments, int superblock_cycle, int ref_height,
                                       int64_t ref_time);
+
+enum class TriggerStatus {
+    Live,
+    //! The object's data cannot be read as a superblock trigger.
+    Malformed,
+    //! A superblock height that is not live at cachedHeight, or a height that cannot hold a superblock.
+    //! Nodes before v24.0.6 keep and relay triggers for any height, so this is not misbehaviour.
+    NotLive,
+};
+
+/** Whether a TRIGGER object describes a superblock that is live at cachedHeight. This only parses
+ *  the object's data, so it is cheap enough to run before the object's signature is checked. */
+TriggerStatus CheckTrigger(const CGovernanceObject& obj, int cachedHeight);
 
 /**
  * Owns the set of active superblock triggers. Trigger lifecycle is fully

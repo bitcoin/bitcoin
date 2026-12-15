@@ -341,19 +341,18 @@ class DashGovernanceTest (DashTestFramework):
         self.bump_mocktime(1)
         self.generate(self.nodes[0], 1, sync_fun=self.sync_blocks())
 
-        self.log.info("Should see same YES and NO vote count for both triggers on all nodes now")
+        self.log.info("Both triggers pay the same proposals, so every masternode votes YES on both of them")
+        winning_data = self.nodes[0].gobject("list", "valid", "triggers")[winning_trigger_hash]["DataString"]
+        assert_equal(isolated.gobject("list", "valid", "triggers")[isolated_trigger_hash]["DataString"], winning_data)
         for node in self.nodes:
-            self.wait_until(lambda: node.gobject("list", "valid", "triggers")[winning_trigger_hash]['YesCount'] == self.mn_count - 1, timeout=5)
-            self.wait_until(lambda: node.gobject("list", "valid", "triggers")[winning_trigger_hash]['NoCount'] == 1, timeout=5)
-            self.wait_until(lambda: node.gobject("list", "valid", "triggers")[isolated_trigger_hash]['YesCount'] == 1, timeout=5)
-            self.wait_until(lambda: node.gobject("list", "valid", "triggers")[isolated_trigger_hash]['NoCount'] == self.mn_count - 1, timeout=5)
+            for trigger_hash in [winning_trigger_hash, isolated_trigger_hash]:
+                self.wait_until(lambda: node.gobject("list", "valid", "triggers")[trigger_hash]['YesCount'] == self.mn_count, timeout=5)
+                assert_equal(node.gobject("list", "valid", "triggers")[trigger_hash]['NoCount'], 0)
 
         self.log.info("Should have 25 votes on all nodes")
-        # All 4 non-isolated nodes voted NO for a trigger created by a now reconnected node.
-        # They also see 1 YES vote for this trigger the reconnected node created earlier.
-        # The reconnected node received earlier votes from non-isolated ones and
-        # voted NO vote for the trigger non-isolated node created.
-        # So everyone should be on the same page now with 25 votes total.
+        # All 4 non-isolated nodes voted YES for the trigger created by the now reconnected node,
+        # which voted YES for it earlier, and the reconnected node voted YES for the trigger
+        # the non-isolated node created. So everyone should be on the same page now with 25 votes total.
         for node in self.nodes:
             assert_equal(node.gobject("count")["votes"], 25)
 
@@ -392,8 +391,9 @@ class DashGovernanceTest (DashTestFramework):
                 self.bump_mocktime(1)
                 self.generate(self.nodes[0], 1, sync_fun=self.sync_blocks())
             # Votes on both triggers should NOT change
-            assert_equal(self.nodes[0].gobject("list", "valid", "triggers")[winning_trigger_hash]['NoCount'], 1)
-            assert_equal(self.nodes[0].gobject("list", "valid", "triggers")[isolated_trigger_hash]['NoCount'], self.mn_count - 1)
+            for trigger_hash in [winning_trigger_hash, isolated_trigger_hash]:
+                assert_equal(self.nodes[0].gobject("list", "valid", "triggers")[trigger_hash]['YesCount'], self.mn_count)
+                assert_equal(self.nodes[0].gobject("list", "valid", "triggers")[trigger_hash]['NoCount'], 0)
 
         block_count = self.nodes[0].getblockcount()
         n = sb_immaturity_window - block_count % sb_cycle

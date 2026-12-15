@@ -422,6 +422,11 @@ private:
     void CheckOrphanVotes(const std::shared_ptr<CGovernanceObject>& govobj)
         EXCLUSIVE_LOCKS_REQUIRED(cs_store, !cs_relay);
 
+    /** Whether cached YES-FUNDING votes for the unknown object nHash, counted once per masternode
+     *  with its voting weight, reach the threshold a proposal needs to be funded. */
+    bool OrphanVotesReachFundingThreshold(const uint256& nHash, const CDeterministicMNList& tip_mn_list)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_store);
+
     void RebuildIndexes()
         EXCLUSIVE_LOCKS_REQUIRED(cs_store);
 

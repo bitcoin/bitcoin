@@ -47,6 +47,8 @@ class CInstantSendManager;
 static constexpr int COINJOIN_AUTO_TIMEOUT_MIN = 5;
 static constexpr int COINJOIN_AUTO_TIMEOUT_MAX = 15;
 static constexpr int COINJOIN_QUEUE_TIMEOUT = 30;
+//! How far a DSTX signature time may be from ours, in seconds
+static constexpr int COINJOIN_DSTX_TIMEOUT = 60 * 60;
 static constexpr int COINJOIN_SIGNING_TIMEOUT = 15;
 //! How long a successfully mixed input is kept locked while waiting for the finalized
 //! mixing transaction before chain/mempool spentness is double-checked and the input is
@@ -354,6 +356,7 @@ public:
     [[nodiscard]] const std::optional<int>& GetConfirmedHeight() const { return nConfirmedHeight; }
     void SetConfirmedHeight(std::optional<int> nConfirmedHeightIn) { assert(nConfirmedHeightIn == std::nullopt || *nConfirmedHeightIn > 0); nConfirmedHeight = nConfirmedHeightIn; }
     [[nodiscard]] bool IsExpired(const CBlockIndex* pindex, const chainlock::Chainlocks& clhandler) const;
+    [[nodiscard]] bool IsTimeOutOfBounds() const;
     /**
      * Trivial structural checks against the V24-dependent rules at pindex. When the tx fails
      * only because V24 is not active at pindex but would be structurally valid on a post-V24
