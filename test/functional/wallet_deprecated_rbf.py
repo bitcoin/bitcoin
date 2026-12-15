@@ -4,7 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test deprecation of wallet RBF RPCs and startup options."""
 from test_framework.messages import MAX_BIP125_RBF_SEQUENCE
-from test_framework.util import assert_equal, assert_not_equal, assert_greater_than, assert_raises_rpc_error, JSONRPCException
+from test_framework.util import assert_equal, assert_not_equal, assert_greater_than, assert_raises_rpc_error
 from test_framework.test_framework import BitcoinTestFramework
 
 DEPRECATED_RPC_MESSAGE = "Deprecated \"replaceable\" argument passed. Run with -deprecatedrpc=bip125 startup option to use it."
@@ -62,14 +62,7 @@ class WalletDeprecatedRBFTest(BitcoinTestFramework):
         assert_raises_rpc_error(-32, DEPRECATED_RPC_MESSAGE, wallet.createrawtransaction, inputs=[unspent], outputs=[{wallet.getnewaddress(): 1}], replaceable=True)
         assert_raises_rpc_error(-32, DEPRECATED_RPC_MESSAGE, wallet.createpsbt, inputs=[unspent], outputs=[{wallet.getnewaddress(): 1}], replaceable=True)
         for rpc in send_rpcs:
-            try:
-                rpc(True)
-                raise AssertionError("Expected an exception to be raised")
-            except JSONRPCException as e:
-                assert_equal(e.error["code"], -32)
-                assert_equal(e.error["message"], DEPRECATED_RPC_MESSAGE)
-            except Exception as e:
-                raise AssertionError("Unexpected exception raised: " + type(e).__name__)
+            assert_raises_rpc_error(-32, DEPRECATED_RPC_MESSAGE, rpc, True)
 
         # restart the node with deprecated startup options
         self.restart_node(0, extra_args=["-walletrbf=0", "-deprecatedrpc=bip125"])
