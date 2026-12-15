@@ -386,6 +386,14 @@ BOOST_AUTO_TEST_CASE(CheckedConfig)
     BOOST_CHECK_EQUAL(ParseAndGet<Checked<int64_t>>({}, "s=abc\n"), "error(Cannot set -s value to 'abc'. It must be set to an integer.)");
     // The command line overrides the configuration file.
     BOOST_CHECK_EQUAL(ParseAndGet<Checked<int64_t>>({"-s=6"}, "s=5\n"), "6");
+
+    // A checked setting can only be assigned once in a section of the
+    // configuration file. Legacy settings ignore assignments after the first.
+    BOOST_CHECK_EQUAL(ParseAndGet<Checked<int64_t>>({}, "s=5\ns=6\n"), "error(Multiple values specified for -s in same section of config file.)");
+    BOOST_CHECK_EQUAL(ParseAndGet<Checked<int64_t>>({}, "s=5\ns=5\n"), "error(Multiple values specified for -s in same section of config file.)");
+    BOOST_CHECK_EQUAL(ParseAndGet<Checked<int64_t>>({}, "s=5\nnos=1\n"), "error(Multiple values specified for -s in same section of config file.)");
+    BOOST_CHECK_EQUAL(ParseAndGet<Checked<int64_t>>({}, "s=5\n[main]\ns=6\n"), "5");
+    BOOST_CHECK_EQUAL(ParseAndGet<Legacy<int64_t>>({}, "s=5\ns=6\n"), "5");
 }
 
 // Check retrieval of checked settings whose stored values did not come from

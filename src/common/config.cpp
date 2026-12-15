@@ -105,6 +105,18 @@ bool ArgsManager::ReadConfigStream(std::istream& stream, const std::string& file
             if (!value) {
                 return false;
             }
+            // A checked setting can only be assigned once in a section of the
+            // configuration file. For legacy settings later assignments are
+            // accepted and silently ignored. Checked settings are never
+            // list settings, which need more than one assignment.
+            const Arg* arg{FindArg_('-' + key.name)};
+            if (arg && !arg->m_info.legacy) {
+                const auto section{m_settings.ro_config.find(key.section)};
+                if (section != m_settings.ro_config.end() && section->second.contains(key.name)) {
+                    error = strprintf("Multiple values specified for -%s in same section of config file.", key.name);
+                    return false;
+                }
+            }
             m_settings.ro_config[key.section][key.name].push_back(*value);
         } else {
             if (ignore_invalid_keys) {
