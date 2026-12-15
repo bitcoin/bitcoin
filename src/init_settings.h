@@ -26,6 +26,11 @@ using CheckAddrMan = common::Setting<
     ::HelpArgs<DEFAULT_ADDRMAN_CONSISTENCY_CHECKS>
     ::Category<OptionsCategory::DEBUG_TEST>;
 
+using RpcCookieFile = common::Setting<
+    "-rpccookiefile=<loc>", fs::path, common::SettingOptions{.legacy = true},
+    "Location of the auth cookie. Relative paths will be prefixed by a net-specific datadir location. (default: data dir)">
+    ::Category<OptionsCategory::RPC>;
+
 } // namespace settings
 
 #endif // BITCOIN_INIT_SETTINGS_H
