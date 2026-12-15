@@ -168,6 +168,7 @@ RPCErrorCode HandleWalletErrorCode(const WalletErrorCode code)
     switch(code) {
         case WalletErrorCode::UnlockNeeded: return RPC_WALLET_UNLOCK_NEEDED;
         case WalletErrorCode::PassphraseIncorrect: return RPC_WALLET_PASSPHRASE_INCORRECT;
+        case WalletErrorCode::UnknownTransaction: return RPC_INVALID_ADDRESS_OR_KEY;
         case WalletErrorCode::InvalidDescriptor: return RPC_INVALID_ADDRESS_OR_KEY;
         case WalletErrorCode::InvalidParameter: return RPC_INVALID_PARAMETER;
         case WalletErrorCode::MiscError: return RPC_MISC_ERROR;

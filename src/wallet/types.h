@@ -60,6 +60,22 @@ struct CreatedTransactionResult
         : tx(_tx), fee(_fee), fee_reason(_fee_reason), change_pos(_change_pos) {}
 };
 
+//! Bump transaction returned by feebumper::CreateRateBumpTransaction
+struct BumpTransactionResult {
+    //! The fee the original transaction pays
+    CAmount old_fee;
+    //! The fee that the bump transaction pays
+    CAmount new_fee;
+    //! The bump transaction itself
+    CMutableTransaction mtx;
+};
+
+//! Committed bump transaction returned by feebumper::CommitTransaction
+struct BumpCommitResult {
+    //! Potential warnings when committing, namely if the transaction could not be marked as replaced
+    std::optional<bilingual_str> warning;
+};
+
 //! Machine-readable wallet error codes.
 //!
 //! @note Add new codes only when callers need to handle the condition
@@ -76,6 +92,9 @@ enum class WalletErrorCode {
 
     //! The passphrase does not decrypt the wallet. Callers may ask the user to enter it again.
     PassphraseIncorrect,
+
+    //! The transaction id does not refer to a transaction in the wallet.
+    UnknownTransaction,
 
     //! TODO Add correct descriptions to each error.
     //! At the moment only used by ImportDescriptors.
