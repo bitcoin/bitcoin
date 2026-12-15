@@ -698,6 +698,25 @@ class CompactBlocksTest(BitcoinTestFramework):
             test_node.send_without_ping(msg)
             test_node.wait_for_disconnect()
 
+    # A blocktxn for a block that was requested, but for which no compact block
+    # was received yet, is ignored.
+    def test_blocktxn_before_cmpctblock(self, test_node):
+        node = self.nodes[0]
+        block = self.build_block_on_tip(node)
+
+        test_node.send_without_ping(msg_headers([block]))
+        test_node.wait_for_getdata([block.hash_int], timeout=30)
+
+        msg = msg_blocktxn()
+        msg.block_transactions = BlockTransactions(block.hash_int, block.vtx)
+        with node.assert_debug_log(["sent us block transactions for block we weren't expecting"]):
+            test_node.send_and_ping(msg)
+        assert_equal(int(node.getbestblockhash(), 16), block.hashPrevBlock)
+
+        # The block request is still outstanding and can be fulfilled
+        test_node.send_and_ping(msg_block(block))
+        assert_equal(node.getbestblockhash(), block.hash_hex)
+
     def test_getblocktxn_handler(self, test_node):
         node = self.nodes[0]
         # bitcoind will not send blocktxn responses for blocks whose height is
@@ -1141,6 +1160,9 @@ class CompactBlocksTest(BitcoinTestFramework):
 
         self.log.info("Testing handling of low-work compact blocks...")
         self.test_low_work_compactblocks(self.segwit_node)
+
+        self.log.info("Testing handling of blocktxn received before a compact block...")
+        self.test_blocktxn_before_cmpctblock(self.segwit_node)
 
         self.log.info("Testing handling of incorrect blocktxn responses...")
         self.test_incorrect_blocktxn_response(self.segwit_node)
