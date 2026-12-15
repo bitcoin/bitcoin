@@ -355,7 +355,7 @@ static bool InitRPCAuthentication()
     if (settings::RpcPassword::Get(gArgs) == "")
     {
         std::optional<fs::perms> cookie_perms{std::nullopt};
-        auto cookie_perms_arg{gArgs.GetArg("-rpccookieperms")};
+        auto cookie_perms_arg{settings::RpcCookiePerms::Get(gArgs)};
         if (cookie_perms_arg) {
             auto perm_opt = InterpretPermString(*cookie_perms_arg);
             if (!perm_opt) {

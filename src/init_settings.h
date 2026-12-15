@@ -42,6 +42,11 @@ using Conf = common::Setting<
     "Specify path to read-only configuration file. Relative paths will be prefixed by datadir location (only useable from command line, not configuration file) (default: %s)">
     ::HelpFn<[](const auto& help) { return help.Format(BITCOIN_CONF_FILENAME); }>;
 
+using RpcCookiePerms = common::Setting<
+    "-rpccookieperms=<readable-by>", std::optional<std::string>, common::SettingOptions{.legacy = true},
+    "Set permissions on the RPC auth cookie file so that it is readable by [owner|group|all] (default: owner [via umask 0077])">
+    ::Category<OptionsCategory::RPC>;
+
 } // namespace settings
 
 #endif // BITCOIN_INIT_SETTINGS_H
