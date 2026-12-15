@@ -1,9 +1,9 @@
 package=native_capnp
-$(package)_version=1.5.0
-$(package)_download_path=https://capnproto.org/
+$(package)_version=1.6.1
+$(package)_download_path=https://capnproto.org
 $(package)_download_file=capnproto-c++-$($(package)_version).tar.gz
 $(package)_file_name=capnproto-cxx-$($(package)_version).tar.gz
-$(package)_sha256_hash=77dbc13ca82d9c87ddb4581dd49559d45b63096433d3dadea08b7f31b360a5ba
+$(package)_sha256_hash=7df1c88ff3923b90355186751f6cbe0a4720965229c86602ab2dc24dd0e7ac50
 
 define $(package)_set_vars
   $(package)_config_opts := -DBUILD_TESTING=OFF
