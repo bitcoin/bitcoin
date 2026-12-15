@@ -372,6 +372,39 @@ BOOST_AUTO_TEST_CASE(orphan_vote_is_cached_and_applied_when_parent_arrives)
     BOOST_CHECK_EQUAL(stored->GetAbsoluteYesCount(tip_mn_list(), VOTE_SIGNAL_FUNDING), 1);
 }
 
+// Orphan votes are applied with rate checks off, so a masternode's older votes for the object are dropped
+// rather than applied and relayed one after another.
+BOOST_AUTO_TEST_CASE(only_newest_orphan_vote_of_a_masternode_is_relayed)
+{
+    auto& govman = *m_node.govman;
+    const uint256 parent_hash{MakeProposal(uint256{}).GetHash()};
+
+    std::vector<CGovernanceVote> votes;
+    for (int i = 0; i < 3; ++i) {
+        CGovernanceVote vote{MakeVote(parent_hash, VOTE_SIGNAL_FUNDING, i % 2 ? VOTE_OUTCOME_NO : VOTE_OUTCOME_YES,
+                                      std::chrono::seconds{i})};
+        SignWithVotingKey(vote, mn_voting_key);
+        CGovernanceException exception;
+        uint256 hash_to_request;
+        BOOST_CHECK(!govman.ProcessVote(vote, exception, hash_to_request));
+        votes.push_back(vote);
+    }
+
+    const uint256 collateral_hash{ConfirmProposalCollateral(parent_hash)};
+    CGovernanceObject proposal{MakeProposal(collateral_hash)};
+    BOOST_REQUIRE_EQUAL(proposal.GetHash(), parent_hash);
+    govman.FetchRelayInventory();
+    govman.AddGovernanceObject(proposal, /*peer_str=*/"");
+
+    std::vector<uint256> relayed_votes;
+    for (const auto& inv : govman.FetchRelayInventory()) {
+        if (inv.type == MSG_GOVERNANCE_OBJECT_VOTE) relayed_votes.push_back(inv.hash);
+    }
+    BOOST_CHECK(relayed_votes == std::vector<uint256>{votes.back().GetHash()});
+    BOOST_CHECK(govman.HaveVoteForHash(votes.back().GetHash()));
+    BOOST_CHECK(!govman.HaveVoteForHash(votes.front().GetHash()));
+}
+
 // Votes are only counted if they carry a signature from a registered masternode.
 BOOST_AUTO_TEST_CASE(unsigned_and_unknown_masternode_votes_are_rejected)
 {

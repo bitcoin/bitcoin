@@ -28,8 +28,11 @@
 
 #include <univalue.h>
 
+#include <algorithm>
+#include <functional>
 #include <ranges>
 #include <set>
+#include <utility>
 
 const std::string GovernanceStore::SERIALIZATION_VERSION_STRING = "CGovernanceManager-Version-17";
 
@@ -390,12 +393,19 @@ void CGovernanceManager::CheckOrphanVotes(const std::shared_ptr<CGovernanceObjec
     uint256 nHash = Assert(govobj)->GetHash();
     std::vector<governance::OrphanVote> orphan_votes;
     cmmapOrphanVotes.GetAll(nHash, orphan_votes);
+    // Rate checks are off below, so apply each masternode's newest vote first: its older votes are then
+    // rejected as obsolete before they are verified or relayed.
+    std::vector<std::reference_wrapper<const governance::OrphanVote>> newest_first(orphan_votes.begin(),
+                                                                                   orphan_votes.end());
+    std::ranges::sort(newest_first, std::ranges::greater{}, [](const governance::OrphanVote& orphan_vote) {
+        return std::pair{orphan_vote.vote.GetTimestamp(), orphan_vote.vote.GetOutcome()};
+    });
 
     ScopedLockBool guard(cs_store, fRateChecksEnabled, false);
 
     const auto now{Now<NodeSeconds>()};
     const auto tip_mn_list = m_dmnman.GetListAtChainTip();
-    for (const auto& orphan_vote : orphan_votes) {
+    for (const governance::OrphanVote& orphan_vote : newest_first) {
         const auto& vote = orphan_vote.vote;
         bool fRemove = false;
         CGovernanceException e;
