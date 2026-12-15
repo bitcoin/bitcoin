@@ -6,6 +6,7 @@
 #define BITCOIN_INIT_SETTINGS_H
 
 #include <addrman.h>
+#include <common/args.h>
 #include <common/setting.h>
 #include <mapport.h>
 
@@ -35,6 +36,11 @@ using RpcPassword = common::Setting<
     "-rpcpassword=<pw>", std::string, common::SettingOptions{.legacy = true, .sensitive = true},
     "Password for JSON-RPC connections">
     ::Category<OptionsCategory::RPC>;
+
+using Conf = common::Setting<
+    "-conf=<file>", std::string, common::SettingOptions{.legacy = true},
+    "Specify path to read-only configuration file. Relative paths will be prefixed by datadir location (only useable from command line, not configuration file) (default: %s)">
+    ::HelpFn<[](const auto& help) { return help.Format(BITCOIN_CONF_FILENAME); }>;
 
 } // namespace settings
 

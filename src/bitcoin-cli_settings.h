@@ -5,6 +5,7 @@
 #ifndef BITCOIN_BITCOIN_CLI_SETTINGS_H
 #define BITCOIN_BITCOIN_CLI_SETTINGS_H
 
+#include <common/args.h>
 #include <common/setting.h>
 
 #include <string>
@@ -19,6 +20,11 @@ using RpcCookieFile = common::Setting<
 using RpcPassword = common::Setting<
     "-rpcpassword=<pw>", std::string, common::SettingOptions{.legacy = true},
     "Password for JSON-RPC connections">;
+
+using Conf = common::Setting<
+    "-conf=<file>", common::Unused, common::SettingOptions{.legacy = true},
+    "Specify configuration file. Relative paths will be prefixed by datadir location. (default: %s)">
+    ::HelpFn<[](const auto& help) { return help.Format(BITCOIN_CONF_FILENAME); }>;
 
 } // namespace settings
 

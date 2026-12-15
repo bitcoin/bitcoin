@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <common/args.h> // IWYU pragma: associated
+#include <init_settings.h>
 
 #include <common/settings.h>
 #include <sync.h>
@@ -148,7 +149,7 @@ bool ArgsManager::ReadConfigFiles(std::string& error, bool ignore_invalid_keys)
         }
         stream = std::ifstream{conf_path.std_path()};
         // If the file is explicitly specified, it must be readable
-        if (IsArgSet("-conf") && !stream.good()) {
+        if (!settings::Conf::Value(*this).isNull() && !stream.good()) {
             error = strprintf("specified config file \"%s\" could not be opened.", fs::PathToString(conf_path));
             return false;
         }
