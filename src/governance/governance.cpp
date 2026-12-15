@@ -393,7 +393,7 @@ void CGovernanceManager::CheckOrphanVotes(const std::shared_ptr<CGovernanceObjec
 
     ScopedLockBool guard(cs_store, fRateChecksEnabled, false);
 
-    const auto now{std::chrono::time_point_cast<std::chrono::seconds>(GetAdjustedTime())};
+    const auto now{Now<NodeSeconds>()};
     const auto tip_mn_list = m_dmnman.GetListAtChainTip();
     for (const auto& orphan_vote : orphan_votes) {
         const auto& vote = orphan_vote.vote;
