@@ -11,6 +11,8 @@
 #include <util/check.h>
 #include <util/fees.h>
 
+#include <algorithm>
+
 FeeRateEstimatorManager::~FeeRateEstimatorManager() = default;
 
 FeeRateEstimatorManager::FeeRateEstimatorManager(const fs::path& block_policy_path,
