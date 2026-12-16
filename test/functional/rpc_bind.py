@@ -4,6 +4,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test running bitcoind with the -rpcbind and -rpcallowip options."""
 
+import socket
+
 from test_framework.netutil import NETWORK_ERRORS, all_interfaces, addr_to_hex, get_bind_addrs, test_ipv6_local
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.test_node import ErrorMatch
@@ -44,6 +46,7 @@ class RPCBindTest(BitcoinTestFramework):
         pid = self.nodes[0].process.pid
         assert_equal(set(get_bind_addrs(pid)), set(expected))
         self.stop_nodes()
+        self.nodes[0].rpchost = None
 
     def run_invalid_bind_test(self, allow_ips, addresses):
         '''
@@ -57,6 +60,46 @@ class RPCBindTest(BitcoinTestFramework):
         init_error = 'Error: Invalid port specified in -rpcbind: '
         for addr in addresses:
             self.nodes[0].assert_start_raises_init_error(base_args + [f'-rpcbind={addr}'], init_error + f"'{addr}'")
+
+    def run_partial_bind_test(self, explicit_binds):
+        self.log.info(f'Check startup when the {"explicit" if explicit_binds else "default IPv4"} RPC address is already owned')
+        extra_args = ['-disablewallet', '-nolisten']
+        if explicit_binds:
+            extra_args += ['-rpcallowip=127.0.0.1', '-rpcbind=127.0.0.1', '-rpcbind=[::1]']
+
+        with (socket.create_server(('127.0.0.1', self.defaultport)),
+              self.nodes[0].assert_debug_log([f"Binding RPC on address '127.0.0.1:{self.defaultport}' failed"])):
+            self.nodes[0].assert_start_raises_init_error(extra_args, 'Error: Unable to start HTTP server. See debug log for details.')
+
+    def run_optional_ipv6_bind_test(self):
+        self.log.info('Check that the node starts on IPv4 when the default IPv6 RPC address is already owned')
+        with socket.create_server(('::1', self.defaultport), family=socket.AF_INET6):
+            with self.nodes[0].assert_debug_log([f"Binding RPC on optional address '[::1]:{self.defaultport}' failed:"]):
+                self.start_node(0, ['-disablewallet', '-nolisten'])
+            assert_equal(set(get_bind_addrs(self.nodes[0].process.pid)), {(addr_to_hex('127.0.0.1'), self.defaultport)})
+            self.stop_node(0)
+
+    def run_unbindable_bind_test(self):
+        self.log.info('Check that startup fails when an explicit RPC address cannot be bound, even if others succeed')
+        # 192.0.2.1 (TEST-NET-1, RFC 5737) is not assigned to a local interface,
+        # so bind() fails with EADDRNOTAVAIL rather than EADDRINUSE.
+        extra_args = ['-disablewallet', '-nolisten', '-rpcallowip=127.0.0.1', '-rpcbind=127.0.0.1', '-rpcbind=192.0.2.1']
+        with self.nodes[0].assert_debug_log(expected_msgs=[
+            f"Binding RPC on address '127.0.0.1:{self.defaultport}'",
+            f"Binding RPC on address '192.0.2.1:{self.defaultport}' failed:",
+        ], unexpected_msgs=[
+            f"Binding RPC on address '127.0.0.1:{self.defaultport}' failed:"
+        ]):
+            self.nodes[0].assert_start_raises_init_error(extra_args, 'Error: Unable to start HTTP server. See debug log for details.')
+
+    def run_unresolvable_bind_test(self):
+        self.log.info('Check that startup fails when an explicit RPC address is not numeric, even if others are')
+        extra_args = ['-disablewallet', '-nolisten', '-rpcallowip=127.0.0.1', '-rpcbind=127.0.0.1', '-rpcbind=localhost']
+        with self.nodes[0].assert_debug_log(
+            [f"Could not lookup RPC bind address 'localhost' port {self.defaultport} (only numeric addresses are allowed)."],
+            unexpected_msgs=["Binding RPC on address"],  # fails before any bind is attempted
+        ):
+            self.nodes[0].assert_start_raises_init_error(extra_args, 'Error: Unable to start HTTP server. See debug log for details.')
 
     def run_allowip_test(self, allow_ips, rpchost, rpcport):
         '''
@@ -144,8 +187,8 @@ class RPCBindTest(BitcoinTestFramework):
             # check only IPv4 localhost (explicit) with alternative port
             self.run_bind_test(['127.0.0.1'], '127.0.0.1:32171', ['127.0.0.1:32171'],
                 [('127.0.0.1', 32171)])
-            # check only IPv4 localhost (explicit) with multiple alternative ports on same host
-            self.run_bind_test(['127.0.0.1'], '127.0.0.1:32171', ['127.0.0.1:32171', '127.0.0.1:32172'],
+            # check only IPv4 localhost (explicit) with multiple alternative ports on same host, one of them repeated
+            self.run_bind_test(['127.0.0.1'], '127.0.0.1:32171', ['127.0.0.1:32171', '127.0.0.1:32172', '127.0.0.1:32172'],
                 [('127.0.0.1', 32171), ('127.0.0.1', 32172)])
         else:
             # check default without rpcallowip (IPv4 and IPv6 localhost)
@@ -160,6 +203,11 @@ class RPCBindTest(BitcoinTestFramework):
             # check both IPv4 and IPv6 localhost (explicit)
             self.run_bind_test(['127.0.0.1'], '127.0.0.1', ['127.0.0.1', '[::1]'],
                 [('127.0.0.1', self.defaultport), ('::1', self.defaultport)])
+            for explicit_binds in [False, True]:
+                self.run_partial_bind_test(explicit_binds)
+            self.run_optional_ipv6_bind_test()
+        self.run_unbindable_bind_test()
+        self.run_unresolvable_bind_test()
 
     def _run_nonloopback_tests(self):
         self.log.info("Using interface %s for testing" % self.non_loopback_ip)
