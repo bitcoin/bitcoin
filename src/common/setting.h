@@ -28,11 +28,20 @@ struct Disabled {};
 //! Compile-time options controlling setting parsing behavior that can be passed
 //! as a Setting<> struct template parameter below.
 struct SettingOptions {
-    //! Enable backwards compatible parsing and type-coercion behaviors.
-    //! Settings currently have to be declared with this option. It exists so
-    //! checking of values, which is implemented in #16545, can be enabled by
-    //! default for new settings without changing the behavior of existing
-    //! ones.
+    //! Enable backwards compatible parsing and type-coercion behaviors. A
+    //! legacy setting accepts any value, like a setting registered with
+    //! ArgsManager::AddArg, and its value is coerced to the setting type when
+    //! it is retrieved, so for example -foo=abc is 0 for an integer setting.
+    //!
+    //! Without this option the setting is a checked setting: its values are
+    //! checked against the setting type when the command line and
+    //! configuration files are parsed, and invalid values are errors. See
+    //! the Setting documentation below for the syntax each type accepts.
+    //!
+    //! The option exists because checking values changes which values a
+    //! setting accepts, so existing settings keep their behavior unless the
+    //! option is removed from their declarations. New settings should not
+    //! use it.
     bool legacy{false};
     //! Enable ArgsManager::DEBUG_ONLY flag.
     bool debug_only{false};
@@ -81,6 +90,39 @@ namespace common {
 //!     std::vector<int>. The type common::Unused
 //!     is for settings that are registered and not retrieved through the
 //!     declaration.
+//!
+//!     For checked settings (settings without the legacy option), the type
+//!     determines which syntax is accepted on the command line and in
+//!     configuration files, and what Get() returns:
+//!
+//!     | Syntax     | bool  | integer | std::string, fs::path |
+//!     | ---------- | :---: | :-----: | :-------------------: |
+//!     | -foo       | true  | error   | error                 |
+//!     | -foo=1     | true  | 1       | "1"                   |
+//!     | -foo=0     | false | 0       | "0"                   |
+//!     | -foo=123   | error | 123     | "123"                 |
+//!     | -foo=abc   | error | error   | "abc"                 |
+//!     | -nofoo     | false | 0       | ""                    |
+//!     | -nofoo=1   | false | 0       | ""                    |
+//!     | -nofoo=abc | error | error   | error                 |
+//!     | -foo=      | unset | unset   | unset                 |
+//!
+//!     Integer values have to be in the range of the integer type. A setting
+//!     that is unset, because it was not specified or was specified with an
+//!     empty value, is retrieved as its default value if it was declared
+//!     with one, and otherwise as false, 0, or an empty string or path.
+//!     An empty value overrides values specified earlier on the command line
+//!     and values from configuration files, so it can be used to go back to
+//!     the default.
+//!
+//!     std::optional<T> accepts the same syntax as T, and is retrieved as
+//!     nullopt when the setting is unset. Use it when there is no simple
+//!     default value, or when an unset setting needs to be distinguished
+//!     from one that was specified. Checked list settings (std::vector) are
+//!     not supported yet.
+//!
+//!     Whether a setting can be disabled is also determined by the type, and
+//!     disabling can be disallowed with SettingOptions::allow_disabled.
 //!
 //! @tparam options SettingOptions instance specifying additional options to
 //!        apply to this setting.
@@ -178,8 +220,12 @@ struct Setting {
     //! name and options as the declared one, so the two can't get out of
     //! sync, but it does not inherit the default value, which has the
     //! declared type. New code should use the declared type.
+    //!
+    //! It is a compile error to retrieve a checked setting with this accessor,
+    //! because the values of a checked setting are only valid for the
+    //! declared type.
     template <typename U>
-    using As = Setting<summary, U, options, help_str, help_fn, nullptr, category>;
+    using As = Setting<summary, std::conditional_t<options.legacy, U, internal::AsAccessorRequiresLegacySetting>, options, help_str, help_fn, nullptr, category>;
 };
 } // namespace common
 

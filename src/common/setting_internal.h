@@ -32,6 +32,11 @@ struct RemoveOptional<std::optional<U>> {
     using type = U;
 };
 
+//! Type the As accessor of a checked setting uses in place of the requested
+//! type. It is not a setting type, so trying to retrieve the setting does not
+//! compile, with an error naming this struct.
+struct AsAccessorRequiresLegacySetting;
+
 inline std::string_view SettingName(std::string_view summary)
 {
     return summary.substr(0, summary.find_first_of('='));
@@ -100,21 +105,45 @@ std::string SettingHelp(HelpFn help_fn, DefaultFn default_fn, const auto&... arg
     return ret;
 }
 
-//! Traits of a setting type, saying how stored JSON values are converted to
-//! the type.
+//! Traits of a setting type, saying which syntax the type accepts on the
+//! command line and in configuration files, and how stored JSON values are
+//! converted to the type.
 //!
+//! - accept_disabled: whether the setting can be disabled (-nofoo). Disabled
+//!   settings are stored as JSON false.
+//! - accept_enabled: whether the setting can be enabled without a value (-foo).
+//!   Settings enabled without a value are stored as JSON true.
+//! - accept_unset: whether a default-constructed value of the type represents a
+//!   setting that was not specified. If not, the setting needs to be declared
+//!   with a default value.
+//! - expected: description of valid values, for error messages.
+//! - Parse(): converts a value specified with -foo=value to JSON, or returns
+//!   nullopt if it is not valid for the type.
 //! - Get(): converts stored JSON to the type, or returns false if the JSON
 //!   value is not one that the type accepts.
 //!
-//! The legacy parameter is true for legacy settings (SettingOptions::legacy),
-//! and what is done for legacy settings is in a block marked "Legacy:".
-//! Only legacy settings are supported so far. Checked settings are
-//! implemented in #16545.
+//! The legacy parameter is true for legacy settings (SettingOptions::legacy).
+//! Legacy settings accept any syntax and store values as strings, so only
+//! Get() is used for them, and everything legacy settings do differently
+//! there is in a block marked "Legacy:".
 template <typename T, bool legacy>
 struct SettingTraits;
 
+template <typename T>
+std::string SettingExpected();
+
 template <bool legacy>
 struct SettingTraits<bool, legacy> {
+    static constexpr bool accept_disabled{true};
+    static constexpr bool accept_enabled{true};
+    static constexpr bool accept_unset{true};
+    static constexpr const char* expected{"set to 0 or 1"};
+    static std::optional<SettingsValue> Parse(std::string_view value)
+    {
+        if (value == "0") return false;
+        if (value == "1") return true;
+        return std::nullopt;
+    }
     static bool Get(const SettingsValue& setting, bool& out)
     {
         if constexpr (legacy) {
@@ -123,12 +152,33 @@ struct SettingTraits<bool, legacy> {
             if (auto value{SettingToBool(setting)}) out = *value;
             return !setting.isNull();
         }
+        // Stored strings are parsed like command line values. They can come
+        // from the settings.json file, or from code setting values of
+        // settings that are not registered.
+        if (setting.isStr()) {
+            const auto parsed{Parse(setting.get_str())};
+            if (parsed) out = parsed->get_bool();
+            return parsed.has_value();
+        }
+        if (!setting.isBool()) return false;
+        out = setting.get_bool();
+        return true;
     }
 };
 
 template <typename T, bool legacy>
     requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
 struct SettingTraits<T, legacy> {
+    static constexpr bool accept_disabled{true};
+    static constexpr bool accept_enabled{false};
+    static constexpr bool accept_unset{true};
+    static constexpr const char* expected{"set to an integer"};
+    static std::optional<SettingsValue> Parse(std::string_view value)
+    {
+        // Parsing as T rejects values that are out of range for the type.
+        if (const auto parsed{ToIntegral<T>(value)}) return SettingsValue{*parsed};
+        return std::nullopt;
+    }
     static bool Get(const SettingsValue& setting, T& out)
     {
         if constexpr (legacy) {
@@ -138,11 +188,27 @@ struct SettingTraits<T, legacy> {
             if (auto value{SettingTo<T>(setting)}) out = *value;
             return !setting.isNull();
         }
+        if (setting.isFalse()) {
+            out = 0;
+            return true;
+        }
+        // Stored strings are parsed like command line values. Stored numbers
+        // can come from the settings.json file, so they are not known to be
+        // integers in range either.
+        if (!setting.isNum() && !setting.isStr()) return false;
+        const auto parsed{ToIntegral<T>(setting.getValStr())};
+        if (parsed) out = *parsed;
+        return parsed.has_value();
     }
 };
 
 template <bool legacy>
 struct SettingTraits<std::string, legacy> {
+    static constexpr bool accept_disabled{true};
+    static constexpr bool accept_enabled{false};
+    static constexpr bool accept_unset{true};
+    static constexpr const char* expected{"set to a string"};
+    static std::optional<SettingsValue> Parse(std::string_view value) { return std::string{value}; }
     static bool Get(const SettingsValue& setting, std::string& out)
     {
         if constexpr (legacy) {
@@ -152,11 +218,23 @@ struct SettingTraits<std::string, legacy> {
             if (auto value{SettingToString(setting)}) out = *value;
             return !setting.isNull();
         }
+        if (setting.isFalse()) {
+            out.clear();
+            return true;
+        }
+        if (!setting.isStr()) return false;
+        out = setting.get_str();
+        return true;
     }
 };
 
 template <bool legacy>
 struct SettingTraits<fs::path, legacy> {
+    static constexpr bool accept_disabled{true};
+    static constexpr bool accept_enabled{false};
+    static constexpr bool accept_unset{true};
+    static constexpr const char* expected{"set to a path"};
+    static std::optional<SettingsValue> Parse(std::string_view value) { return std::string{value}; }
     static bool Get(const SettingsValue& setting, fs::path& out)
     {
         if constexpr (legacy) {
@@ -164,30 +242,50 @@ struct SettingTraits<fs::path, legacy> {
             if (auto value{SettingToPath(setting)}) out = *value;
             return !setting.isNull();
         }
+        if (!setting.isFalse() && !setting.isStr()) return false;
+        // Paths are normalized the same way for legacy settings.
+        out = SettingToPath(setting).value_or(fs::path{});
+        return true;
     }
 };
 
-//! State of a setting that was not specified.
+//! Type for a setting which does not accept any value.
 template <bool legacy>
 struct SettingTraits<Unset, legacy> {
+    static constexpr bool accept_disabled{false};
+    static constexpr bool accept_enabled{false};
+    static constexpr bool accept_unset{true};
+    static constexpr const char* expected{"left unset"};
+    static std::optional<SettingsValue> Parse(std::string_view) { return std::nullopt; }
     static bool Get(const SettingsValue& setting, Unset&) { return setting.isNull(); }
 };
 
-//! State of a setting that is enabled without a value.
+//! Type for a setting which can only be enabled without a value (-foo).
 template <bool legacy>
 struct SettingTraits<Enabled, legacy> {
+    static constexpr bool accept_disabled{false};
+    static constexpr bool accept_enabled{true};
+    static constexpr bool accept_unset{false};
+    static constexpr const char* expected{"specified without a value"};
+    static std::optional<SettingsValue> Parse(std::string_view) { return std::nullopt; }
     static bool Get(const SettingsValue& setting, Enabled&) { return setting.isTrue(); }
 };
 
-//! State of a setting that is disabled.
+//! Type for a setting which can only be disabled (-nofoo).
 template <bool legacy>
 struct SettingTraits<Disabled, legacy> {
+    static constexpr bool accept_disabled{true};
+    static constexpr bool accept_enabled{false};
+    static constexpr bool accept_unset{false};
+    static constexpr const char* expected{"negated"};
+    static std::optional<SettingsValue> Parse(std::string_view) { return std::nullopt; }
     static bool Get(const SettingsValue& setting, Disabled&) { return setting.isFalse(); }
 };
 
 //! Type for retrieving the stored JSON value of a setting unchanged.
 template <bool legacy>
 struct SettingTraits<SettingsValue, legacy> {
+    static constexpr const char* expected{"set to any value"};
     static bool Get(const SettingsValue& setting, SettingsValue& out)
     {
         out = setting;
@@ -195,9 +293,15 @@ struct SettingTraits<SettingsValue, legacy> {
     }
 };
 
-//! std::optional is nullopt if the setting was not specified.
+//! std::optional accepts the same syntax as the type it wraps, and is nullopt
+//! if the setting was not specified.
 template <typename T, bool legacy>
 struct SettingTraits<std::optional<T>, legacy> {
+    static constexpr bool accept_disabled{SettingTraits<T, legacy>::accept_disabled};
+    static constexpr bool accept_enabled{SettingTraits<T, legacy>::accept_enabled};
+    static constexpr bool accept_unset{true};
+    static std::string Expected() { return SettingExpected<T>(); }
+    static std::optional<SettingsValue> Parse(std::string_view value) { return SettingTraits<T, legacy>::Parse(value); }
     static bool Get(const SettingsValue& setting, std::optional<T>& out)
     {
         T value{};
@@ -207,10 +311,32 @@ struct SettingTraits<std::optional<T>, legacy> {
     }
 };
 
+//! Description of the values a setting type accepts, for error messages.
+template <typename T>
+std::string SettingExpected()
+{
+    if constexpr (requires { SettingTraits<T, false>::Expected(); }) {
+        return SettingTraits<T, false>::Expected();
+    } else {
+        return SettingTraits<T, false>::expected;
+    }
+}
+
+//! Value of a setting type representing a setting that was not specified.
+//! Only available if SettingTraits<T>::accept_unset is true.
+template <typename T>
+T SettingUnset()
+{
+    return T{};
+}
+
 //! std::vector is a list setting, which can be specified more than once.
+//! Lists are only supported for legacy settings so far, so there is no
+//! Parse() function.
 template <typename T, bool legacy>
 struct SettingTraits<std::vector<T>, legacy> {
     static constexpr bool is_list{true};
+    static constexpr const char* expected{"a list"};
     //! Add one stored value to the list.
     static bool Append(const SettingsValue& setting, std::vector<T>& out)
     {
@@ -233,6 +359,7 @@ struct SettingTraits<std::vector<T>, legacy> {
 template <typename T, bool legacy>
 struct SettingTraits<std::optional<std::vector<T>>, legacy> {
     static constexpr bool is_list{true};
+    static constexpr const char* expected{"a list"};
     static bool Append(const SettingsValue& setting, std::optional<std::vector<T>>& out)
     {
         const bool empty{!out};
@@ -247,10 +374,33 @@ struct SettingTraits<std::optional<std::vector<T>>, legacy> {
 template <typename T>
 concept ListSetting = requires { SettingTraits<T, true>::is_list; };
 
+//! Parse a value specified for a setting of type T.
+template <typename T>
+std::optional<SettingsValue> SettingParseValue(std::string_view value, std::string& error)
+{
+    return SettingTraits<T, false>::Parse(value);
+}
+
+//! Information ArgsManager needs about a setting of type T, including the
+//! syntax it accepts, for ParseSettingValue().
+template <typename T, SettingOptions options>
+ArgInfo SettingArgInfo()
+{
+    ArgInfo info{.legacy = options.legacy, .allow_disabled = options.allow_disabled, .allow_enabled = options.allow_enabled};
+    if constexpr (!options.legacy) {
+        using Traits = SettingTraits<T, false>;
+        info.allow_disabled = info.allow_disabled && Traits::accept_disabled;
+        info.allow_enabled = info.allow_enabled && Traits::accept_enabled;
+        info.parse = &SettingParseValue<T>;
+        info.expected = &SettingExpected<T>;
+    }
+    return info;
+}
+
 template <typename T, SettingOptions options>
 void SettingRegister(ArgsManager& manager, const std::string& summary, const std::string& help, OptionsCategory category)
 {
-    manager.AddArg(summary, help, SettingFlags(options), category);
+    manager.AddArg(summary, help, SettingFlags(options), category, SettingArgInfo<T, options>());
 }
 
 //! Retrieve value of a setting of type T.
@@ -259,20 +409,30 @@ T SettingGet(const ArgsManager& manager, std::string_view summary, DefaultFn def
 {
     // Raw JSON values are retrieved the same way for all settings.
     constexpr bool legacy{options.legacy || std::is_same_v<T, SettingsValue>};
-    static_assert(legacy, "Settings without the legacy option are not supported yet.");
     using Traits = SettingTraits<T, legacy>;
     const std::string name{SettingName(summary)};
-    // Value to return if the setting was not specified.
+    // Value to return if the setting was not specified, or was unset with
+    // -foo=.
     auto unset_value{[&]() -> T {
         if constexpr (!std::is_same_v<DefaultFn, std::nullptr_t>) {
             return default_fn();
         } else if constexpr (legacy) {
             return T{};
+        } else {
+            static_assert(Traits::accept_unset, "Setting type has no value representing an unset setting, so the setting needs a default value, or a type like std::optional which has one.");
+            return SettingUnset<T>();
         }
     }};
+    // Values from the command line and configuration files were checked when
+    // they were parsed, so this error can only happen for values that were
+    // not parsed, like values in the settings.json file.
+    auto invalid{[&](const SettingsValue& setting) {
+        return std::runtime_error(strprintf("Invalid value %s for setting %s. It must be %s.", setting.write(), name, SettingExpected<T>()));
+    }};
     if constexpr (ListSetting<T>) {
-        // Values are added to the default value, and values that can't be
-        // converted are skipped.
+        // Legacy: values are added to the default value, and values that
+        // can't be converted are skipped. Lists are only supported for
+        // legacy settings so far.
         T ret{unset_value()};
         for (const SettingsValue& setting : manager.GetSettingsList(name)) Traits::Append(setting, ret);
         return ret;
@@ -286,6 +446,10 @@ T SettingGet(const ArgsManager& manager, std::string_view summary, DefaultFn def
             Traits::Get(setting, ret);
             return ret;
         }
+        if (setting.isNull()) return unset_value();
+        T ret{};
+        if (!Traits::Get(setting, ret)) throw invalid(setting);
+        return ret;
     }
 }
 } // namespace internal
