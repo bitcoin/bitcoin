@@ -6,6 +6,7 @@
 #include <chainparams.h>
 
 #include <chainparamsbase.h>
+#include <chainparamsbase_settings.h>
 #include <common/args.h>
 #include <consensus/params.h>
 #include <deploymentinfo.h>
@@ -98,8 +99,8 @@ void ReadTestNetArgs(const ArgsManager& args, CChainParams::TestNetOptions& opti
 
 void ReadSigNetArgs(const ArgsManager& args, CChainParams::SigNetOptions& options)
 {
-    if (!args.GetArgs("-signetseednode").empty()) {
-        options.seeds.emplace(args.GetArgs("-signetseednode"));
+    if (!settings::SignetSeedNode::Get(args).empty()) {
+        options.seeds.emplace(settings::SignetSeedNode::Get(args));
     }
     if (!args.GetArgs("-signetchallenge").empty()) {
         const auto signet_challenge = args.GetArgs("-signetchallenge");

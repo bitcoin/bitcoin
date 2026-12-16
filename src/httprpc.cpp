@@ -7,6 +7,7 @@
 #include <common/args.h>
 #include <crypto/hmac_sha256.h>
 #include <httpserver.h>
+#include <init_settings.h>
 #include <netaddress.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
@@ -351,10 +352,10 @@ static bool InitRPCAuthentication()
     std::string user;
     std::string pass;
 
-    if (gArgs.GetArg("-rpcpassword", "") == "")
+    if (settings::RpcPassword::Get(gArgs) == "")
     {
         std::optional<fs::perms> cookie_perms{std::nullopt};
-        auto cookie_perms_arg{gArgs.GetArg("-rpccookieperms")};
+        auto cookie_perms_arg{settings::RpcCookiePerms::Get(gArgs)};
         if (cookie_perms_arg) {
             auto perm_opt = InterpretPermString(*cookie_perms_arg);
             if (!perm_opt) {
@@ -378,7 +379,7 @@ static bool InitRPCAuthentication()
         LogInfo("Using rpcuser/rpcpassword authentication.");
         LogWarning("The use of rpcuser/rpcpassword is less secure, because credentials are configured in plain text. It is recommended that locally-run instances switch to cookie-based auth, or otherwise to use hashed rpcauth credentials. See share/rpcauth in the source directory for more information.");
         user = gArgs.GetArg("-rpcuser", "");
-        pass = gArgs.GetArg("-rpcpassword", "");
+        pass = settings::RpcPassword::Get(gArgs);
     }
 
     // If there is a plaintext credential, hash it with a random salt before storage.
