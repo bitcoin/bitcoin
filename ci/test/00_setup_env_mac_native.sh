@@ -21,3 +21,5 @@ printf -v BITCOIN_CONFIG "%q " \
   -DCMAKE_LINK_WARNING_AS_ERROR=ON
 export BITCOIN_CONFIG
 export BITCOIN_CMD="bitcoin -m" # Used in functional tests
+# Can't run tcpdump: tcpdump: en0: You don't have permission to capture on that device
+export CI_TCPDUMP_OK_TO_FAIL=1
