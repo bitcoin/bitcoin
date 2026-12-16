@@ -4,13 +4,16 @@
 
 #include <policy/truc_policy.h>
 
-#include <coins.h>
-#include <consensus/amount.h>
+#include <sync.h>
 #include <tinyformat.h>
 #include <util/check.h>
 
+#include <boost/multi_index/detail/hash_index_iterator.hpp>
+
 #include <algorithm>
-#include <numeric>
+#include <cstddef>
+#include <functional>
+#include <memory>
 #include <vector>
 
 /** Helper for PackageTRUCChecks: Returns a vector containing the indices of transactions (within
