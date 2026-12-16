@@ -113,6 +113,9 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
 
     std::optional<unsigned int> change_pos;
     if (fuzzed_data_provider.ConsumeBool()) change_pos = fuzzed_data_provider.ConsumeIntegral<unsigned int>();
+    // Sometimes leave the locktime unset, so that anti-fee-sniping is reached.
+    if (fuzzed_data_provider.ConsumeBool()) coin_control.m_locktime.reset();
+    if (fuzzed_data_provider.ConsumeBool()) coin_control.m_minimum_locktime = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
     (void)CreateTransaction(*fuzzed_wallet.wallet, recipients, change_pos, coin_control);
 }
 } // namespace
