@@ -3596,7 +3596,7 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* const
         // keeping the mempool up to date is probably futile anyway).
         MaybeUpdateMempoolForReorg(disconnectpool, /* fAddToMempool = */ (++disconnected <= 10) && ret);
         if (!ret) {
-            return state.Error(strprintf("Failed to disconnect block %s, chain was partially rolled back to height %d",
+            return state.Error(strprintf("Failed to disconnect block %s, chain is now at height %d",
                                          disconnected_tip->GetBlockHash().ToString(), m_chain.Height()));
         }
         CBlockIndex* new_tip{m_chain.Tip()};
