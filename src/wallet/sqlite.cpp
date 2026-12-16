@@ -66,6 +66,36 @@ private:
     sqlite3& m_db;
     sqlite3_stmt* m_stmt{nullptr};
 
+    bool ColumnIsNull(int col)
+    {
+        Assert(col < sqlite3_column_count(m_stmt));
+        int column_type = sqlite3_column_type(m_stmt, col);
+        return column_type == SQLITE_NULL;
+    }
+    int64_t ColumnInt(int col)
+    {
+        Assert(col < sqlite3_column_count(m_stmt));
+        return static_cast<int64_t>(sqlite3_column_int64(m_stmt, col));
+    }
+    std::string ColumnString(int col)
+    {
+        Assert(col < sqlite3_column_count(m_stmt));
+        const char* text = (const char*)sqlite3_column_text(m_stmt, col);
+        if (!text) {
+            return "";
+        }
+        size_t size = sqlite3_column_bytes(m_stmt, col);
+        return std::string(text, size);
+    }
+    std::span<const std::byte> ColumnByteSpan(int col)
+    {
+        Assert(col < sqlite3_column_count(m_stmt));
+        return std::span(
+            reinterpret_cast<const std::byte*>(sqlite3_column_blob(m_stmt, col)),
+            static_cast<size_t>(sqlite3_column_bytes(m_stmt, col))
+        );
+    }
+
 public:
     explicit SQLiteStatement(sqlite3& db, const std::string& stmt_text)
         : m_db(db)
@@ -119,27 +149,19 @@ public:
     template<typename T>
     std::optional<T> Column(int col)
     {
-        Assert(col < sqlite3_column_count(m_stmt));
-        int column_type = sqlite3_column_type(m_stmt, col);
-        if (column_type == SQLITE_NULL) {
+        if (ColumnIsNull(col)) {
             return std::nullopt;
         }
 
-        if constexpr (std::integral<T> && sizeof(T) <= 4) {
-            return sqlite3_column_int(m_stmt, col);
-        } else if constexpr (std::integral<T> && std::is_signed_v<T> && sizeof(T) <= 8) {
-            return static_cast<int64_t>(sqlite3_column_int64(m_stmt, col));
+        if constexpr (std::integral<T>) {
+            return static_cast<T>(ColumnInt(col));
         } else if constexpr (std::is_same_v<T, std::string>) {
-            const char* text = (const char*)sqlite3_column_text(m_stmt, col);
-            if (!text) {
-                return "";
-            }
-            size_t size = sqlite3_column_bytes(m_stmt, col);
-            return std::string(text, size);
+            return ColumnString(col);
         } else if constexpr (ColumnBlob<T>) {
+            std::span<const std::byte> data = ColumnByteSpan(col);
             return T(
-                reinterpret_cast<T::element_type*>(sqlite3_column_blob(m_stmt, col)),
-                static_cast<size_t>(sqlite3_column_bytes(m_stmt, col))
+                reinterpret_cast<T::element_type*>(data.data()),
+                static_cast<size_t>(data.size())
             );
         } else {
             static_assert(ALWAYS_FALSE<T>);
