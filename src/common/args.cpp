@@ -139,7 +139,7 @@ std::optional<common::SettingsValue> ParseSettingValue(const KeyInfo& key, const
     if (!value) {
         if (!info.allow_enabled) {
             if (info.legacy) {
-                error = strprintf("Can not set -%s with no value. Please specify value with -%s=value.", key.name, key.name);
+                error = strprintf("Cannot set -%s with no value. Please specify value with -%s=value.", key.name, key.name);
             } else {
                 error = strprintf("Cannot set -%s with no value. Please specify value with -%s=value. It must be %s.", key.name, key.name, info.expected());
             }
