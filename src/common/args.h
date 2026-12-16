@@ -82,8 +82,30 @@ struct KeyInfo {
 
 KeyInfo InterpretKey(std::string key);
 
-std::optional<common::SettingsValue> InterpretValue(const KeyInfo& key, const std::string* value,
-                                                         unsigned int flags, std::string& error);
+//! What ArgsManager knows about a registered argument: the syntax it accepts
+//! on the command line and in configuration files.
+struct ArgInfo {
+    //! Whether the setting can be disabled (-nofoo).
+    bool allow_disabled{true};
+    //! Whether the setting can be enabled without a value (-foo).
+    bool allow_enabled{true};
+};
+
+/**
+ * Parse a value of a setting that was specified on the command line or in a
+ * configuration file.
+ *
+ * @param[in]   key      key information to know if key was negated
+ * @param[in]   value    string value of setting to be parsed, or null if the
+ *                       setting was specified without a value
+ * @param[in]   info   info the setting accepts
+ * @param[out]  error    Error description if settings value is not valid
+ *
+ * @return JSON value to store if the value is valid, otherwise nullopt
+ * accompanied by a descriptive error string
+ */
+std::optional<common::SettingsValue> ParseSettingValue(const KeyInfo& key, const std::string* value,
+                                                       const ArgInfo& info, std::string& error);
 
 struct SectionInfo {
     std::string m_name;
@@ -105,6 +127,11 @@ public:
     /**
      * Flags controlling how config and command line arguments are validated and
      * interpreted.
+     *
+     * The flags are an older way of describing an argument than ArgInfo, and
+     * DISALLOW_NEGATION and DISALLOW_ELISION duplicate two of its fields. The
+     * enum and the flags parameter of AddArg() can be removed once all
+     * arguments are registered through Setting declarations.
      */
     enum Flags : uint32_t {
         ALLOW_ANY = 0x01,         //!< disable validation
@@ -451,6 +478,8 @@ private:
     // Internal helpers, for use by callers that already hold `cs_args`.
     common::SettingsValue GetSetting_(const std::string& arg) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
     std::optional<unsigned int> GetArgFlags_(const std::string& name) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
+    //! Parse a setting value with the syntax the setting accepts.
+    std::optional<common::SettingsValue> ParseValue_(const KeyInfo& key, const std::string* value, unsigned int flags, std::string& error) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
     fs::path GetPathArg_(std::string arg, const fs::path& default_value = {}) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
 
     /**

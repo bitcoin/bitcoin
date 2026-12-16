@@ -90,38 +90,46 @@ KeyInfo InterpretKey(std::string key)
     return result;
 }
 
-/**
- * Interpret settings value based on registered flags.
- *
- * @param[in]   key      key information to know if key was negated
- * @param[in]   value    string value of setting to be parsed
- * @param[in]   flags    ArgsManager registered argument flags
- * @param[out]  error    Error description if settings value is not valid
- *
- * @return parsed settings value if it is valid, otherwise nullopt accompanied
- * by a descriptive error string
- */
-std::optional<common::SettingsValue> InterpretValue(const KeyInfo& key, const std::string* value,
-                                                  unsigned int flags, std::string& error)
+//! Syntax of a setting registered with the specified flags.
+static ArgInfo FlagsArgInfo(unsigned int flags)
 {
-    // Return negated settings as false values.
+    return {.allow_disabled = !(flags & ArgsManager::DISALLOW_NEGATION), .allow_enabled = !(flags & ArgsManager::DISALLOW_ELISION)};
+}
+
+//! | Syntax       | Result                                                   |
+//! | ------------ | -------------------------------------------------------- |
+//! | -nofoo       | false, if the setting can be disabled                    |
+//! | -nofoo=value | false, or true if the value is a false bool, so -nofoo=0 |
+//! |              | is the same as -foo=1                                    |
+//! | -foo         | "", if the setting can be enabled without a value        |
+//! | -foo=        | ""                                                       |
+//! | -foo=value   | "value"                                                  |
+std::optional<common::SettingsValue> ParseSettingValue(const KeyInfo& key, const std::string* value,
+                                                       const ArgInfo& info, std::string& error)
+{
     if (key.negated) {
-        if (flags & ArgsManager::DISALLOW_NEGATION) {
+        if (!info.allow_disabled) {
             error = strprintf("Negating of -%s is meaningless and therefore forbidden", key.name);
             return std::nullopt;
         }
-        // Double negatives like -nofoo=0 are supported (but discouraged)
+        // Any value is accepted, and double negatives like -nofoo=0 are
+        // supported (but discouraged).
         if (value && !InterpretBool(*value)) {
             LogWarning("Parsed potentially confusing double-negative -%s=%s", key.name, *value);
             return true;
         }
         return false;
     }
-    if (!value && (flags & ArgsManager::DISALLOW_ELISION)) {
-        error = strprintf("Can not set -%s with no value. Please specify value with -%s=value.", key.name, key.name);
-        return std::nullopt;
+    if (!value) {
+        if (!info.allow_enabled) {
+            error = strprintf("Can not set -%s with no value. Please specify value with -%s=value.", key.name, key.name);
+            return std::nullopt;
+        }
+        // A setting without a value is an empty string.
+        return "";
     }
-    return value ? *value : "";
+    // Any value is accepted and stored as a string.
+    return *value;
 }
 
 // Define default constructor and destructor that are not inline, so code instantiating this class doesn't need to
@@ -236,7 +244,7 @@ bool ArgsManager::ParseParameters(int argc, const char* const argv[], std::strin
             return false;
         }
 
-        std::optional<common::SettingsValue> value = InterpretValue(keyinfo, val ? &*val : nullptr, *flags, error);
+        std::optional<common::SettingsValue> value = ParseValue_(keyinfo, val ? &*val : nullptr, *flags, error);
         if (!value) return false;
 
         m_settings.command_line_options[keyinfo.name].push_back(*value);
@@ -264,6 +272,12 @@ std::optional<unsigned int> ArgsManager::GetArgFlags_(const std::string& name) c
         }
     }
     return m_default_flags;
+}
+
+std::optional<common::SettingsValue> ArgsManager::ParseValue_(const KeyInfo& key, const std::string* value, unsigned int flags, std::string& error) const
+{
+    AssertLockHeld(cs_args);
+    return ParseSettingValue(key, value, FlagsArgInfo(flags), error);
 }
 
 std::optional<unsigned int> ArgsManager::GetArgFlags(const std::string& name) const
