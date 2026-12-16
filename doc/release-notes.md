@@ -1,9 +1,9 @@
-v31.4rc1 Release Notes
+v31.4 Release Notes
 ===================
 
-Bitcoin Core version 31.4rc1 is now available from:
+Bitcoin Core version 31.4 is now available from:
 
-  <https://bitcoincore.org/bin/bitcoin-core-31.4/test.rc1/>
+  <https://bitcoincore.org/bin/bitcoin-core-31.4/>
 
 This release includes various bug fixes and performance
 improvements, as well as updated translations.
@@ -52,6 +52,7 @@ Notable changes
 - #35765 depends: keep local source archives in WORK_PATH
 - #36889 cmake: Switch include_directories -> target_include_directories
 - #36927 build: remove dev errors from dev-mode
+- #37256 build: Drop LSArchitecturePriority from Apple plist
 
 ### Test
 
@@ -72,6 +73,7 @@ Notable changes
 
 - #36869 refactor, memusage: Make fields of STL helper structs public
 - #37007 refactor: Add missing explicit instantiations of function templates
+- #37277 tracing: report ConnectBlock benchmark time in milliseconds
 
 Credits
 =======
@@ -87,6 +89,7 @@ Thanks to everyone who directly contributed to this release:
 - Hennadii Stepanov
 - jeanpablo
 - jurraca
+- Lőrinc
 - MarcoFalke
 - naturalflavo
 - Ryan Ofsky
