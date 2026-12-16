@@ -4,17 +4,22 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <crypto/common.h>
+#include <streams.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <util/check.h>
 #include <util/fs.h>
 #include <util/translation.h>
+#include <wallet/db.h>
 #include <wallet/legacybdb.h>
 #include <wallet/sqlite.h>
 #include <wallet/test/util.h>
 #include <wallet/walletutil.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
@@ -304,6 +309,84 @@ BOOST_AUTO_TEST_CASE(in_memory_database_cannot_reopen)
     InMemoryWalletDatabase database;
     database.Close();
     BOOST_CHECK_THROW(database.Open(), std::runtime_error);
+}
+
+// Write a minimal BDB file with the record ("key", value), where value is stored
+// in an overflow page. Page 0 is the file's metadata page, page 1 its root page
+// naming the "main" subdatabase, page 2 the subdatabase's metadata page, page 3
+// its root leaf page and page 4 the overflow page, whose next page is next_page.
+static void WriteBDBWithOverflowValue(const fs::path& path, std::string_view value, uint32_t next_page)
+{
+    constexpr uint32_t PAGE_SIZE{512};
+    const auto value_len{static_cast<uint16_t>(value.size())};
+    std::vector<std::byte> file(5 * PAGE_SIZE);
+    const auto page{[&](uint32_t num) { return file.data() + num * PAGE_SIZE; }};
+    for (uint32_t num{0}; num < 5; ++num) {
+        WriteLE32(page(num) + 4, 1); // LSN reset to file 0, offset 1
+        WriteLE32(page(num) + 8, num);
+    }
+    for (uint32_t num : {0, 2}) {
+        WriteLE32(page(num) + 12, 0x00053162); // magic
+        WriteLE32(page(num) + 16, 9);          // version
+        WriteLE32(page(num) + 20, PAGE_SIZE);
+        page(num)[25] = std::byte{9};          // btree metadata page
+        WriteLE32(page(num) + 32, 4);          // last page
+        WriteLE32(page(num) + 48, 0x20);       // subdatabases flag
+        WriteLE32(page(num) + 88, num + 1);    // root page
+    }
+    // Leaf pages, with a key record at offset 100 and a value record at offset 120
+    for (uint32_t num : {1, 3}) {
+        WriteLE16(page(num) + 20, 2); // entries
+        page(num)[24] = std::byte{1}; // level
+        page(num)[25] = std::byte{5}; // btree leaf page
+        WriteLE16(page(num) + 26, 100);
+        WriteLE16(page(num) + 28, 120);
+    }
+    // "main" -> subdatabase metadata page number (big endian)
+    WriteLE16(page(1) + 100, 4);
+    page(1)[102] = std::byte{1}; // key/data record
+    std::ranges::copy(StringBytes("main"), page(1) + 103);
+    WriteLE16(page(1) + 120, 4);
+    page(1)[122] = std::byte{1};
+    WriteBE32(page(1) + 123, 2);
+    // "key" -> overflow record of value_len bytes starting at page 4
+    WriteLE16(page(3) + 100, 3);
+    page(3)[102] = std::byte{1};
+    std::ranges::copy(StringBytes("key"), page(3) + 103);
+    page(3)[122] = std::byte{3}; // overflow record
+    WriteLE32(page(3) + 124, 4);
+    WriteLE32(page(3) + 128, value_len);
+    // Overflow page holding all of value
+    WriteLE32(page(4) + 16, next_page);
+    WriteLE16(page(4) + 20, 1);         // reference count
+    WriteLE16(page(4) + 22, value_len); // data length
+    page(4)[25] = std::byte{7};         // overflow page
+    std::ranges::copy(StringBytes(value), page(4) + 26);
+
+    AutoFile outfile{fsbridge::fopen(path, "wb")};
+    outfile << std::span{file};
+    BOOST_REQUIRE_EQUAL(outfile.fclose(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(berkeleyro_overflow_page_without_data)
+{
+    const fs::path path{m_path_root / "wallet.dat"};
+    DatabaseOptions options;
+    DatabaseStatus status;
+    bilingual_str error;
+
+    WriteBDBWithOverflowValue(path, "value", /*next_page=*/0);
+    auto db{MakeBerkeleyRODatabase(path, options, status, error)};
+    BOOST_REQUIRE(db);
+    CheckPrefix(*db->MakeBatch(), StringBytes(""), {{StringData("key"), StringData("value")}});
+
+    // An overflow page without data that links to itself is rejected instead
+    // of being followed forever.
+    WriteBDBWithOverflowValue(path, "", /*next_page=*/4);
+    db = MakeBerkeleyRODatabase(path, options, status, error);
+    BOOST_CHECK(!db);
+    BOOST_CHECK(status == DatabaseStatus::FAILED_LOAD);
+    BOOST_CHECK_EQUAL(error.original, "Overflow page has no data");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
