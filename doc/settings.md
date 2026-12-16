@@ -8,10 +8,12 @@ settings is in [bitcoin-conf.md](bitcoin-conf.md).
 
 ## Status
 
-The `Setting` class is currently a typed wrapper around `ArgsManager`. Settings
-have to be declared with `SettingOptions{.legacy = true}`, and their values
-are not validated. Validation is implemented in [#16545](https://github.com/bitcoin/bitcoin/pull/16545). Only a few
-settings are declared with the class so far, and [#31260](https://github.com/bitcoin/bitcoin/pull/31260) declares the rest.
+New settings should be [checked settings](#checked-settings), whose values
+are validated when they are parsed. Settings that existed before the
+`Setting` class are [legacy settings](#legacy-settings), declared with
+`SettingOptions{.legacy = true}`, and behave as they did. Not every setting is declared with
+the class yet, and [#31260](https://github.com/bitcoin/bitcoin/pull/31260) declares the rest. Checked list settings are
+implemented in [#17580](https://github.com/bitcoin/bitcoin/pull/17580).
 
 ## Declaring a setting
 
@@ -75,3 +77,34 @@ unchanged.
 Code that used to retrieve one setting as different types can use the
 `As<T>` accessor of a legacy setting, and `Value()` returns the stored JSON
 value. These mark places to clean up, and should not be used in new code.
+
+## Checked settings
+
+A setting declared without the `legacy` option is a checked setting. Its
+values are checked against its type when the command line and configuration
+files are parsed, and a value that is not valid for the type is an error at
+startup:
+
+```
+Error: Error parsing command line arguments: Cannot set -foo value to 'abc'. It must be set to an integer.
+```
+
+A setting can be specified in four ways, and its type determines which of
+them it accepts:
+
+| Term | Syntax | `bool` | integer | `std::string`, `fs::path` |
+|------|--------|:------:|:-------:|:-------------------------:|
+| Set to a value | `-foo=value` | `0` or `1` | an integer in range | anything |
+| Enabled | `-foo` | true | error | error |
+| Disabled | `-nofoo` | false | 0 | empty |
+| Unset | `-foo=` | default | default | default |
+
+An unset setting is retrieved as if it had not been specified. Because an
+empty value is a way to specify that, `-foo=` on the command line goes back
+to the default even if the configuration file has a value. Disabling can be
+turned off for a setting with `SettingOptions{.allow_disabled = false}`.
+
+Values in the `settings.json` file are checked when the file is read.
+
+Removing `.legacy = true` from an existing declaration changes which values
+the setting accepts, so it is a behavior change that needs a release note.
