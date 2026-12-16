@@ -528,13 +528,34 @@ bool ArgsManager::ReadSettingsFile(std::vector<std::string>* errors)
         SaveErrors(read_errors, errors);
         return false;
     }
+    bool valid{true};
     for (const auto& setting : m_settings.rw_settings) {
         KeyInfo key = InterpretKey(setting.first); // Split setting key into section and argname
+        const Arg* arg{FindArg_('-' + key.name)};
         if (!GetArgFlags_('-' + key.name)) {
             LogWarning("Ignoring unknown rw_settings value %s", setting.first);
+        } else if (arg && arg->m_info.check_stored) {
+            // Values of checked settings are not parsed like command line
+            // and configuration file values, so check them here. An array
+            // is a list of values.
+            auto check{[&](const common::SettingsValue& value) {
+                std::string expected;
+                if (arg->m_info.check_stored(value, expected)) return;
+                read_errors.push_back(strprintf("Invalid value %s for setting %s in settings file %s. %s", value.write(), setting.first, fs::quoted(fs::PathToString(path)), expected));
+                valid = false;
+            }};
+            if (setting.second.isArray()) {
+                for (const auto& value : setting.second.getValues()) check(value);
+            } else {
+                check(setting.second);
+            }
         }
     }
-    return true;
+    if (!valid) {
+        m_settings.rw_settings.clear();
+        SaveErrors(read_errors, errors);
+    }
+    return valid;
 }
 
 bool ArgsManager::WriteSettingsFile(std::vector<std::string>* errors, bool backup) const

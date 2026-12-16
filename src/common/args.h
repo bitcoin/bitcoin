@@ -101,6 +101,11 @@ struct ArgInfo {
     //! Function describing valid values, for error messages. Not used for
     //! legacy settings.
     std::string (*expected)(){nullptr};
+    //! Function checking a JSON value that was not parsed from a string,
+    //! like a value from the settings.json file. It returns false and sets
+    //! a sentence saying what is expected if the value is not valid. Not
+    //! used for legacy settings.
+    bool (*check_stored)(const common::SettingsValue& value, std::string& expected){nullptr};
 };
 
 /**

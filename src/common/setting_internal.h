@@ -374,11 +374,40 @@ struct SettingTraits<std::optional<std::vector<T>>, legacy> {
 template <typename T>
 concept ListSetting = requires { SettingTraits<T, true>::is_list; };
 
+//! Type of one value of a setting: the element type of a list, and the
+//! wrapped type of an optional.
+template <typename T>
+struct ValueType {
+    using type = T;
+};
+template <typename T>
+struct ValueType<std::optional<T>> : ValueType<T> {
+};
+template <typename T>
+struct ValueType<std::vector<T>> : ValueType<T> {
+};
+
 //! Parse a value specified for a setting of type T.
 template <typename T>
 std::optional<SettingsValue> SettingParseValue(std::string_view value, std::string& error)
 {
     return SettingTraits<T, false>::Parse(value);
+}
+
+//! Check a stored JSON value of a setting of type T that was not parsed from
+//! a string, like a value from the settings.json file. For a list setting
+//! the value is one element.
+template <typename T>
+bool SettingCheckStored(const SettingsValue& value, std::string& expected)
+{
+    if (value.isNull()) return true;
+    using V = typename ValueType<T>::type;
+    V converted{};
+    if (!SettingTraits<V, false>::Get(value, converted)) {
+        expected = strprintf("It must be %s.", SettingExpected<T>());
+        return false;
+    }
+    return true;
 }
 
 //! Information ArgsManager needs about a setting of type T, including the
@@ -393,6 +422,7 @@ ArgInfo SettingArgInfo()
         info.allow_enabled = info.allow_enabled && Traits::accept_enabled;
         info.parse = &SettingParseValue<T>;
         info.expected = &SettingExpected<T>;
+        info.check_stored = &SettingCheckStored<T>;
     }
     return info;
 }

@@ -115,6 +115,18 @@ namespace common {
 //!     and values from configuration files, so it can be used to go back to
 //!     the default.
 //!
+//!     Values that are not parsed from the command line or a configuration
+//!     file, like values in the settings.json file and values set by code,
+//!     have to be JSON values the type accepts: booleans, numbers and
+//!     strings as shown above, or null for an unset setting. A string is
+//!     also accepted by bool and integer settings if it would be valid on
+//!     the command line. Values in settings.json are checked when the file
+//!     is read, and other invalid values are errors when the setting is
+//!     retrieved.
+//!
+//!     A checked setting can only be assigned once in a section of a
+//!     configuration file.
+//!
 //!     std::optional<T> accepts the same syntax as T, and is retrieved as
 //!     nullopt when the setting is unset. Use it when there is no simple
 //!     default value, or when an unset setting needs to be distinguished

@@ -440,15 +440,14 @@ BOOST_AUTO_TEST_CASE(CheckedStoredValues)
     BOOST_CHECK_EQUAL(get_json("5", get_str), "exception(Invalid value 5 for setting -s. It must be set to a string.)");
 
     // Values written to a settings.json file and read back are retrieved the
-    // same way. The file is read without knowing the types of settings, so
-    // values are not checked until they are retrieved.
+    // same way.
     {
         ArgsManager args;
         args.ForceSetArg("-datadir", fs::PathToString(m_path_root));
         args.LockSettings([&](common::Settings& settings) {
             settings.rw_settings["flag"] = true;
             settings.rw_settings["number"] = 5;
-            settings.rw_settings["text"] = 5;
+            settings.rw_settings["text"] = "abc";
         });
         BOOST_CHECK(args.WriteSettingsFile());
     }
@@ -464,7 +463,30 @@ BOOST_AUTO_TEST_CASE(CheckedStoredValues)
         BOOST_CHECK(args.ReadSettingsFile());
         BOOST_CHECK_EQUAL(Flag::Get(args), true);
         BOOST_CHECK_EQUAL(Number::Get(args), 5);
-        BOOST_CHECK_EXCEPTION(Text::Get(args), std::runtime_error, HasReason("Invalid value 5 for setting -text. It must be set to a string."));
+        BOOST_CHECK_EQUAL(Text::Get(args), "abc");
+    }
+
+    // Reading a settings.json file with a value that is not valid for a
+    // registered checked setting fails, so the error is reported at startup.
+    {
+        using Number = Setting<"-number", int64_t>;
+        using Flag = Setting<"-flag", bool>;
+        ArgsManager args;
+        Number::Register(args);
+        Flag::Register(args);
+        args.ForceSetArg("-datadir", fs::PathToString(m_path_root));
+        args.LockSettings([&](common::Settings& settings) {
+            settings.rw_settings["number"] = "abc";
+            settings.rw_settings["flag"] = 5;
+        });
+        BOOST_CHECK(args.WriteSettingsFile());
+        std::vector<std::string> errors;
+        BOOST_CHECK(!args.ReadSettingsFile(&errors));
+        BOOST_REQUIRE_EQUAL(errors.size(), 2U);
+        BOOST_CHECK(errors[0].starts_with("Invalid value 5 for setting flag in settings file"));
+        BOOST_CHECK(errors[0].ends_with("It must be set to 0 or 1."));
+        BOOST_CHECK(errors[1].starts_with("Invalid value \"abc\" for setting number in settings file"));
+        BOOST_CHECK(errors[1].ends_with("It must be set to an integer."));
     }
 
     // Strings that code sets with ForceSetArg and SoftSetArg are parsed like
