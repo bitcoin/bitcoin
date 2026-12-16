@@ -14,7 +14,6 @@
  (append
   (list ;; The Basics
         bash-minimal
-        which
         coreutils-minimal
         ;; File(system) inspection
         grep
