@@ -196,8 +196,27 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
             // FundTransaction() selects the given inputs after any already selected.
             CCoinControl selected{coin_control};
             for (const CTxIn& txin : tx.vin) selected.Select(txin.prevout);
-            check_created(FundTransaction(*fuzzed_wallet.wallet, tx, recipients, change_pos, lock_unspents, coin_control), selected);
+            const auto res{FundTransaction(*fuzzed_wallet.wallet, tx, recipients, change_pos, lock_unspents, coin_control)};
+            check_created(res, selected);
+            if (res && lock_unspents) {
+                // lockUnspents locks every input of the funded transaction.
+                LOCK(fuzzed_wallet.wallet->cs_wallet);
+                for (const CTxIn& txin : res->tx->vin) assert(fuzzed_wallet.wallet->IsLockedCoin(txin.prevout));
+            }
         });
+    // ListCoins() does not skip locked coins, so every locked coin with a value is listed.
+    LOCK(fuzzed_wallet.wallet->cs_wallet);
+    std::set<COutPoint> listed;
+    for (const auto& entry : ListCoins(*fuzzed_wallet.wallet)) {
+        for (const COutput& coin : entry.second) {
+            assert(MoneyRange(coin.txout.nValue));
+            listed.insert(coin.outpoint);
+        }
+    }
+    for (const COutPoint& outpoint : wallet_outpoints) {
+        if (!fuzzed_wallet.wallet->IsLockedCoin(outpoint)) continue;
+        if (fuzzed_wallet.wallet->GetWalletTx(outpoint.hash)->GetTx()->vout[outpoint.n].nValue > 0) assert(listed.contains(outpoint));
+    }
 }
 } // namespace
 } // namespace wallet
