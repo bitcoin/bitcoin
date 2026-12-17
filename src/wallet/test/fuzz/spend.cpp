@@ -5,6 +5,7 @@
 #include <wallet/spend.h>
 
 #include <addresstype.h>
+#include <policy/policy.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
@@ -73,6 +74,7 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
 
     int next_locktime{0};
     CAmount all_values{0};
+    std::vector<COutPoint> wallet_outpoints;
     LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 10000) {
         CMutableTransaction tx;
         tx.nLockTime = next_locktime++;
@@ -87,6 +89,7 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
         auto ret{fuzzed_wallet.wallet->mapWallet.emplace(std::piecewise_construct, std::forward_as_tuple(txid), std::forward_as_tuple(MakeTransactionRef(std::move(tx)), TxStateConfirmed{chainstate.m_chain.Tip()->GetBlockHash(), chainstate.m_chain.Height(), /*index=*/0}))};
         assert(ret.second);
         fuzzed_wallet.wallet->RefreshTXOsFromTx(ret.first->second);
+        wallet_outpoints.emplace_back(txid, 0);
     }
 
     std::vector<CRecipient> recipients;
@@ -116,7 +119,39 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
     // Sometimes leave the locktime unset, so that anti-fee-sniping is reached.
     if (fuzzed_data_provider.ConsumeBool()) coin_control.m_locktime.reset();
     if (fuzzed_data_provider.ConsumeBool()) coin_control.m_minimum_locktime = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
-    (void)CreateTransaction(*fuzzed_wallet.wallet, recipients, change_pos, coin_control);
+    // Sometimes preselect inputs, as a user would with coin control.
+    LIMITED_WHILE (!wallet_outpoints.empty() && fuzzed_data_provider.ConsumeBool(), 10) {
+        const COutPoint& outpoint{PickValue(fuzzed_data_provider, wallet_outpoints)};
+        if (fuzzed_data_provider.ConsumeBool()) {
+            coin_control.Select(outpoint);
+        } else {
+            coin_control.UnSelect(outpoint);
+        }
+    }
+    CallOneOf(
+        fuzzed_data_provider,
+        [&] {
+            (void)CreateTransaction(*fuzzed_wallet.wallet, recipients, change_pos, coin_control);
+        },
+        [&] {
+            // Inputs given in the transaction, as fundrawtransaction does. They
+            // may repeat, and may not belong to the wallet.
+            CMutableTransaction tx;
+            tx.version = fuzzed_data_provider.ConsumeIntegralInRange<uint32_t>(TX_MIN_STANDARD_VERSION, TX_MAX_STANDARD_VERSION);
+            tx.nLockTime = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+            LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 10) {
+                COutPoint outpoint;
+                if (wallet_outpoints.empty() || fuzzed_data_provider.ConsumeBool()) {
+                    outpoint = COutPoint{Txid::FromUint256(ConsumeUInt256(fuzzed_data_provider)), fuzzed_data_provider.ConsumeIntegral<uint32_t>()};
+                } else {
+                    outpoint = PickValue(fuzzed_data_provider, wallet_outpoints);
+                }
+                tx.vin.emplace_back(outpoint);
+                tx.vin.back().nSequence = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+            }
+            const bool lock_unspents{fuzzed_data_provider.ConsumeBool()};
+            (void)FundTransaction(*fuzzed_wallet.wallet, tx, recipients, change_pos, lock_unspents, coin_control);
+        });
 }
 } // namespace
 } // namespace wallet
