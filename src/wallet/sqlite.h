@@ -179,6 +179,9 @@ public:
     /** Return true if there is an on-going txn in this connection */
     bool HasActiveTxn();
 
+    /** Make a SQLStatement that will operate on this database */
+    std::unique_ptr<SQLStatement> MakeStatement(const std::string& text) override;
+
     sqlite3* m_db{nullptr};
     bool m_use_unsafe_sync;
 };

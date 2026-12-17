@@ -257,6 +257,9 @@ public:
 
     /** Make a DatabaseBatch connected to this database */
     virtual std::unique_ptr<DatabaseBatch> MakeBatch() = 0;
+
+    /** Make a SQLStatement that will operate on this database */
+    virtual std::unique_ptr<SQLStatement> MakeStatement(const std::string& text) = 0;
 };
 
 enum class DatabaseFormat {

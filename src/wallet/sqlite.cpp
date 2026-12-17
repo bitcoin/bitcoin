@@ -478,6 +478,11 @@ std::unique_ptr<DatabaseBatch> SQLiteDatabase::MakeBatch()
     return std::make_unique<SQLiteBatch>(*this);
 }
 
+std::unique_ptr<SQLStatement> SQLiteDatabase::MakeStatement(const std::string& text)
+{
+    return std::make_unique<SQLiteStatement>(*m_db, text);
+}
+
 SQLiteBatch::SQLiteBatch(SQLiteDatabase& database)
     : m_database(database)
 {
