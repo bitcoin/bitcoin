@@ -631,55 +631,44 @@ FilteredOutputGroups GroupOutputs(const CWallet& wallet,
         group->Insert(output, ancestors, cluster_count);
     };
 
+    // Every output joins the group of its scriptPubKey, uneconomical ones included: a group is
+    // selected or left whole, so dropping an output here would turn a selection of the group into
+    // a partial spend of the address. Push() offers the group to the positive-only algorithms when
+    // its effective value as a whole is positive.
     ScriptPubKeyToOutgroup spk_to_groups_map;
-    ScriptPubKeyToOutgroup spk_to_positive_groups_map;
     for (const auto& [type, outs] : coins.coins) {
         for (const COutput& output : outs) {
             size_t ancestors, cluster_count;
             wallet.chain().getTransactionAncestry(output.outpoint.hash, ancestors, cluster_count);
 
-            const auto& shared_output = std::make_shared<COutput>(output);
-            // Filter for positive only before adding the output
-            if (output.GetEffectiveValue() > 0) {
-                insert_output(shared_output, type, ancestors, cluster_count, spk_to_positive_groups_map);
-            }
-
-            // 'All' groups
-            insert_output(shared_output, type, ancestors, cluster_count, spk_to_groups_map);
+            insert_output(std::make_shared<COutput>(output), type, ancestors, cluster_count, spk_to_groups_map);
         }
     }
 
-    // Now we go through the entire maps and pull out the OutputGroups
-    const auto& push_output_groups = [&](const ScriptPubKeyToOutgroup& groups_map, bool positive_only) {
-        for (const auto& [script, groups] : groups_map) {
-            // Go through the vector backwards. This allows for the first item we deal with being the partial group.
-            for (auto group_it = groups.rbegin(); group_it != groups.rend(); group_it++) {
-                const OutputGroup& group = *group_it;
+    // Now we go through the entire map and pull out the OutputGroups
+    for (const auto& [script, groups] : spk_to_groups_map) {
+        // Go through the vector backwards. This allows for the first item we deal with being the partial group.
+        for (auto group_it = groups.rbegin(); group_it != groups.rend(); group_it++) {
+            const OutputGroup& group = *group_it;
 
-                // Each filter maps to a different set of groups
-                bool accepted = false;
-                for (const auto& sel_filter : filters) {
-                    const auto& filter = sel_filter.filter;
-                    if (!group.EligibleForSpending(filter)) continue;
+            // Each filter maps to a different set of groups
+            bool accepted = false;
+            for (const auto& sel_filter : filters) {
+                const auto& filter = sel_filter.filter;
+                if (!group.EligibleForSpending(filter)) continue;
 
-                    // Don't include partial groups if there are full groups too and we don't want partial groups
-                    if (group_it == groups.rbegin() && groups.size() > 1 && !filter.m_include_partial_groups) {
-                        continue;
-                    }
-
-                    OutputType type = script.second;
-                    // Either insert the group into the positive-only groups or the mixed ones.
-                    filtered_groups[filter].Push(group, type, positive_only, /*insert_mixed=*/!positive_only);
-                    accepted = true;
+                // Don't include partial groups if there are full groups too and we don't want partial groups
+                if (group_it == groups.rbegin() && groups.size() > 1 && !filter.m_include_partial_groups) {
+                    continue;
                 }
-                // The positive-only groups are a subset of the mixed ones, don't record them twice
-                if (!accepted && !positive_only) ret_discarded_groups.emplace_back(group);
-            }
-        }
-    };
 
-    push_output_groups(spk_to_groups_map, /*positive_only=*/ false);
-    push_output_groups(spk_to_positive_groups_map, /*positive_only=*/ true);
+                OutputType type = script.second;
+                filtered_groups[filter].Push(group, type, /*insert_positive=*/true, /*insert_mixed=*/true);
+                accepted = true;
+            }
+            if (!accepted) ret_discarded_groups.emplace_back(group);
+        }
+    }
 
     return filtered_groups;
 }

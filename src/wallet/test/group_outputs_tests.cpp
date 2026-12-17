@@ -225,5 +225,41 @@ BOOST_AUTO_TEST_CASE(outputs_grouping_tests)
             /*positive_only=*/ false);
 }
 
+BOOST_AUTO_TEST_CASE(uneconomical_output_stays_in_group_test)
+{
+    // An output whose input cost exceeds its value sits at the same address as
+    // an economical one. When partial spends are avoided, the group must be
+    // offered whole to the positive-only algorithms, or spending the group
+    // would leave the uneconomical output behind at the address.
+    const std::shared_ptr<CWallet> wallet = NewWallet(m_node);
+    GroupVerifier group_verifier;
+    group_verifier.wallet = wallet;
+
+    const CoinEligibilityFilter& BASIC_FILTER{1, 6, 0};
+    const CTxDestination dest = *Assert(wallet->GetNewDestination(OutputType::BECH32, ""));
+    addCoin(group_verifier.coins_pool, *wallet, dest, 10 * COIN, /*is_from_me=*/true, CFeeRate(100));
+    addCoin(group_verifier.coins_pool, *wallet, dest, 1, /*is_from_me=*/true, CFeeRate(100));
+    BOOST_CHECK(group_verifier.coins_pool.coins[OutputType::BECH32].back().GetEffectiveValue() <= 0);
+
+    // Without avoiding partial spends each output stands alone and the uneconomical one is not positive
+    group_verifier.GroupVerify(OutputType::BECH32, BASIC_FILTER, /*avoid_partial_spends=*/false, /*positive_only=*/true, 1);
+    group_verifier.GroupVerify(OutputType::BECH32, BASIC_FILTER, /*avoid_partial_spends=*/false, /*positive_only=*/false, 2);
+
+    // Avoiding partial spends, the single group holds both outputs in the positive-only set as well
+    OutputGroupTypeMap groups = GroupOutputs(*wallet, group_verifier.coins_pool, makeSelectionParams(group_verifier.rand, /*avoid_partial_spends=*/true), {{BASIC_FILTER}})[BASIC_FILTER];
+    const Groups& bech32_groups = groups.groups_by_type[OutputType::BECH32];
+    BOOST_CHECK_EQUAL(bech32_groups.mixed_group.size(), 1U);
+    BOOST_CHECK_EQUAL(bech32_groups.mixed_group.at(0).m_outputs.size(), 2U);
+    BOOST_CHECK_EQUAL(bech32_groups.positive_group.size(), 1U);
+    BOOST_CHECK_EQUAL(bech32_groups.positive_group.at(0).m_outputs.size(), 2U);
+
+    // A group of uneconomical outputs only is not positive as a whole and stays out of the positive-only set
+    const CTxDestination dest2 = *Assert(wallet->GetNewDestination(OutputType::BECH32, ""));
+    addCoin(group_verifier.coins_pool, *wallet, dest2, 1, /*is_from_me=*/true, CFeeRate(100));
+    addCoin(group_verifier.coins_pool, *wallet, dest2, 2, /*is_from_me=*/true, CFeeRate(100));
+    group_verifier.GroupVerify(OutputType::BECH32, BASIC_FILTER, /*avoid_partial_spends=*/true, /*positive_only=*/true, 1);
+    group_verifier.GroupVerify(OutputType::BECH32, BASIC_FILTER, /*avoid_partial_spends=*/true, /*positive_only=*/false, 2);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // end namespace wallet

@@ -158,6 +158,25 @@ class WalletGroupTest(BitcoinTestFramework):
         self.sync_all()
         self.generate(self.nodes[0], 1)
 
+        self.log.info("Test that an uneconomical output is spent along with its address group")
+        # At 20 sat/vB a P2WPKH input costs about 1360 sats, so a 1000 sat output
+        # is uneconomical on its own. With avoidpartialspends the group must
+        # still be spent whole rather than leaving the small output behind.
+        addr_uneconomical = self.nodes[2].getnewaddress()
+        self.nodes[0].sendtoaddress(addr_uneconomical, 1.0, fee_rate=self.fee_rate)
+        self.nodes[0].sendtoaddress(addr_uneconomical, 0.00001, fee_rate=self.fee_rate)
+        self.generate(self.nodes[0], 1)
+        assert_equal(len(self.nodes[2].listunspent()), 2)
+        txid7 = self.nodes[2].sendtoaddress(self.nodes[0].getnewaddress(), 0.5, fee_rate=self.fee_rate)
+        tx7 = self.nodes[2].getrawtransaction(txid7, True)
+        assert_equal(2, len(tx7["vin"]))
+        assert_equal(0, len([u for u in self.nodes[2].listunspent(0) if u["address"] == addr_uneconomical]))
+
+        # Empty out node2's wallet again
+        self.nodes[2].sendall(recipients=[self.nodes[0].getnewaddress()])
+        self.sync_all()
+        self.generate(self.nodes[0], 1)
+
         self.log.info("Fill a wallet with 10,000 outputs corresponding to the same scriptPubKey")
         for _ in range(5):
             raw_tx = self.nodes[0].createrawtransaction([{"txid":"0"*64, "vout":0}], [{addr2[0]: 0.05}])
