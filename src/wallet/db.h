@@ -305,6 +305,8 @@ fs::path BDBDataFile(const fs::path& path);
 fs::path SQLiteDataFile(const fs::path& path);
 bool IsBDBFile(const fs::path& path);
 bool IsSQLiteFile(const fs::path& path);
+
+std::unique_ptr<SQLStatement> GetKVPrefixStatement(WalletDatabase& db, std::span<const std::byte> prefix);
 } // namespace wallet
 
 #endif // BITCOIN_WALLET_DB_H

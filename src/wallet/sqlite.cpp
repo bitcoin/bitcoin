@@ -70,7 +70,7 @@ private:
     }
     util::Result<void> BindString(int index, std::string_view data) override
     {
-        int res = sqlite3_bind_text(m_stmt, index, data.data(), data.size(), SQLITE_STATIC);
+        int res = sqlite3_bind_text(m_stmt, index, data.data(), data.size(), SQLITE_TRANSIENT);
         if (res != SQLITE_OK) {
             return util::Error{Untranslated(sqlite3_errstr(res))};
         }
@@ -82,7 +82,7 @@ private:
         // blob.data() pointer if the blob.data() pointer is null. Passing a null
         // data pointer to bind_blob would cause sqlite to bind the SQL NULL value
         // instead of the empty blob value X'', which would mess up SQL comparisons.
-        int res = sqlite3_bind_blob(m_stmt, index, data.data() ? static_cast<const void*>(data.data()) : "", data.size(), SQLITE_STATIC);
+        int res = sqlite3_bind_blob(m_stmt, index, data.data() ? static_cast<const void*>(data.data()) : "", data.size(), SQLITE_TRANSIENT);
         if (res != SQLITE_OK) {
             return util::Error{Untranslated(sqlite3_errstr(res))};
         }
@@ -639,7 +639,7 @@ DatabaseCursor::Status SQLiteCursor::Next(DataStream& key, DataStream& value)
         return Status::DONE;
     }
     if (res == SQLStatement::Status::FAIL) {
-        LogWarning("Unable to execute cursor step: %s", sqlite3_errstr(*m_cursor_stmt->m_last_retval));
+        LogWarning("Unable to execute cursor step: %s", m_cursor_stmt->GetLastErrorMessage());
         return Status::FAIL;
     }
 
@@ -656,18 +656,9 @@ SQLiteCursor::SQLiteCursor(sqlite3& db, const std::string& stmt_text)
     : m_cursor_stmt{std::make_unique<SQLiteStatement>(db, stmt_text)}
 {}
 
-SQLiteCursor::SQLiteCursor(sqlite3& db, const std::string& stmt_text, std::vector<std::byte> start_range, std::vector<std::byte> end_range)
-    : m_cursor_stmt{std::make_unique<SQLiteStatement>(db, stmt_text)},
-    m_prefix_range_start(std::move(start_range)),
-    m_prefix_range_end(std::move(end_range))
-{
-    if (!m_cursor_stmt->Bind(1, m_prefix_range_start, "prefix_start")) {
-        throw std::runtime_error("Unable to bind prefix start to prefix cursor");
-    }
-    if (!m_prefix_range_end.empty() && !m_cursor_stmt->Bind(2, m_prefix_range_end, "prefix_end")) {
-        throw std::runtime_error("Unable to bind prefix end to prefix cursor");
-    }
-}
+SQLiteCursor::SQLiteCursor(std::unique_ptr<SQLStatement> stmt)
+    : m_cursor_stmt{std::move(stmt)}
+{}
 
 SQLiteCursor::~SQLiteCursor() = default;
 
@@ -680,29 +671,7 @@ std::unique_ptr<DatabaseCursor> SQLiteBatch::GetNewCursor()
 std::unique_ptr<DatabaseCursor> SQLiteBatch::GetNewPrefixCursor(std::span<const std::byte> prefix)
 {
     if (!m_database.m_db) return nullptr;
-
-    // To get just the records we want, the SQL statement does a comparison of the binary data
-    // where the data must be greater than or equal to the prefix, and less than
-    // the prefix incremented by one (when interpreted as an integer)
-    std::vector<std::byte> start_range(prefix.begin(), prefix.end());
-    std::vector<std::byte> end_range(prefix.begin(), prefix.end());
-    auto it = end_range.rbegin();
-    for (; it != end_range.rend(); ++it) {
-        if (*it == std::byte(std::numeric_limits<unsigned char>::max())) {
-            *it = std::byte(0);
-            continue;
-        }
-        *it = std::byte(std::to_integer<unsigned char>(*it) + 1);
-        break;
-    }
-    if (it == end_range.rend()) {
-        // If the prefix is all 0xff bytes, clear end_range as we won't need it
-        end_range.clear();
-    }
-
-    const char* stmt_text = end_range.empty() ? "SELECT key, value FROM main WHERE key >= ?" :
-                            "SELECT key, value FROM main WHERE key >= ? AND key < ?";
-    return std::make_unique<SQLiteCursor>(*m_database.m_db, stmt_text, start_range, end_range);
+    return std::make_unique<SQLiteCursor>(GetKVPrefixStatement(m_database, prefix));
 }
 
 bool SQLiteBatch::TxnBegin()
