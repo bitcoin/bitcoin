@@ -436,6 +436,10 @@ RPCMethod sendmany()
         coin_control.m_signal_bip125_rbf = request.params[5].get_bool();
     }
 
+    coin_control.m_avoid_address_reuse = pwallet->IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
+    // We also enable partial spend avoidance if reuse avoidance is set.
+    coin_control.m_avoid_partial_spends |= coin_control.m_avoid_address_reuse;
+
     SetFeeEstimateMode(*pwallet, coin_control, /*conf_target=*/request.params[6], /*estimate_mode=*/request.params[7], /*fee_rate=*/request.params[8], /*override_min_fee=*/false);
 
     std::vector<CRecipient> recipients = CreateRecipients(
@@ -497,6 +501,12 @@ CreatedTransactionResult FundTransaction(CWallet& wallet, const CMutableTransact
     // Make sure the results are valid at least up to the most recent block
     // the user could have gotten from another RPC command prior to now
     wallet.BlockUntilSyncedToCurrentChain();
+
+    // Respect the wallet's avoid_reuse flag when selecting inputs, as
+    // sendtoaddress does: skip coins received at addresses that have already
+    // been spent from, and avoid partial spends of such address groups.
+    coinControl.m_avoid_address_reuse = wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
+    coinControl.m_avoid_partial_spends |= coinControl.m_avoid_address_reuse;
 
     std::optional<unsigned int> change_position;
     bool lockUnspents = false;
