@@ -6,7 +6,7 @@ QtTools: Skip unnecessary dependencies:
 
 --- a/qttools/configure.cmake
 +++ b/qttools/configure.cmake
-@@ -17,7 +17,7 @@
+@@ -19,7 +19,7 @@
  # Presumably because 6.0 ClangConfig.cmake files are not good enough?
  # In any case explicitly request a minimum version of 8.x for now, otherwise
  # building with CMake will fail at compilation time.

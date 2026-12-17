@@ -1,0 +1,29 @@
+commit 0dd0821eb073ef32841e875c5b5f7f22e183825d
+Author: Mikko Hallamaa <mikko.hallamaa@qt.io>
+Date:   Wed Nov 19 08:43:57 2025 +0100
+
+    xcb: Move canCreatePlatformOffscreenSurface out of macro block
+    
+    QXcbGlIntegration::canCreatePlatformOffscreenSurface declaration should
+    not be behind #ifndef QT_NO_OPENGL macro. This patch moves it out.
+    
+    Pick-to: 6.10 6.8
+    Change-Id: I0a76619ccdfc1af2ccb164a71ec515b0254c8efd
+    Reviewed-by: Tim Blechmann <tim.blechmann@qt.io>
+
+diff --git a/src/plugins/platforms/xcb/gl_integrations/qxcbglintegration.h b/src/plugins/platforms/xcb/gl_integrations/qxcbglintegration.h
+index fbe60d8a81c..469a6ae272c 100644
+--- a/qtbase/src/plugins/platforms/xcb/gl_integrations/qxcbglintegration.h
++++ b/qtbase/src/plugins/platforms/xcb/gl_integrations/qxcbglintegration.h
+@@ -29,10 +29,10 @@ public:
+ 
+     virtual QXcbWindow *createWindow(QWindow *window) const = 0;
+ #ifndef QT_NO_OPENGL
+-    virtual bool canCreatePlatformOffscreenSurface() const { return false; }
+     virtual QPlatformOpenGLContext *createPlatformOpenGLContext(QOpenGLContext *context) const = 0;
+ #endif
+     virtual QPlatformOffscreenSurface *createPlatformOffscreenSurface(QOffscreenSurface *surface) const = 0;
++    virtual bool canCreatePlatformOffscreenSurface() const { return false; }
+ 
+     virtual QXcbNativeInterfaceHandler *nativeInterfaceHandler() const  { return nullptr; }
+ };

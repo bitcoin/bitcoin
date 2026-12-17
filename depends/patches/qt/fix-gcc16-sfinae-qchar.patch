@@ -50,7 +50,7 @@ diff --git a/qtbase/src/corelib/text/qchar.h b/qtbase/src/corelib/text/qchar.h
 index 4a3aad0ca0c1..f96ca590f2e2 100644
 --- a/qtbase/src/corelib/text/qchar.h
 +++ b/qtbase/src/corelib/text/qchar.h
-@@ -88,7 +88,19 @@ class QT6_ONLY(Q_CORE_EXPORT) QChar {
+@@ -89,7 +89,19 @@ class QT6_ONLY(Q_CORE_EXPORT) QChar {
  #endif
 
      static constexpr QChar fromUcs2(char16_t c) noexcept { return QChar{c}; }
@@ -71,7 +71,7 @@ index 4a3aad0ca0c1..f96ca590f2e2 100644
 
      // Unicode information
 
-@@ -666,5 +678,3 @@ struct hash<QT_PREPEND_NAMESPACE(QChar)>
+@@ -667,5 +679,3 @@ struct hash<QT_PREPEND_NAMESPACE(QChar)>
  } // namespace std
 
  #endif // QCHAR_H
