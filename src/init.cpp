@@ -160,12 +160,14 @@ using node::DumpMempool;
 using node::GetBlockFilterIndex;
 using node::ImportBlocks;
 using node::KernelNotifications;
+using node::ListStaleTipRelayModes;
 using node::LoadChainstate;
 using node::LoadMempool;
 using node::MakeIndex;
 using node::MempoolPath;
 using node::NodeContext;
 using node::ShouldPersistMempool;
+using node::StaleTipRelayModeToString;
 using node::VerifyLoadedChainstate;
 using util::Join;
 using util::ReplaceAll;
@@ -721,6 +723,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
                    DEFAULT_PRIVATE_BROADCAST),
                    ArgsManager::ALLOW_ANY,
                    OptionsCategory::NODE_RELAY);
+    argsman.AddArg("-staletips=<mode>", strprintf("Relay recent stale chain tips to peers that support it (BIP 332). Options are: %s (default: %s)", ListStaleTipRelayModes(), StaleTipRelayModeToString(DEFAULT_STALETIP_RELAY_MODE)), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg("-whitelistforcerelay", strprintf("Add 'forcerelay' permission to whitelisted peers with default permissions. This will relay transactions even if the transactions were already in the mempool. (default: %d)", DEFAULT_WHITELISTFORCERELAY), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg("-whitelistrelay", strprintf("Add 'relay' permission to whitelisted peers with default permissions. This will accept relayed transactions even when not relaying transactions (default: %d)", DEFAULT_WHITELISTRELAY), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
 
@@ -1252,6 +1255,11 @@ bool AppInitParameterInteraction(const ArgsManager& args)
         if (!mempool_result) {
             return InitError(util::ErrorString(mempool_result));
         }
+        PeerManager::Options peerman_opts_dummy{};
+        auto peerman_result{ApplyArgsManOptions(args, peerman_opts_dummy)};
+        if (!peerman_result) {
+            return InitError(util::ErrorString(peerman_result));
+        }
     }
 
     return true;
@@ -1684,7 +1692,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     fDiscover = args.GetBoolArg("-discover", true);
 
     PeerManager::Options peerman_opts{};
-    ApplyArgsManOptions(args, peerman_opts);
+    Assert(ApplyArgsManOptions(args, peerman_opts)); // no error can happen, already checked in AppInitParameterInteraction
     peerman_opts.get_block_filter_index = [&node](BlockFilterType filter_type) {
         return GetBlockFilterIndex(node, filter_type);
     };
