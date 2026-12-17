@@ -312,16 +312,16 @@ std::vector<ImportResult> ProcessDescriptorsImport(CWallet& wallet,
                         "result, transactions and coins using this desc may not appear in the wallet.",
                         timestamp, scanned_time - TIMESTAMP_WINDOW - 1, TIMESTAMP_WINDOW);
                     if (wallet.chain().havePruned()) {
-                        error_msg += strprintf(" This error could be caused by pruning or data corruption "
+                        error_msg += " This error could be caused by pruning or data corruption "
                             "(see bitcoind log for details) and could be dealt with by downloading and "
-                            "rescanning the relevant blocks (see -reindex option and rescanblockchain RPC).");
+                            "rescanning the relevant blocks (see -reindex option and rescanblockchain RPC).";
                     } else if (wallet.chain().hasAssumedValidChain()) {
-                        error_msg += strprintf(" This error is likely caused by an in-progress assumeutxo "
+                        error_msg += " This error is likely caused by an in-progress assumeutxo "
                             "background sync. Check logs or getchainstates RPC for assumeutxo background "
-                            "sync progress and try again later.");
+                            "sync progress and try again later.";
                     } else {
-                        error_msg += strprintf(" This error could potentially caused by data corruption. If "
-                            "the issue persists you may want to reindex (see -reindex option).");
+                        error_msg += " This error could potentially caused by data corruption. If "
+                            "the issue persists you may want to reindex (see -reindex option).";
                     }
                     result.error = ImportError{
                         WalletErrorCode::MiscError,

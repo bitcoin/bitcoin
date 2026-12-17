@@ -85,7 +85,7 @@ static bool CheckOrphanBehavior(node::TxDownloadManagerImpl& txdownload_impl, co
 {
     // Missing inputs can never result in a PackageToValidate.
     if (ret.m_package_to_validate.has_value()) {
-        err_msg = strprintf("returned a PackageToValidate on missing inputs");
+        err_msg = "returned a PackageToValidate on missing inputs";
         return false;
     }
 
