@@ -6,72 +6,14 @@ as well as [packages.md](packages.md) for how to add packages.
 
 ## Usage
 
-### Ubuntu & Debian
-
-    apt install cmake curl make patch
-
-Skip the following packages if you don't intend to use the GUI and will build with [`NO_QT=1`](#dependency-options):
-
-    apt install bison g++ ninja-build pkgconf python3 xz-utils
-
-To build dependencies for the current arch+OS:
-
-    make
-
-### macOS
-
-Install Xcode Command Line Tools and Homebrew Package Manager,
-see [build-osx.md](../doc/build-osx.md).
-
-    brew install cmake make ninja
-
-To build dependencies for the current arch+OS:
-
-    gmake
-
-### FreeBSD
-
-    pkg install bash cmake curl gmake
-
-Skip the following packages if you don't intend to use the GUI and will build with [`NO_QT=1`](#dependency-options):
-
-    pkg install bison ninja pkgconf python3
-
-To build dependencies for the current arch+OS:
-
-    gmake
-
-### NetBSD
-
-    pkgin install bash cmake curl gmake perl
-
-To build dependencies for the current arch+OS:
-
-    gmake
-
-### OpenBSD
-
-    pkg_add bash cmake curl gmake gtar
-
-Skip the following packages if you don't intend to use the GUI and will build with [`NO_QT=1`](#dependency-options):
-
-    pkg_add bison ninja
-
-To build dependencies for the current arch+OS:
-
-    gmake
-
-### Alpine
-
-    apk add bash build-base cmake curl make patch
-
-Skip the following packages if you don't intend to use the GUI and will build with [`NO_QT=1`](#dependency-options):
-
-    apk add bison linux-headers samurai pkgconf python3
-
-To build dependencies for the current arch+OS:
-
-    make
+| OS | Base Install | Optional GUI (skip with [`NO_QT=1`](#dependency-options)) | Build Command |
+|---|---|---|---|
+| **Ubuntu & Debian** | `apt install cmake curl make patch` | `apt install bison g++ ninja-build pkgconf python3 xz-utils` | `make` |
+| **macOS** | `brew install cmake make ninja` *(Requires Xcode Command Line Tools; see [build-osx.md](../doc/build-osx.md))* | - | `gmake` |
+| **FreeBSD** | `pkg install bash cmake curl gmake` | `pkg install bison ninja pkgconf python3` | `gmake` |
+| **NetBSD** | `pkgin install bash cmake curl gmake perl` | - | `gmake` |
+| **OpenBSD** | `pkg_add bash cmake curl gmake gtar` | `pkg_add bison ninja` | `gmake` |
+| **Alpine** | `apk add bash build-base cmake curl make patch` | `apk add bison linux-headers samurai pkgconf python3` | `make` |
 
 ## Configuring Bitcoin Core
 
