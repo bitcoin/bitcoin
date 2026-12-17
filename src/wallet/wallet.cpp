@@ -1900,6 +1900,14 @@ NodeClock::time_point CWallet::GetDefaultNextResend() { return FastRandomContext
 // We do this on a random timer to slightly obfuscate which transactions
 // come from our wallet.
 //
+// Transactions that don't spend any of our inputs (i.e. that only pay us) are
+// not resubmitted: anyone can create such a transaction, and our node being the
+// only one to rebroadcast it, or to still have it in its mempool after the rest of
+// the network dropped it, would link our node to our wallet.
+// The exception are unconfirmed ancestors of transactions created by us: our
+// transaction can't be accepted without them, and resubmitting it already
+// reveals the link to them.
+//
 // TODO: Ideally, we'd only resend transactions that we think should have been
 // mined in the most recent block. Any transaction that wasn't in the top
 // blockweight of transactions in the mempool shouldn't have been mined,
@@ -1907,8 +1915,8 @@ NodeClock::time_point CWallet::GetDefaultNextResend() { return FastRandomContext
 // Rebroadcasting does nothing to speed up confirmation and only damages
 // privacy.
 //
-// The `force` option results in all unconfirmed transactions being submitted to
-// the mempool. This does not necessarily result in those transactions being relayed,
+// The `force` option results in all unconfirmed transactions created by us (and their
+// unconfirmed ancestors) being submitted to the mempool. This does not necessarily result in those transactions being relayed,
 // that depends on the `broadcast_method` option. Periodic rebroadcast uses the pattern
 // broadcast_method=TxBroadcast::MEMPOOL_AND_BROADCAST_TO_ALL force=false, while loading into
 // the mempool (on start, or after import) uses
@@ -1927,6 +1935,7 @@ void CWallet::ResubmitWalletTransactions(node::TxBroadcast broadcast_method, boo
         // First filter for the transactions we want to rebroadcast.
         // We use a set with WalletTxOrderComparator so that rebroadcasting occurs in insertion order
         std::set<CWalletTx*, WalletTxOrderComparator> to_submit;
+        std::vector<CWalletTx*> queue;
         for (auto& [txid, wtx] : mapWallet) {
             // Only rebroadcast unconfirmed txs
             if (!wtx.isUnconfirmed()) continue;
@@ -1934,7 +1943,21 @@ void CWallet::ResubmitWalletTransactions(node::TxBroadcast broadcast_method, boo
             // Attempt to rebroadcast all txes more than 5 minutes older than
             // the last block, or all txs if forcing.
             if (!force && wtx.nTimeReceived > m_best_block_time - 5 * 60) continue;
-            to_submit.insert(&wtx);
+
+            // Don't resubmit transactions that weren't created by us.
+            if (!IsFromMe(*wtx.GetTx())) continue;
+            queue.push_back(&wtx);
+        }
+        // Also resubmit the unconfirmed ancestors of the selected transactions,
+        // whether they were created by us or not.
+        while (!queue.empty()) {
+            CWalletTx* wtx{queue.back()};
+            queue.pop_back();
+            if (!to_submit.insert(wtx).second) continue;
+            for (const CTxIn& txin : wtx->GetTx()->vin) {
+                const auto it{mapWallet.find(txin.prevout.hash)};
+                if (it != mapWallet.end() && it->second.isUnconfirmed()) queue.push_back(&it->second);
+            }
         }
         // Now try submitting the transactions to the memory pool and (optionally) relay them.
         for (auto wtx : to_submit) {
