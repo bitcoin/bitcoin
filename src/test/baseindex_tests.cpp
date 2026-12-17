@@ -43,7 +43,9 @@
 #include <utility>
 #include <vector>
 
+using kernel::AbortFailure;
 using kernel::ChainstateRole;
+using kernel::FlushResult;
 
 using IndexFactory = std::function<std::unique_ptr<BaseIndex>(node::NodeContext&)>;
 
@@ -77,7 +79,7 @@ BOOST_FIXTURE_TEST_CASE(baseindex_no_commit_ahead_of_flush, TestChain100Setup)
             BOOST_REQUIRE(index->Init());
             index->Sync();
             if (do_flush) {
-                chainstate.ForceFlushStateToDisk();
+                BOOST_CHECK(chainstate.ForceFlushStateToDisk());
                 m_node.chain->context()->validation_signals->SyncWithValidationInterfaceQueue();
             }
             BOOST_CHECK_EQUAL(index->GetSummary().best_block_height, expected_sync_height);
@@ -118,7 +120,7 @@ BOOST_FIXTURE_TEST_CASE(baseindex_commit_when_flush_ahead_of_index, TestChain100
     ValidationSignals& signals{*Assert(m_node.validation_signals)};
     for (const auto& [index_name, make_index] : INDEX_FACTORIES) {
         BOOST_TEST_INFO_SCOPE(index_name);
-        chainstate.ForceFlushStateToDisk();
+        BOOST_CHECK(chainstate.ForceFlushStateToDisk());
         signals.SyncWithValidationInterfaceQueue();
         const int tip_height{WITH_LOCK(cs_main, return chainstate.m_chain.Height())};
 
@@ -136,7 +138,7 @@ BOOST_FIXTURE_TEST_CASE(baseindex_commit_when_flush_ahead_of_index, TestChain100
         signals.UnregisterValidationInterface(index.get());
         CreateAndProcessBlock({}, CScript() << OP_TRUE);
         signals.RegisterValidationInterface(index.get());
-        chainstate.ForceFlushStateToDisk();
+        BOOST_CHECK(chainstate.ForceFlushStateToDisk());
         signals.SyncWithValidationInterfaceQueue();
         BOOST_CHECK_EQUAL(index->GetSummary().best_block_height, tip_height + 1);
 
@@ -156,7 +158,7 @@ BOOST_FIXTURE_TEST_CASE(index_unclean_shutdown, TestChain100Setup)
     Chainstate& chainstate = Assert(m_node.chainman)->ActiveChainstate();
     const CChainParams& params = Params();
     const int tip_height{WITH_LOCK(cs_main, return chainstate.m_chain.Height())};
-    chainstate.ForceFlushStateToDisk();
+    Assert(chainstate.ForceFlushStateToDisk());
     // Drain the notification before registering any index.
     m_node.chain->context()->validation_signals->SyncWithValidationInterfaceQueue();
     for (const auto& [index_name, make_index] : INDEX_FACTORIES) {
@@ -176,7 +178,9 @@ BOOST_FIXTURE_TEST_CASE(index_unclean_shutdown, TestChain100Setup)
                 LOCK(cs_main);
                 BlockValidationState state;
                 BOOST_CHECK(CheckBlock(block, state, params.GetConsensus()));
-                BOOST_CHECK(m_node.chainman->AcceptBlock(new_block, state, &new_block_index, true, nullptr, nullptr, true));
+                FlushResult<void, AbortFailure> accept_result;
+                BOOST_CHECK(m_node.chainman->AcceptBlock(new_block, state, accept_result, &new_block_index, true, nullptr, nullptr, true));
+                BOOST_CHECK(accept_result);
                 CCoinsViewCache view(&chainstate.CoinsTip());
                 BOOST_CHECK(chainstate.ConnectBlock(block, state, new_block_index, view));
             }
@@ -262,7 +266,9 @@ BOOST_FIXTURE_TEST_CASE(index_reorg_crash, TestChain100Setup)
     BOOST_REQUIRE(BuildChain(m_node, prev_tip, GetScriptForDestination(PKHash(GenerateRandomKey().GetPubKey())), 3, fork));
 
     for (const auto& block : fork) {
-        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr));
+        FlushResult<void, AbortFailure> process_result;
+        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr, process_result));
+        BOOST_CHECK(process_result);
     }
 
     // The index thread is blocked and not done

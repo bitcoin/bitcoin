@@ -52,7 +52,8 @@ struct DoubleSpendSetup : public Dersig100Setup {
     {
         LOCK(cs_main);
 
-        const MempoolAcceptResult result = m_node.chainman->ProcessTransaction(MakeTransactionRef(tx));
+        auto [result, flush_result]{m_node.chainman->ProcessTransaction(MakeTransactionRef(tx))};
+        BOOST_CHECK(flush_result);
         return result.m_result_type == MempoolAcceptResult::ResultType::VALID;
     }
 
