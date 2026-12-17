@@ -27,21 +27,22 @@ BOOST_AUTO_TEST_SUITE(txvalidation_tests)
 BOOST_FIXTURE_TEST_CASE(tx_mempool_reject_coinbase, TestChain100Setup)
 {
     CScript scriptPubKey = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
-    CMutableTransaction coinbaseTx;
+    const auto coinbaseTx{MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{}, CScript{} << OP_11 << OP_EQUAL},
+        },
+        /*outputs=*/{
+            CTxOut{1 * CENT, scriptPubKey},
+        },
+        /*version=*/1,
+    })};
 
-    coinbaseTx.version = 1;
-    coinbaseTx.vin.resize(1);
-    coinbaseTx.vout.resize(1);
-    coinbaseTx.vin[0].scriptSig = CScript() << OP_11 << OP_EQUAL;
-    coinbaseTx.vout[0].nValue = 1 * CENT;
-    coinbaseTx.vout[0].scriptPubKey = scriptPubKey;
-
-    BOOST_CHECK(CTransaction(coinbaseTx).IsCoinBase());
+    BOOST_CHECK(coinbaseTx->IsCoinBase());
 
     LOCK(cs_main);
 
     unsigned int initialPoolSize = m_node.mempool->size();
-    const MempoolAcceptResult result = m_node.chainman->ProcessTransaction(MakeTransactionRef(coinbaseTx));
+    const MempoolAcceptResult result = m_node.chainman->ProcessTransaction(coinbaseTx);
 
     BOOST_CHECK(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
 
@@ -75,40 +76,34 @@ static inline std::vector<CPubKey> random_keys(size_t num_keys) {
 }
 
 // Creates a placeholder tx (not valid) with 25 outputs. Specify the version and the inputs.
-static inline CTransactionRef make_tx(const std::vector<COutPoint>& inputs, int32_t version)
+static inline CTransactionRef make_tx(const std::vector<COutPoint>& inputs, uint32_t version)
 {
-    CMutableTransaction mtx = CMutableTransaction{};
-    mtx.version = version;
-    mtx.vin.resize(inputs.size());
-    mtx.vout.resize(25);
-    for (size_t i{0}; i < inputs.size(); ++i) {
-        mtx.vin[i].prevout = inputs[i];
+    std::vector<CTxIn> vin;
+    vin.reserve(inputs.size());
+    for (const auto& outpoint : inputs) {
+        vin.emplace_back(outpoint);
     }
-    for (auto i{0}; i < 25; ++i) {
-        mtx.vout[i].scriptPubKey = CScript() << OP_TRUE;
-        mtx.vout[i].nValue = 10000;
-    }
-    return MakeTransactionRef(mtx);
+    std::vector<CTxOut> vout(25, CTxOut{10000, CScript{} << OP_TRUE});
+    return MakeTransactionRef(CTransaction{std::move(vin), std::move(vout), version});
 }
 
 static constexpr auto NUM_EPHEMERAL_TX_OUTPUTS = 3;
 static constexpr auto EPHEMERAL_DUST_INDEX = NUM_EPHEMERAL_TX_OUTPUTS - 1;
 
 // Same as make_tx but adds 2 normal outputs and 0-value dust to end of vout
-static inline CTransactionRef make_ephemeral_tx(const std::vector<COutPoint>& inputs, int32_t version)
+static inline CTransactionRef make_ephemeral_tx(const std::vector<COutPoint>& inputs, uint32_t version)
 {
-    CMutableTransaction mtx = CMutableTransaction{};
-    mtx.version = version;
-    mtx.vin.resize(inputs.size());
-    for (size_t i{0}; i < inputs.size(); ++i) {
-        mtx.vin[i].prevout = inputs[i];
+    std::vector<CTxIn> vin;
+    vin.reserve(inputs.size());
+    for (const auto& outpoint : inputs) {
+        vin.emplace_back(outpoint);
     }
-    mtx.vout.resize(NUM_EPHEMERAL_TX_OUTPUTS);
+    std::vector<CTxOut> vout;
+    vout.reserve(NUM_EPHEMERAL_TX_OUTPUTS);
     for (auto i{0}; i < NUM_EPHEMERAL_TX_OUTPUTS; ++i) {
-        mtx.vout[i].scriptPubKey = CScript() << OP_TRUE;
-        mtx.vout[i].nValue = (i == EPHEMERAL_DUST_INDEX) ? 0 : 10000;
+        vout.emplace_back((i == EPHEMERAL_DUST_INDEX) ? 0 : 10000, CScript{} << OP_TRUE);
     }
-    return MakeTransactionRef(mtx);
+    return MakeTransactionRef(CTransaction{std::move(vin), std::move(vout), version});
 }
 
 BOOST_FIXTURE_TEST_CASE(ephemeral_tests, RegTestingSetup)
@@ -464,16 +459,18 @@ BOOST_FIXTURE_TEST_CASE(version3_tests, RegTestingSetup)
     }
     script_multisig << OP_2 << OP_CHECKMULTISIG;
     {
-        CMutableTransaction mtx_many_sigops = CMutableTransaction{};
-        mtx_many_sigops.version = TRUC_VERSION;
+        std::vector<CTxIn> vin_many_sigops;
+        vin_many_sigops.reserve(multisig_outpoints.size());
         for (const auto& outpoint : multisig_outpoints) {
-            mtx_many_sigops.vin.emplace_back(outpoint);
-            mtx_many_sigops.vin.back().scriptWitness = CScriptWitness{{ToByteVector(script_multisig)}};
+            vin_many_sigops.emplace_back(outpoint, CScript{}, CTxIn::SEQUENCE_FINAL, CScriptWitness{{ToByteVector(script_multisig)}});
         }
-        mtx_many_sigops.vout.resize(1);
-        mtx_many_sigops.vout.back().scriptPubKey = CScript() << OP_TRUE;
-        mtx_many_sigops.vout.back().nValue = 10000;
-        auto tx_many_sigops{MakeTransactionRef(mtx_many_sigops)};
+        auto tx_many_sigops{MakeTransactionRef(CTransaction{
+            /*inputs=*/std::move(vin_many_sigops),
+            /*outputs=*/{
+                CTxOut{10000, CScript{} << OP_TRUE},
+            },
+            /*version=*/TRUC_VERSION,
+        })};
 
         auto parents{pool.GetParents(entry.FromTx(tx_many_sigops))};
         // legacy uses fAccurate = false, and the maximum number of multisig keys is used
