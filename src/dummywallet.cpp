@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <common/args.h>
+#include <dummywallet_settings.h>
 #include <util/log.h>
 #include <walletinitinterface.h>
 
@@ -26,12 +27,12 @@ public:
 
 void DummyWalletInit::AddWalletOptions(ArgsManager& argsman) const
 {
+    settings::DisableWalletHidden::Register(argsman);
     argsman.AddHiddenArgs({
         "-addresstype",
         "-avoidpartialspends",
         "-changetype",
         "-consolidatefeerate=<amt>",
-        "-disablewallet",
         "-discardfee=<amt>",
         "-fallbackfee=<amt>",
         "-keypool=<n>",

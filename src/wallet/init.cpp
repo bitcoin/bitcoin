@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <wallet/init_settings.h>
 
 #include <common/args.h>
 #include <init.h>
@@ -50,7 +51,7 @@ void WalletInit::AddWalletOptions(ArgsManager& argsman) const
                    "-addresstype=legacy, else it is an implementation detail.", FormatAllOutputTypes()),
                    ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg("-consolidatefeerate=<amt>", strprintf("The maximum feerate (in %s/kvB) at which transaction building may use more inputs than strictly necessary so that the wallet's UTXO pool can be reduced (default: %s).", CURRENCY_UNIT, FormatMoney(DEFAULT_CONSOLIDATE_FEERATE)), ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
-    argsman.AddArg("-disablewallet", "Do not load the wallet and disable wallet RPC calls", ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
+    settings::DisableWallet::Register(argsman);
     argsman.AddArg("-discardfee=<amt>", strprintf("The fee rate (in %s/kvB) that indicates your tolerance for discarding change by adding it to the fee (default: %s). "
                                                                 "Note: An output is discarded if it is dust at this rate, but we will always discard up to the dust relay fee and a discard fee above that is limited by the fee estimate for the longest target",
                                                               CURRENCY_UNIT, FormatMoney(DEFAULT_DISCARD_FEE)), ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
@@ -85,7 +86,7 @@ void WalletInit::AddWalletOptions(ArgsManager& argsman) const
 
 bool WalletInit::ParameterInteraction() const
 {
-    if (gArgs.GetBoolArg("-disablewallet", DEFAULT_DISABLE_WALLET)) {
+    if (settings::DisableWallet::Get(gArgs)) {
         for (const std::string& wallet : gArgs.GetArgs("-wallet")) {
             LogInfo("Parameter interaction: -disablewallet -> ignoring -wallet=%s", wallet);
         }
@@ -103,7 +104,7 @@ bool WalletInit::ParameterInteraction() const
 void WalletInit::Construct(NodeContext& node) const
 {
     ArgsManager& args = *Assert(node.args);
-    if (args.GetBoolArg("-disablewallet", DEFAULT_DISABLE_WALLET)) {
+    if (settings::DisableWallet::Get(args)) {
         LogInfo("Wallet disabled!");
         return;
     }
