@@ -456,9 +456,10 @@ class WalletSendTest(BitcoinTestFramework):
         assert res["complete"]
         locked_coins = w0.listlockunspent()
         assert_equal(len(locked_coins), 1)
-        # Locked coins are automatically unlocked when manually selected
+        # Explicitly selected locked inputs can be used without clearing the lock.
         res = self.test_send(from_wallet=w0, to_wallet=w1, amount=1, inputs=[utxo1], add_to_wallet=False)
         assert res["complete"]
+        assert_equal(w0.listlockunspent(), locked_coins)
 
         self.log.info("Subtract fee from output")
         self.test_send(from_wallet=w0, to_wallet=w1, amount=1, subtract_fee_from_outputs=[0])
@@ -557,6 +558,36 @@ class WalletSendTest(BitcoinTestFramework):
         self.test_weight_limits()
 
         self.test_maxfeerate()
+
+        self.test_unlock_on_commit()
+
+    def test_unlock_on_commit(self):
+        self.log.info("Test that recording a transaction unlocks its inputs without broadcasting")
+        self.restart_node(0, [*self.extra_args[0], "-walletbroadcast=0", "-persistmempool=0", "-networkactive=0"])
+        node = self.nodes[0]
+        name = "lock_on_commit"
+        node.createwallet(name)
+        wallet = node.get_wallet_rpc(name)
+        self.generatetoaddress(node, 101, wallet.getnewaddress(), sync_fun=self.no_op)
+        utxo, = wallet.listunspent()
+        outpoint = {k: utxo[k] for k in ("txid", "vout")}
+        assert wallet.lockunspent(False, [outpoint], persistent=True)
+
+        outputs = {wallet.getnewaddress(): 1}
+        options = dict(inputs=[outpoint], fee_rate=5)
+        preview = wallet.send(outputs, options={**options, "psbt": True})
+        assert preview["complete"]
+        assert "psbt" in preview
+        assert_equal(wallet.listlockunspent(), [outpoint])
+
+        committed = wallet.send(outputs, options=options)
+        assert committed["complete"]
+        assert_equal(wallet.gettransaction(committed["txid"])["confirmations"], 0)
+        assert_equal(node.getrawmempool(), [])
+        assert_equal(wallet.listlockunspent(), [])
+        node.unloadwallet(name)
+        node.loadwallet(name)
+        assert_equal(wallet.listlockunspent(), [])
 
     def test_weight_limits(self):
         self.log.info("Test weight limits")
