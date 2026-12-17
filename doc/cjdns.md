@@ -65,12 +65,12 @@ IPv6 local network. This helps Bitcoin Core perform better address management:
 ## Additional configuration options related to CJDNS
 
 ```
--onlynet=cjdns
+-outboundnet=cjdns
 ```
 
 Make automatic outbound connections only to CJDNS addresses. Inbound and manual
 connections are not affected by this option. It can be specified multiple times
-to allow multiple networks, e.g. onlynet=cjdns, onlynet=i2p, onlynet=onion.
+to allow multiple networks, e.g. outboundnet=cjdns, outboundnet=i2p, outboundnet=onion.
 
 CJDNS support was added to Bitcoin Core in version 23.0 and there may be fewer
 CJDNS peers than Tor or IP ones. Therefore, using CJDNS alone without other

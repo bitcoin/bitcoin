@@ -2725,17 +2725,17 @@ void CConnman::ThreadOpenConnections(const std::vector<std::string> connect, std
                 LOCK(m_added_nodes_mutex);
                 if (m_added_node_params.empty()) {
                     add_fixed_seeds_now = true;
-                    LogInfo("Adding fixed seeds as -dnsseed=0 (or IPv4/IPv6 connections are disabled via -onlynet) and neither -addnode nor -seednode are provided\n");
+                    LogInfo("Adding fixed seeds as -dnsseed=0 (or IPv4/IPv6 connections are disabled via -outboundnet) and neither -addnode nor -seednode are provided\n");
                 }
             }
 
             if (add_fixed_seeds_now) {
                 std::vector<CAddress> seed_addrs{ConvertSeeds(m_params.FixedSeeds())};
                 // We will not make outgoing connections to peers that are unreachable
-                // (e.g. because of -onlynet configuration).
+                // (e.g. because of -outboundnet configuration).
                 // Therefore, we do not add them to addrman in the first place.
                 // In case previously unreachable networks become reachable
-                // (e.g. in case of -onlynet changes by the user), fixed seeds will
+                // (e.g. in case of -outboundnet changes by the user), fixed seeds will
                 // be loaded only for networks for which we have no addresses.
                 std::erase_if(seed_addrs, [&fixed_seed_networks](const CAddress& addr) { return !fixed_seed_networks.contains(addr.GetNetwork()); });
                 CNetAddr local;

@@ -65,6 +65,7 @@
 #include <node/mempool_persist.h>
 #include <node/mempool_persist_args.h>
 #include <node/mining_args.h>
+#include <node/net_args.h>
 #include <node/peerman_args.h>
 #include <policy/feerate.h>
 #include <policy/fees/block_policy_estimator.h>
@@ -590,7 +591,8 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
 #endif
     argsman.AddArg("-i2psam=<ip:port>", "I2P SAM proxy to reach I2P peers and accept I2P connections", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-i2pacceptincoming", strprintf("Whether to accept inbound I2P connections (default: %i). Ignored if -i2psam is not set. Listening for inbound I2P connections is done through the SAM proxy, not by binding to a local address and port.", DEFAULT_I2P_ACCEPT_INCOMING), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
-    argsman.AddArg("-onlynet=<net>", "Make automatic outbound connections only to network <net> (" + Join(GetNetworkNames(), ", ") + "). Inbound and manual connections are not affected by this option. It can be specified multiple times to allow multiple networks.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-onlynet=<net>", "Deprecated alias for -outboundnet", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-outboundnet=<net>", "Make automatic outbound connections only to network <net> (" + Join(GetNetworkNames(), ", ") + "). Inbound and manual connections are not affected by this option. It can be specified multiple times to allow multiple networks.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-v2transport", strprintf("Support v2 transport (default: %u)", DEFAULT_V2_TRANSPORT), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-peerbloomfilters", strprintf("Support filtering of blocks and transaction with bloom filters (default: %u)", DEFAULT_PEERBLOOMFILTERS), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-peerblockfilters", strprintf("Serve compact block filters to peers per BIP 157 (default: %u)", DEFAULT_PEERBLOCKFILTERS), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
@@ -861,14 +863,14 @@ void InitParameterInteraction(ArgsManager& args)
         if (args.SoftSetBoolArg("-whitelistrelay", true))
             LogInfo("parameter interaction: -whitelistforcerelay=1 -> setting -whitelistrelay=1\n");
     }
-    const auto onlynets = args.GetArgs("-onlynet");
-    if (!onlynets.empty()) {
-        bool clearnet_reachable = std::any_of(onlynets.begin(), onlynets.end(), [](const auto& net) {
+    const auto outboundnets = node::GetOutboundNetArgs(args);
+    if (!outboundnets.empty()) {
+        bool clearnet_reachable = std::any_of(outboundnets.begin(), outboundnets.end(), [](const auto& net) {
             const auto n = ParseNetwork(net);
             return n == NET_IPV4 || n == NET_IPV6;
         });
         if (!clearnet_reachable && args.SoftSetBoolArg("-dnsseed", false)) {
-            LogInfo("parameter interaction: -onlynet excludes IPv4 and IPv6 -> setting -dnsseed=0\n");
+            LogInfo("parameter interaction: -outboundnet excludes IPv4 and IPv6 -> setting -dnsseed=0\n");
         }
     }
 }
@@ -961,6 +963,9 @@ bool AppInitParameterInteraction(const ArgsManager& args)
     }
     if (args.IsArgSet("-limitdescendantsize")) {
         InitWarning(_("Option '-limitdescendantsize' is given but descendant size limits have been replaced with cluster size limits (see -limitclustersize). This option has no effect."));
+    }
+    if (args.IsArgSet("-onlynet")) {
+        InitWarning(_("Option '-onlynet' is deprecated and will be removed in a future release. Use '-outboundnet' instead."));
     }
 
     // Error if network-specific options (-addnode, -connect, etc) are
@@ -1632,29 +1637,29 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     // Configure reachable networks before we start the RPC server.
     // This is necessary for -rpcallowip to distinguish CJDNS from other RFC4193
-    const auto onlynets = args.GetArgs("-onlynet");
-    if (!onlynets.empty()) {
+    const auto outboundnets = node::GetOutboundNetArgs(args);
+    if (!outboundnets.empty()) {
         g_reachable_nets.RemoveAll();
-        for (const std::string& snet : onlynets) {
+        for (const std::string& snet : outboundnets) {
             enum Network net = ParseNetwork(snet);
             if (net == NET_UNROUTABLE)
-                return InitError(strprintf(_("Unknown network specified in -onlynet: '%s'"), snet));
+                return InitError(strprintf(_("Unknown network specified in -outboundnet: '%s'"), snet));
             g_reachable_nets.Add(net);
         }
     }
 
     if (!args.IsArgSet("-cjdnsreachable")) {
-        if (!onlynets.empty() && g_reachable_nets.Contains(NET_CJDNS)) {
+        if (!outboundnets.empty() && g_reachable_nets.Contains(NET_CJDNS)) {
             return InitError(
-                _("Outbound connections restricted to CJDNS (-onlynet=cjdns) but "
+                _("Outbound connections restricted to CJDNS (-outboundnet=cjdns) but "
                   "-cjdnsreachable is not provided"));
         }
         g_reachable_nets.Remove(NET_CJDNS);
     }
     // Now g_reachable_nets.Contains(NET_CJDNS) is true if:
     // 1. -cjdnsreachable is given and
-    // 2.1. -onlynet is not given or
-    // 2.2. -onlynet=cjdns is given
+    // 2.1. -outboundnet is not given or
+    // 2.2. -outboundnet=cjdns is given
 
     /* Start the RPC server already.  It will be started in "warmup" mode
      * and not really process calls already (but it will signify connections
@@ -1775,11 +1780,11 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             strSubVersion.size(), MAX_SUBVERSION_LENGTH));
     }
 
-    // Requesting DNS seeds entails connecting to IPv4/IPv6, which -onlynet options may prohibit:
+    // Requesting DNS seeds entails connecting to IPv4/IPv6, which -outboundnet options may prohibit:
     // If -dnsseed=1 is explicitly specified, abort. If it's left unspecified by the user, we skip
     // the DNS seeds by adjusting -dnsseed in InitParameterInteraction.
     if (args.GetBoolArg("-dnsseed") == true && !g_reachable_nets.Contains(NET_IPV4) && !g_reachable_nets.Contains(NET_IPV6)) {
-        return InitError(strprintf(_("Incompatible options: -dnsseed=1 was explicitly specified, but -onlynet forbids connections to IPv4/IPv6")));
+        return InitError(strprintf(_("Incompatible options: -dnsseed=1 was explicitly specified, but -outboundnet forbids connections to IPv4/IPv6")));
     };
 
     // Check for host lookup allowed before parsing any network related parameters
@@ -1849,7 +1854,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         SetProxy(NET_CJDNS, cjdns_proxy);
     }
 
-    const bool onlynet_used_with_onion{!onlynets.empty() && g_reachable_nets.Contains(NET_ONION)};
+    const bool outboundnet_used_with_onion{!outboundnets.empty() && g_reachable_nets.Contains(NET_ONION)};
 
     // -onion can be used to set only a proxy for .onion, or override normal proxy for .onion addresses
     // -noonion (or -onion=0) disables connecting to .onion entirely
@@ -1858,9 +1863,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     if (onionArg != "") {
         if (onionArg == "0") { // Handle -noonion/-onion=0
             onion_proxy = Proxy{};
-            if (onlynet_used_with_onion) {
+            if (outboundnet_used_with_onion) {
                 return InitError(
-                    _("Outbound connections restricted to Tor (-onlynet=onion) but the proxy for "
+                    _("Outbound connections restricted to Tor (-outboundnet=onion) but the proxy for "
                       "reaching the Tor network is explicitly forbidden: -onion=0"));
             }
         } else {
@@ -1883,9 +1888,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     } else {
         // If -listenonion is set, then we will (try to) connect to the Tor control port
         // later from the torcontrol thread and may retrieve the onion proxy from there.
-        if (onlynet_used_with_onion && !listenonion) {
+        if (outboundnet_used_with_onion && !listenonion) {
             return InitError(
-                _("Outbound connections restricted to Tor (-onlynet=onion) but the proxy for "
+                _("Outbound connections restricted to Tor (-outboundnet=onion) but the proxy for "
                   "reaching the Tor network is not provided: none of -proxy, -onion or "
                   "-listenonion is given"));
         }
@@ -2391,9 +2396,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         }
         SetProxy(NET_I2P, Proxy{addr.value()});
     } else {
-        if (!onlynets.empty() && g_reachable_nets.Contains(NET_I2P)) {
+        if (!outboundnets.empty() && g_reachable_nets.Contains(NET_I2P)) {
             return InitError(
-                _("Outbound connections restricted to i2p (-onlynet=i2p) but "
+                _("Outbound connections restricted to i2p (-outboundnet=i2p) but "
                   "-i2psam is not provided"));
         }
         g_reachable_nets.Remove(NET_I2P);
@@ -2412,7 +2417,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         // If -listenonion is set, then NET_ONION may not be reachable now
         // but may become reachable later, thus only error here if it is not
         // reachable and will not become reachable for sure.
-        const bool onion_may_become_reachable{listenonion && (!args.IsArgSet("-onlynet") || onlynet_used_with_onion)};
+        const bool onion_may_become_reachable{listenonion && ((!args.IsArgSet("-outboundnet") && !args.IsArgSet("-onlynet")) || outboundnet_used_with_onion)};
         if (!g_reachable_nets.Contains(NET_I2P) &&
             !g_reachable_nets.Contains(NET_ONION) &&
             !onion_may_become_reachable) {

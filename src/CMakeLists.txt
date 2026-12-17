@@ -243,6 +243,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   node/mining_args.cpp
   node/mini_miner.cpp
   node/minisketchwrapper.cpp
+  node/net_args.cpp
   node/peerman_args.cpp
   node/psbt.cpp
   node/timeoffsets.cpp
