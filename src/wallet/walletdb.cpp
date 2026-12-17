@@ -145,17 +145,6 @@ bool WalletDatastore::ReadBestBlock(CBlockLocator& locator)
     return m_batch->Read(DBKeys::BESTBLOCK_NOMERKLE, locator);
 }
 
-bool WalletDatastore::IsEncrypted()
-{
-    DataStream prefix;
-    prefix << DBKeys::MASTER_KEY;
-    if (auto cursor = m_batch->GetNewPrefixCursor(prefix)) {
-        DataStream k, v;
-        if (cursor->Next(k, v) == DatabaseCursor::Status::MORE) return true;
-    }
-    return false;
-}
-
 bool WalletDatastore::WriteOrderPosNext(int64_t nOrderPosNext)
 {
     return m_batch->Write(DBKeys::ORDERPOSNEXT, nOrderPosNext);
@@ -334,11 +323,13 @@ static LoadResult LoadRecords(CWallet* pwallet, DatabaseBatch& batch, const std:
         ssKey >> type;
         assert(type == key);
         std::string error;
-        DBErrors record_res = load_func(pwallet, ssKey, ssValue, error);
-        if (record_res != DBErrors::LOAD_OK) {
-            pwallet->WalletLogPrintf("%s", error);
+        if (load_func && pwallet) {
+            DBErrors record_res = load_func(pwallet, ssKey, ssValue, error);
+            if (record_res != DBErrors::LOAD_OK) {
+                pwallet->WalletLogPrintf("%s", error);
+            }
+            result.m_result = std::max(result.m_result, record_res);
         }
-        result.m_result = std::max(result.m_result, record_res);
         ++result.m_records;
     }
     return result;
@@ -351,22 +342,18 @@ static LoadResult LoadRecords(CWallet* pwallet, DatabaseBatch& batch, const std:
     return LoadRecords(pwallet, batch, key, prefix, load_func);
 }
 
+bool WalletDatastore::IsEncrypted()
+{
+    DataStream prefix;
+    auto res = LoadRecords(nullptr, *m_batch, DBKeys::MASTER_KEY, nullptr);
+    return res.m_records > 0;
+}
+
 static bool HasLegacyRecords(DatabaseBatch& batch)
 {
     for (const auto& type : DBKeys::LEGACY_TYPES) {
-        DataStream key;
-        DataStream value{};
-        DataStream prefix;
-
-        prefix << type;
-        std::unique_ptr<DatabaseCursor> cursor = batch.GetNewPrefixCursor(prefix);
-        if (!cursor) {
-            // Could only happen on a closed db, which means there is an error in the code flow.
-            throw std::runtime_error(strprintf("Error getting database cursor for '%s' records", type));
-        }
-
-        DatabaseCursor::Status status = cursor->Next(key, value);
-        if (status != DatabaseCursor::Status::DONE) {
+        auto res = LoadRecords(nullptr, batch, type, nullptr);
+        if (res.m_records > 0) {
             return true;
         }
     }
@@ -616,25 +603,14 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
     return result;
 }
 
-static std::map<Wtxid, CTransactionRef> ReadWtxVariants(DatabaseBatch& batch, const Txid& txid)
+static std::map<Wtxid, CTransactionRef> ReadWtxVariants(CWallet* pwallet, DatabaseBatch& batch, const Txid& txid)
 {
     std::map<Wtxid, CTransactionRef> variants;
 
     DataStream prefix;
     prefix << DBKeys::WTX_VARIANT << txid;
-    std::unique_ptr<DatabaseCursor> cursor = batch.GetNewPrefixCursor(prefix);
-    if (!cursor) {
-        throw std::runtime_error(strprintf("Error getting database cursor for '%s' records", DBKeys::WTX_VARIANT));
-    }
-
-    DataStream key;
-    DataStream value;
-    while (true) {
-        DatabaseCursor::Status status = cursor->Next(key, value);
-        if (status == DatabaseCursor::Status::DONE) break;
-        if (status == DatabaseCursor::Status::FAIL) {
-            throw std::runtime_error(strprintf("Error reading '%s' record", DBKeys::WTX_VARIANT));
-        }
+    (void)LoadRecords(pwallet, batch, DBKeys::WTX_VARIANT, prefix,
+        [&variants, &txid](CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
         CTransactionRef tx;
         value >> TX_WITH_WITNESS(tx);
         if (tx->GetHash() != txid) {
@@ -643,7 +619,8 @@ static std::map<Wtxid, CTransactionRef> ReadWtxVariants(DatabaseBatch& batch, co
         if (!variants.emplace(tx->GetWitnessHash(), std::move(tx)).second) {
             throw std::runtime_error("Duplicate witness variant");
         }
-    }
+        return DBErrors::LOAD_OK;
+    });
     return variants;
 }
 
@@ -659,7 +636,7 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_
         Txid hash;
         key >> hash;
         try {
-            CWalletTx wtx{deserialize, value, ReadWtxVariants(batch, hash)};
+            CWalletTx wtx{deserialize, value, ReadWtxVariants(pwallet, batch, hash)};
             if (wtx.GetHash() != hash) {
                 result = std::max(result, DBErrors::NEED_RESCAN);
             }

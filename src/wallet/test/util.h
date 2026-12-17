@@ -92,9 +92,11 @@ public:
         std::unique_ptr<SQLStatement> stmt = GetKVPrefixStatement(*this, prefix);
 
         if (stmt->Step() == SQLStatement::Status::MORE) {
-            auto data = stmt->Column<std::span<const std::byte>>(1);
-            if (!data) return SerializeData{};
-            return SerializeData{data->begin(), data->end()};
+            std::optional<std::span<const std::byte>> data = stmt->Column<std::span<const std::byte>>(1);
+            if (data) {
+                return SerializeData{data->begin(), data->end()};
+            }
+            return SerializeData{};
         }
 
         return std::nullopt;
