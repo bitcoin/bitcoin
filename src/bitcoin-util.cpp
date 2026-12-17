@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <bitcoin-util_settings.h>
 
 #include <arith_uint256.h>
 #include <chain.h>
@@ -36,7 +37,7 @@ static void SetupBitcoinUtilArgs(ArgsManager &argsman)
 {
     SetupHelpOptions(argsman);
 
-    argsman.AddArg("-version", "Print version and exit", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    settings::Version::Register(argsman);
 
     argsman.AddCommand("grind", "Perform proof of work on hex header string");
     argsman.AddCommand("getchainparams", "Get hardcoded parameters for the selected chain");
@@ -55,11 +56,11 @@ static int AppInitUtil(ArgsManager& args, int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
-    if (HelpRequested(args) || args.GetBoolArg("-version", false)) {
+    if (HelpRequested(args) || settings::Version::Get(args)) {
         // First part of help message is specific to this utility
         std::string strUsage = CLIENT_NAME " bitcoin-util utility version " + FormatFullVersion() + "\n";
 
-        if (args.GetBoolArg("-version", false)) {
+        if (settings::Version::Get(args)) {
             strUsage += FormatParagraph(LicenseInfo());
         } else {
             strUsage += "\n"

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <wallet/init_settings.h>
 
 #include <qt/optionsmodel.h>
 
@@ -716,7 +717,7 @@ bool OptionsModel::isRestartRequired() const
 
 bool OptionsModel::hasSigner()
 {
-    return gArgs.GetArg("-signer", "") != "";
+    return wallet::settings::Signer::Get(gArgs) != "";
 }
 
 void OptionsModel::checkAndMigrate()

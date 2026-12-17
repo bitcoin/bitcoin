@@ -6,7 +6,9 @@
 
 #include <common/args.h>
 #include <crypto/hmac_sha256.h>
+#include <httprpc_settings.h>
 #include <httpserver.h>
+#include <init_settings.h>
 #include <netaddress.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
@@ -351,10 +353,10 @@ static bool InitRPCAuthentication()
     std::string user;
     std::string pass;
 
-    if (gArgs.GetArg("-rpcpassword", "") == "")
+    if (settings::RpcPassword::Get(gArgs) == "")
     {
         std::optional<fs::perms> cookie_perms{std::nullopt};
-        auto cookie_perms_arg{gArgs.GetArg("-rpccookieperms")};
+        auto cookie_perms_arg{settings::RpcCookiePerms::Get(gArgs)};
         if (cookie_perms_arg) {
             auto perm_opt = InterpretPermString(*cookie_perms_arg);
             if (!perm_opt) {
@@ -377,8 +379,8 @@ static bool InitRPCAuthentication()
     } else {
         LogInfo("Using rpcuser/rpcpassword authentication.");
         LogWarning("The use of rpcuser/rpcpassword is less secure, because credentials are configured in plain text. It is recommended that locally-run instances switch to cookie-based auth, or otherwise to use hashed rpcauth credentials. See share/rpcauth in the source directory for more information.");
-        user = gArgs.GetArg("-rpcuser", "");
-        pass = gArgs.GetArg("-rpcpassword", "");
+        user = settings::RpcUser::Get(gArgs);
+        pass = settings::RpcPassword::Get(gArgs);
     }
 
     // If there is a plaintext credential, hash it with a random salt before storage.
@@ -396,9 +398,9 @@ static bool InitRPCAuthentication()
         g_rpcauth.push_back({user, salt, hash});
     }
 
-    if (!gArgs.GetArgs("-rpcauth").empty()) {
+    if (!settings::RpcAuth::Get(gArgs).empty()) {
         LogInfo("Using rpcauth authentication.\n");
-        for (const std::string& rpcauth : gArgs.GetArgs("-rpcauth")) {
+        for (const std::string& rpcauth : settings::RpcAuth::Get(gArgs)) {
             std::vector<std::string> fields{SplitString(rpcauth, ':')};
             const std::vector<std::string> salt_hmac{SplitString(fields.back(), '$')};
             if (fields.size() == 2 && salt_hmac.size() == 2) {
@@ -412,8 +414,8 @@ static bool InitRPCAuthentication()
         }
     }
 
-    g_rpc_whitelist_default = gArgs.GetBoolArg("-rpcwhitelistdefault", !gArgs.GetArgs("-rpcwhitelist").empty());
-    for (const std::string& strRPCWhitelist : gArgs.GetArgs("-rpcwhitelist")) {
+    g_rpc_whitelist_default = settings::RpcWhitelistDefault::Get(gArgs, !settings::RpcWhitelist::Get(gArgs).empty());
+    for (const std::string& strRPCWhitelist : settings::RpcWhitelist::Get(gArgs)) {
         auto pos = strRPCWhitelist.find(':');
         std::string strUser = strRPCWhitelist.substr(0, pos);
         bool intersect = g_rpc_whitelist.contains(strUser);

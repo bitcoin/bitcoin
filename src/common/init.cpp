@@ -6,6 +6,8 @@
 
 #include <chainparams.h>
 #include <common/args.h>
+#include <common/init_settings.h>
+#include <init_settings.h>
 #include <tinyformat.h>
 #include <util/fs.h>
 #include <util/log.h>
@@ -19,7 +21,7 @@ std::optional<ConfigError> InitConfig(ArgsManager& args, SettingsAbortFn setting
 {
     try {
         if (!CheckDataDirOption(args)) {
-            return ConfigError{ConfigStatus::FAILED, strprintf(_("Specified data directory \"%s\" does not exist."), args.GetArg("-datadir", ""))};
+            return ConfigError{ConfigStatus::FAILED, strprintf(_("Specified data directory \"%s\" does not exist."), settings::DataDir::Get(args))};
         }
 
         // Record original datadir and config paths before parsing the config
@@ -32,7 +34,7 @@ std::optional<ConfigError> InitConfig(ArgsManager& args, SettingsAbortFn setting
         // parse error, and specifying a datadir= location containing another
         // bitcoin.conf file just ignores the other file.)
         const fs::path orig_datadir_path{args.GetDataDirBase()};
-        const fs::path orig_config_path{AbsPathForConfigVal(args, args.GetPathArg("-conf", BITCOIN_CONF_FILENAME), /*net_specific=*/false)};
+        const fs::path orig_config_path{AbsPathForConfigVal(args, settings::Conf::As<fs::path>::Get(args, BITCOIN_CONF_FILENAME), /*net_specific=*/false)};
 
         std::string error;
         if (!args.ReadConfigFiles(error, true)) {
@@ -72,7 +74,7 @@ std::optional<ConfigError> InitConfig(ArgsManager& args, SettingsAbortFn setting
                     fs::quoted(fs::PathToString(base_path)),
                     fs::quoted(BITCOIN_CONF_FILENAME));
             } else if (!fs::equivalent(orig_config_path, base_config_path)) {
-                const std::string cli_config_path = args.GetArg("-conf", "");
+                const std::string cli_config_path = settings::Conf::Get(args);
                 const std::string config_source = cli_config_path.empty()
                     ? strprintf("data directory %s", fs::quoted(fs::PathToString(orig_datadir_path)))
                     : strprintf("command line argument %s", fs::quoted("-conf=" + cli_config_path));
@@ -86,7 +88,7 @@ std::optional<ConfigError> InitConfig(ArgsManager& args, SettingsAbortFn setting
                     fs::quoted(BITCOIN_CONF_FILENAME),
                     fs::quoted(fs::PathToString(orig_config_path)),
                     config_source);
-                if (args.GetBoolArg("-allowignoredconf", false)) {
+                if (settings::AllowIgnoredConf::Get(args)) {
                     LogWarning("%s", error);
                 } else {
                     error += "\n- Set allowignoredconf=1 option to treat this condition as a warning, not an error.";

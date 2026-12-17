@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <rpc/server_settings.h>
 
 #include <rpc/server.h>
 
@@ -714,7 +715,7 @@ bool RPCIsInWarmup(std::string *outStatus)
 
 bool IsDeprecatedRPCEnabled(const std::string& method)
 {
-    const std::vector<std::string> enabled_methods = gArgs.GetArgs("-deprecatedrpc");
+    const std::vector<std::string> enabled_methods = settings::DeprecatedRpc::Get(gArgs);
 
     return find(enabled_methods.begin(), enabled_methods.end(), method) != enabled_methods.end();
 }

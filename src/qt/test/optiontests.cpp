@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h>
+#include <qt/test/optiontests_settings.h>
 
 #include <common/args.h>
 #include <init.h>
@@ -113,8 +114,8 @@ void OptionTests::parametersInteraction()
         s.forced_settings.erase("listen");
         s.forced_settings.erase("listenonion");
     });
-    QVERIFY(!gArgs.IsArgSet("-listen"));
-    QVERIFY(!gArgs.IsArgSet("-listenonion"));
+    QVERIFY(settings::Listen::Value(gArgs).isNull());
+    QVERIFY(settings::ListenOnion::Value(gArgs).isNull());
 
     QSettings settings;
     settings.setValue("fListen", false);
@@ -124,11 +125,11 @@ void OptionTests::parametersInteraction()
 
     const bool expected{false};
 
-    QVERIFY(gArgs.IsArgSet("-listen"));
-    QCOMPARE(gArgs.GetBoolArg("-listen", !expected), expected);
+    QVERIFY(!settings::Listen::Value(gArgs).isNull());
+    QCOMPARE(settings::Listen::Get(gArgs, !expected), expected);
 
-    QVERIFY(gArgs.IsArgSet("-listenonion"));
-    QCOMPARE(gArgs.GetBoolArg("-listenonion", !expected), expected);
+    QVERIFY(!settings::ListenOnion::Value(gArgs).isNull());
+    QCOMPARE(settings::ListenOnion::Get(gArgs, !expected), expected);
 
     QVERIFY(AppInitParameterInteraction(gArgs));
 
