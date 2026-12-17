@@ -17,6 +17,7 @@
 #include <dbwrapper.h>
 #include <index/blockfilterindex.h>
 #include <init.h>
+#include <init_settings.h>
 #include <interfaces/chain.h>
 #include <kernel/caches.h>
 #include <kernel/context.h>
@@ -404,7 +405,7 @@ TestingSetup::TestingSetup(
     m_node.netgroupman = std::make_unique<NetGroupManager>(NetGroupManager::NoAsmap());
     m_node.addrman = std::make_unique<AddrMan>(*m_node.netgroupman,
                                                /*deterministic=*/false,
-                                               m_node.args->GetIntArg("-checkaddrman", 0));
+                                               settings::CheckAddrMan::Get(*m_node.args, 0));
     m_node.banman = std::make_unique<BanMan>(m_args.GetDataDirBase() / "banlist", nullptr, DEFAULT_MISBEHAVING_BANTIME);
     m_node.connman = std::make_unique<ConnmanTestMsg>(0x1337, 0x1337, *m_node.addrman, *m_node.netgroupman, Params()); // Deterministic randomness for tests.
     PeerManager::Options peerman_opts;

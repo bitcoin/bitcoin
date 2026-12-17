@@ -82,8 +82,47 @@ struct KeyInfo {
 
 KeyInfo InterpretKey(std::string key);
 
-std::optional<common::SettingsValue> InterpretValue(const KeyInfo& key, const std::string* value,
-                                                         unsigned int flags, std::string& error);
+//! What ArgsManager knows about a registered argument: the syntax it accepts
+//! on the command line and in configuration files.
+struct ArgInfo {
+    //! Whether the setting is a legacy setting, which accepts any value and
+    //! stores it as a string. Settings registered with ArgsManager::AddArg
+    //! without an ArgInfo are legacy settings.
+    bool legacy{true};
+    //! Whether the setting can be disabled (-nofoo).
+    bool allow_disabled{true};
+    //! Whether the setting can be enabled without a value (-foo).
+    bool allow_enabled{true};
+    //! Function converting a value (-foo=value) to the JSON value to store,
+    //! returning nullopt if it is not valid. It can set an error saying
+    //! what is expected, to use in place of the description from expected.
+    //! Not used for legacy settings.
+    std::optional<common::SettingsValue> (*parse)(std::string_view value, std::string& error){nullptr};
+    //! Function describing valid values, for error messages. Not used for
+    //! legacy settings.
+    std::string (*expected)(){nullptr};
+    //! Function checking a JSON value that was not parsed from a string,
+    //! like a value from the settings.json file. It returns false and sets
+    //! a sentence saying what is expected if the value is not valid. Not
+    //! used for legacy settings.
+    bool (*check_stored)(const common::SettingsValue& value, std::string& expected){nullptr};
+};
+
+/**
+ * Parse a value of a setting that was specified on the command line or in a
+ * configuration file.
+ *
+ * @param[in]   key      key information to know if key was negated
+ * @param[in]   value    string value of setting to be parsed, or null if the
+ *                       setting was specified without a value
+ * @param[in]   info   info the setting accepts
+ * @param[out]  error    Error description if settings value is not valid
+ *
+ * @return JSON value to store if the value is valid, otherwise nullopt
+ * accompanied by a descriptive error string
+ */
+std::optional<common::SettingsValue> ParseSettingValue(const KeyInfo& key, const std::string* value,
+                                                       const ArgInfo& info, std::string& error);
 
 struct SectionInfo {
     std::string m_name;
@@ -92,6 +131,7 @@ struct SectionInfo {
 };
 
 std::optional<std::string> SettingToString(const common::SettingsValue&);
+std::optional<fs::path> SettingToPath(const common::SettingsValue&);
 
 template <std::integral Int>
 std::optional<Int> SettingTo(const common::SettingsValue&);
@@ -104,6 +144,11 @@ public:
     /**
      * Flags controlling how config and command line arguments are validated and
      * interpreted.
+     *
+     * The flags are an older way of describing an argument than ArgInfo, and
+     * DISALLOW_NEGATION and DISALLOW_ELISION duplicate two of its fields. The
+     * enum and the flags parameter of AddArg() can be removed once all
+     * arguments are registered through Setting declarations.
      */
     enum Flags : uint32_t {
         ALLOW_ANY = 0x01,         //!< disable validation
@@ -132,6 +177,7 @@ private:
         std::string m_help_param;
         std::string m_help_text;
         unsigned int m_flags;
+        ArgInfo m_info{};
     };
 
     mutable Mutex cs_args;
@@ -367,7 +413,7 @@ public:
     /**
      * Add argument
      */
-    void AddArg(const std::string& name, const std::string& help, unsigned int flags, const OptionsCategory& cat) EXCLUSIVE_LOCKS_REQUIRED(!cs_args);
+    void AddArg(const std::string& name, const std::string& help, unsigned int flags, const OptionsCategory& cat, std::optional<ArgInfo> info = {}) EXCLUSIVE_LOCKS_REQUIRED(!cs_args);
 
     /**
      * Add command
@@ -450,6 +496,16 @@ private:
     // Internal helpers, for use by callers that already hold `cs_args`.
     common::SettingsValue GetSetting_(const std::string& arg) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
     std::optional<unsigned int> GetArgFlags_(const std::string& name) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
+    //! Return registered argument with the given name, or null.
+    const Arg* FindArg_(const std::string& name) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
+    //! Parse a setting value with the syntax the setting was registered with,
+    //! or as a legacy setting if it is not registered.
+    std::optional<common::SettingsValue> ParseValue_(const KeyInfo& key, const std::string* value, unsigned int flags, std::string& error) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
+    //! Return value to store for a setting which is set by code to a string.
+    //! Unless the setting is a legacy setting, the string is parsed like a
+    //! value from the command line, and it is a bug if it is not valid.
+    //! Otherwise the string is stored unchanged.
+    common::SettingsValue ParseForcedValue_(const std::string& arg, const std::string& value) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
     fs::path GetPathArg_(std::string arg, const fs::path& default_value = {}) const EXCLUSIVE_LOCKS_REQUIRED(cs_args);
 
     /**

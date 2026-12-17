@@ -90,38 +90,74 @@ KeyInfo InterpretKey(std::string key)
     return result;
 }
 
-/**
- * Interpret settings value based on registered flags.
- *
- * @param[in]   key      key information to know if key was negated
- * @param[in]   value    string value of setting to be parsed
- * @param[in]   flags    ArgsManager registered argument flags
- * @param[out]  error    Error description if settings value is not valid
- *
- * @return parsed settings value if it is valid, otherwise nullopt accompanied
- * by a descriptive error string
- */
-std::optional<common::SettingsValue> InterpretValue(const KeyInfo& key, const std::string* value,
-                                                  unsigned int flags, std::string& error)
+//! Syntax of a legacy setting registered with the specified flags.
+static ArgInfo LegacyArgInfo(unsigned int flags)
 {
-    // Return negated settings as false values.
+    return {.legacy = true, .allow_disabled = !(flags & ArgsManager::DISALLOW_NEGATION), .allow_enabled = !(flags & ArgsManager::DISALLOW_ELISION)};
+}
+
+//! | Syntax       | Result                                                   |
+//! | ------------ | -------------------------------------------------------- |
+//! | -nofoo       | false, if the setting can be disabled                    |
+//! | -nofoo=1     | Same as -nofoo                                           |
+//! | -nofoo=other | Error                                                    |
+//! |              | Legacy: false, or true if the value is a false bool, so  |
+//! |              | -nofoo=0 is the same as -foo=1                           |
+//! | -foo         | true, if the setting can be enabled without a value      |
+//! |              | Legacy: "", the same as -foo=                            |
+//! | -foo=        | null. The setting is unset, as if it was not specified,  |
+//! |              | which overrides values from lower priority sources.      |
+//! |              | Legacy: ""                                               |
+//! | -foo=value   | Whatever the setting type parses the value as, or an     |
+//! |              | error                                                    |
+//! |              | Legacy: "value"                                          |
+std::optional<common::SettingsValue> ParseSettingValue(const KeyInfo& key, const std::string* value,
+                                                       const ArgInfo& info, std::string& error)
+{
     if (key.negated) {
-        if (flags & ArgsManager::DISALLOW_NEGATION) {
+        if (!info.allow_disabled) {
             error = strprintf("Negating of -%s is meaningless and therefore forbidden", key.name);
             return std::nullopt;
         }
-        // Double negatives like -nofoo=0 are supported (but discouraged)
-        if (value && !InterpretBool(*value)) {
-            LogWarning("Parsed potentially confusing double-negative -%s=%s", key.name, *value);
-            return true;
+        if (info.legacy) {
+            // Legacy: any value is accepted, and double negatives like
+            // -nofoo=0 are supported (but discouraged).
+            if (value && !InterpretBool(*value)) {
+                LogWarning("Parsed potentially confusing double-negative -%s=%s", key.name, *value);
+                return true;
+            }
+            return false;
+        }
+        // Only allow disabling with no value or with a literal "1" value.
+        // Other values like -nofoo=0 are ambiguous.
+        if (value && *value != "1") {
+            error = strprintf("Cannot negate -%s at the same time as setting a value ('%s').", key.name, *value);
+            return std::nullopt;
         }
         return false;
     }
-    if (!value && (flags & ArgsManager::DISALLOW_ELISION)) {
-        error = strprintf("Can not set -%s with no value. Please specify value with -%s=value.", key.name, key.name);
-        return std::nullopt;
+    if (!value) {
+        if (!info.allow_enabled) {
+            if (info.legacy) {
+                error = strprintf("Cannot set -%s with no value. Please specify value with -%s=value.", key.name, key.name);
+            } else {
+                error = strprintf("Cannot set -%s with no value. Please specify value with -%s=value. It must be %s.", key.name, key.name, info.expected());
+            }
+            return std::nullopt;
+        }
+        // Legacy: a setting without a value is an empty string.
+        if (info.legacy) return "";
+        return true;
     }
-    return value ? *value : "";
+    // Legacy: any value is accepted and stored as a string, and an empty
+    // value is an empty string.
+    if (info.legacy) return *value;
+    if (value->empty()) return common::SettingsValue{};
+    std::string expected;
+    if (auto parsed{info.parse(*value, expected)}) return parsed;
+    if (expected.empty()) expected = strprintf("It must be %s.", info.expected());
+    error = strprintf("Cannot set -%s value to '%s'. %s", key.name, *value, expected);
+    return std::nullopt;
 }
 
 // Define default constructor and destructor that are not inline, so code instantiating this class doesn't need to
@@ -236,7 +272,7 @@ bool ArgsManager::ParseParameters(int argc, const char* const argv[], std::strin
             return false;
         }
 
-        std::optional<common::SettingsValue> value = InterpretValue(keyinfo, val ? &*val : nullptr, *flags, error);
+        std::optional<common::SettingsValue> value = ParseValue_(keyinfo, val ? &*val : nullptr, *flags, error);
         if (!value) return false;
 
         m_settings.command_line_options[keyinfo.name].push_back(*value);
@@ -257,13 +293,27 @@ bool ArgsManager::ParseParameters(int argc, const char* const argv[], std::strin
 std::optional<unsigned int> ArgsManager::GetArgFlags_(const std::string& name) const
 {
     AssertLockHeld(cs_args);
+    if (const Arg* arg = FindArg_(name)) return arg->m_flags;
+    return m_default_flags;
+}
+
+const ArgsManager::Arg* ArgsManager::FindArg_(const std::string& name) const
+{
+    AssertLockHeld(cs_args);
     for (const auto& arg_map : m_available_args) {
         const auto search = arg_map.second.find(name);
         if (search != arg_map.second.end()) {
-            return search->second.m_flags;
+            return &search->second;
         }
     }
-    return m_default_flags;
+    return nullptr;
+}
+
+std::optional<common::SettingsValue> ArgsManager::ParseValue_(const KeyInfo& key, const std::string* value, unsigned int flags, std::string& error) const
+{
+    AssertLockHeld(cs_args);
+    const Arg* arg = FindArg_('-' + key.name);
+    return ParseSettingValue(key, value, arg ? arg->m_info : LegacyArgInfo(flags), error);
 }
 
 std::optional<unsigned int> ArgsManager::GetArgFlags(const std::string& name) const
@@ -281,10 +331,14 @@ void ArgsManager::SetDefaultFlags(std::optional<unsigned int> flags)
 fs::path ArgsManager::GetPathArg_(std::string arg, const fs::path& default_value) const
 {
     AssertLockHeld(cs_args);
-    const auto value = GetSetting_(arg);
-    if (value.isFalse()) return {};
+    return SettingToPath(GetSetting_(arg)).value_or(default_value);
+}
+
+std::optional<fs::path> SettingToPath(const common::SettingsValue& value)
+{
+    if (value.isFalse()) return fs::path{};
     std::string path_str = SettingToString(value).value_or("");
-    if (path_str.empty()) return default_value;
+    if (path_str.empty()) return std::nullopt;
     fs::path result = fs::PathFromString(path_str).lexically_normal();
     // Remove trailing slash, if present.
     return result.has_filename() ? result : result.parent_path();
@@ -474,13 +528,34 @@ bool ArgsManager::ReadSettingsFile(std::vector<std::string>* errors)
         SaveErrors(read_errors, errors);
         return false;
     }
+    bool valid{true};
     for (const auto& setting : m_settings.rw_settings) {
         KeyInfo key = InterpretKey(setting.first); // Split setting key into section and argname
+        const Arg* arg{FindArg_('-' + key.name)};
         if (!GetArgFlags_('-' + key.name)) {
             LogWarning("Ignoring unknown rw_settings value %s", setting.first);
+        } else if (arg && arg->m_info.check_stored) {
+            // Values of checked settings are not parsed like command line
+            // and configuration file values, so check them here. An array
+            // is a list of values.
+            auto check{[&](const common::SettingsValue& value) {
+                std::string expected;
+                if (arg->m_info.check_stored(value, expected)) return;
+                read_errors.push_back(strprintf("Invalid value %s for setting %s in settings file %s. %s", value.write(), setting.first, fs::quoted(fs::PathToString(path)), expected));
+                valid = false;
+            }};
+            if (setting.second.isArray()) {
+                for (const auto& value : setting.second.getValues()) check(value);
+            } else {
+                check(setting.second);
+            }
         }
     }
-    return true;
+    if (!valid) {
+        m_settings.rw_settings.clear();
+        SaveErrors(read_errors, errors);
+    }
+    return valid;
 }
 
 bool ArgsManager::WriteSettingsFile(std::vector<std::string>* errors, bool backup) const
@@ -596,7 +671,7 @@ bool ArgsManager::SoftSetArg(const std::string& strArg, const std::string& strVa
 {
     LOCK(cs_args);
     if (!GetSetting_(strArg).isNull()) return false;
-    m_settings.forced_settings[SettingName(strArg)] = strValue;
+    m_settings.forced_settings[SettingName(strArg)] = ParseForcedValue_(strArg, strValue);
     return true;
 }
 
@@ -611,7 +686,20 @@ bool ArgsManager::SoftSetBoolArg(const std::string& strArg, bool fValue)
 void ArgsManager::ForceSetArg(const std::string& strArg, const std::string& strValue)
 {
     LOCK(cs_args);
-    m_settings.forced_settings[SettingName(strArg)] = strValue;
+    m_settings.forced_settings[SettingName(strArg)] = ParseForcedValue_(strArg, strValue);
+}
+
+common::SettingsValue ArgsManager::ParseForcedValue_(const std::string& arg, const std::string& value) const
+{
+    AssertLockHeld(cs_args);
+    const Arg* found{FindArg_(arg)};
+    if (!found || found->m_info.legacy) return value;
+    std::string error;
+    KeyInfo key;
+    key.name = SettingName(arg);
+    std::optional<common::SettingsValue> parsed{ParseSettingValue(key, &value, found->m_info, error)};
+    if (!parsed) throw std::logic_error(strprintf("Bug: Can't set %s to '%s'. %s", arg, value, error));
+    return *parsed;
 }
 
 void ArgsManager::AddCommand(const std::string& cmd, const std::string& help, std::set<std::string> options)
@@ -638,7 +726,7 @@ void ArgsManager::AddCommand(const std::string& cmd, const std::string& help, st
     Assert(ret.second); // Fail on duplicate commands
 }
 
-void ArgsManager::AddArg(const std::string& name, const std::string& help, unsigned int flags, const OptionsCategory& cat)
+void ArgsManager::AddArg(const std::string& name, const std::string& help, unsigned int flags, const OptionsCategory& cat, std::optional<ArgInfo> info)
 {
     Assert((flags & ArgsManager::COMMAND) == 0); // use AddCommand
 
@@ -659,7 +747,7 @@ void ArgsManager::AddArg(const std::string& name, const std::string& help, unsig
     }
 
     std::map<std::string, Arg>& arg_map = m_available_args[cat];
-    auto ret = arg_map.emplace(arg_name, Arg{name.substr(eq_index, name.size() - eq_index), help, flags});
+    auto ret = arg_map.emplace(arg_name, Arg{name.substr(eq_index, name.size() - eq_index), help, flags, info.value_or(LegacyArgInfo(flags))});
     assert(ret.second); // Make sure an insertion actually happened
 
     if (flags & ArgsManager::NETWORK_ONLY) {

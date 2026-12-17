@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <common/args.h> // IWYU pragma: associated
+#include <init_settings.h>
 
 #include <common/settings.h>
 #include <sync.h>
@@ -100,9 +101,21 @@ bool ArgsManager::ReadConfigStream(std::istream& stream, const std::string& file
         std::optional<unsigned int> flags = GetArgFlags_('-' + key.name);
         if (!IsConfSupported(key, error)) return false;
         if (flags) {
-            std::optional<common::SettingsValue> value = InterpretValue(key, &option.second, *flags, error);
+            std::optional<common::SettingsValue> value = ParseValue_(key, &option.second, *flags, error);
             if (!value) {
                 return false;
+            }
+            // A checked setting can only be assigned once in a section of the
+            // configuration file. For legacy settings later assignments are
+            // accepted and silently ignored. Checked settings are never
+            // list settings, which need more than one assignment.
+            const Arg* arg{FindArg_('-' + key.name)};
+            if (arg && !arg->m_info.legacy) {
+                const auto section{m_settings.ro_config.find(key.section)};
+                if (section != m_settings.ro_config.end() && section->second.contains(key.name)) {
+                    error = strprintf("Multiple values specified for -%s in same section of config file.", key.name);
+                    return false;
+                }
             }
             m_settings.ro_config[key.section][key.name].push_back(*value);
         } else {
@@ -148,7 +161,7 @@ bool ArgsManager::ReadConfigFiles(std::string& error, bool ignore_invalid_keys)
         }
         stream = std::ifstream{conf_path.std_path()};
         // If the file is explicitly specified, it must be readable
-        if (IsArgSet("-conf") && !stream.good()) {
+        if (!settings::Conf::Value(*this).isNull() && !stream.good()) {
             error = strprintf("specified config file \"%s\" could not be opened.", fs::PathToString(conf_path));
             return false;
         }
