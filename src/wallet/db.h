@@ -133,25 +133,6 @@ public:
     virtual std::string GetLastErrorMessage() const = 0;
 };
 
-class DatabaseCursor
-{
-public:
-    explicit DatabaseCursor() = default;
-    virtual ~DatabaseCursor() = default;
-
-    DatabaseCursor(const DatabaseCursor&) = delete;
-    DatabaseCursor& operator=(const DatabaseCursor&) = delete;
-
-    enum class Status
-    {
-        FAIL,
-        MORE,
-        DONE,
-    };
-
-    virtual Status Next(DataStream& key, DataStream& value) { return Status::FAIL; }
-};
-
 /** RAII class that provides access to a WalletDatabase */
 class DatabaseBatch
 {
@@ -222,8 +203,6 @@ public:
     }
     virtual bool ErasePrefix(std::span<const std::byte> prefix) = 0;
 
-    virtual std::unique_ptr<DatabaseCursor> GetNewCursor() = 0;
-    virtual std::unique_ptr<DatabaseCursor> GetNewPrefixCursor(std::span<const std::byte> prefix) = 0;
     virtual bool TxnBegin() = 0;
     virtual bool TxnCommit() = 0;
     virtual bool TxnAbort() = 0;

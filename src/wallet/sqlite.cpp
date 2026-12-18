@@ -632,48 +632,6 @@ bool SQLiteBatch::HasKey(DataStream&& key)
     return res == SQLStatement::Status::MORE;
 }
 
-DatabaseCursor::Status SQLiteCursor::Next(DataStream& key, DataStream& value)
-{
-    SQLStatement::Status res = m_cursor_stmt->Step();
-    if (res == SQLStatement::Status::DONE) {
-        return Status::DONE;
-    }
-    if (res == SQLStatement::Status::FAIL) {
-        LogWarning("Unable to execute cursor step: %s", m_cursor_stmt->GetLastErrorMessage());
-        return Status::FAIL;
-    }
-
-    key.clear();
-    value.clear();
-
-    // Leftmost column in result is index 0
-    key.write(*m_cursor_stmt->Column<std::span<const std::byte>>(0));
-    value.write(*m_cursor_stmt->Column<std::span<const std::byte>>(1));
-    return Status::MORE;
-}
-
-SQLiteCursor::SQLiteCursor(sqlite3& db, const std::string& stmt_text)
-    : m_cursor_stmt{std::make_unique<SQLiteStatement>(db, stmt_text)}
-{}
-
-SQLiteCursor::SQLiteCursor(std::unique_ptr<SQLStatement> stmt)
-    : m_cursor_stmt{std::move(stmt)}
-{}
-
-SQLiteCursor::~SQLiteCursor() = default;
-
-std::unique_ptr<DatabaseCursor> SQLiteBatch::GetNewCursor()
-{
-    if (!m_database.m_db) return nullptr;
-    return std::make_unique<SQLiteCursor>(*m_database.m_db, "SELECT key, value FROM main");
-}
-
-std::unique_ptr<DatabaseCursor> SQLiteBatch::GetNewPrefixCursor(std::span<const std::byte> prefix)
-{
-    if (!m_database.m_db) return nullptr;
-    return std::make_unique<SQLiteCursor>(GetKVPrefixStatement(m_database, prefix));
-}
-
 bool SQLiteBatch::TxnBegin()
 {
     if (!m_database.m_db || m_txn) return false;

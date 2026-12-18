@@ -18,20 +18,6 @@ namespace wallet {
 class SQLiteDatabase;
 class SQLiteStatement;
 
-/** RAII class that provides a database cursor */
-class SQLiteCursor : public DatabaseCursor
-{
-private:
-    std::unique_ptr<SQLStatement> m_cursor_stmt{nullptr};
-public:
-    explicit SQLiteCursor(sqlite3& db, const std::string& stmt_text);
-    explicit SQLiteCursor(std::unique_ptr<SQLStatement> stmt);
-
-    ~SQLiteCursor() override;
-
-    Status Next(DataStream& key, DataStream& value) override;
-};
-
 /** Class responsible for executing SQL statements in SQLite databases.
  *  Methods are virtual so they can be overridden by unit tests testing unusual database conditions. */
 class SQliteExecHandler
@@ -93,8 +79,6 @@ public:
 
     void Close() override;
 
-    std::unique_ptr<DatabaseCursor> GetNewCursor() override;
-    std::unique_ptr<DatabaseCursor> GetNewPrefixCursor(std::span<const std::byte> prefix) override;
     bool TxnBegin() override;
     bool TxnCommit() override;
     bool TxnAbort() override;
