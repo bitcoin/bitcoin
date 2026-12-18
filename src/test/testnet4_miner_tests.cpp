@@ -47,8 +47,12 @@ BOOST_AUTO_TEST_CASE(MiningInterface)
     block_template = mining->createNewBlock({}, /*cooldown=*/false);
     BOOST_REQUIRE(block_template);
 
+    // Template creation caches its witness commitment check, but the block
+    // handle doesn't copy it.
+    BOOST_CHECK(!block_template->block()->data().m_checked_witness_commitment);
+
     // The template should use the mocked system time
-    BOOST_REQUIRE_EQUAL(block_template->getBlockHeader().Time(), template_time);
+    BOOST_REQUIRE_EQUAL(block_template->block()->header().Time(), template_time);
 
     const BlockWaitOptions wait_options{.timeout = MillisecondsDouble{0}, .fee_threshold = 1};
 
