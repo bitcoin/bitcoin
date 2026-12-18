@@ -169,8 +169,7 @@ protected:
 
 public:
     explicit WalletDatastore(std::unique_ptr<WalletDatabase> database) :
-        m_database(std::move(database)),
-        m_batch(m_database->MakeBatch())
+        m_database(std::move(database))
     {
     }
     WalletDatastore(const WalletDatastore&) = delete;
@@ -292,7 +291,7 @@ public:
     [[nodiscard]] virtual bool TxnCommit();
     //! Abort current transaction
     [[nodiscard]] virtual bool TxnAbort();
-    bool HasActiveTxn() { return m_batch->HasActiveTxn(); }
+    bool HasActiveTxn();
 
     //! Registers db txn callback functions
     void RegisterTxnListener(DbTxnListener l);
@@ -307,8 +306,6 @@ public:
     WalletDatabase& GetDatabase() { return *m_database; }
 
 private:
-    std::unique_ptr<DatabaseBatch> m_batch;
-
     // External functions listening to the current db txn outcome.
     // Listeners are cleared at the end of the transaction.
     std::vector<DbTxnListener> m_txn_listeners;

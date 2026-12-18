@@ -133,27 +133,6 @@ public:
     virtual std::string GetLastErrorMessage() const = 0;
 };
 
-/** RAII class that provides access to a WalletDatabase */
-class DatabaseBatch
-{
-private:
-
-public:
-    explicit DatabaseBatch() = default;
-    virtual ~DatabaseBatch() = default;
-
-    DatabaseBatch(const DatabaseBatch&) = delete;
-    DatabaseBatch& operator=(const DatabaseBatch&) = delete;
-
-    virtual void Close() = 0;
-
-
-    virtual bool TxnBegin() = 0;
-    virtual bool TxnCommit() = 0;
-    virtual bool TxnAbort() = 0;
-    virtual bool HasActiveTxn() = 0;
-};
-
 /** An instance of this class represents one database.
  **/
 class WalletDatabase
@@ -179,8 +158,8 @@ public:
 
     virtual std::string Format() = 0;
 
-    /** Make a DatabaseBatch connected to this database */
-    virtual std::unique_ptr<DatabaseBatch> MakeBatch() = 0;
+    /** Return true if there is an on-going txn in this connection */
+    virtual bool HasActiveTxn() = 0;
 
     /** Make a SQLStatement that will operate on this database */
     virtual std::unique_ptr<SQLStatement> MakeStatement(const std::string& text) = 0;

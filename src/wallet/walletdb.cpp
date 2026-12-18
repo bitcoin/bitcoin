@@ -1033,39 +1033,58 @@ bool WalletDatastore::WriteLastDecryptedFeatures()
 
 bool WalletDatastore::TxnBegin()
 {
-    return m_batch->TxnBegin();
+    if (m_database->HasActiveTxn()) return false;
+    std::unique_ptr<SQLStatement> stmt = m_database->MakeStatement("BEGIN TRANSACTION");
+    if (stmt->Step() == SQLStatement::Status::FAIL) {
+        LogWarning("SQLiteBatch: Failed to begin the transaction");
+        return false;
+    }
+    return true;
 }
 
 bool WalletDatastore::TxnCommit()
 {
-    bool res = m_batch->TxnCommit();
-    if (res) {
-        for (const auto& listener : m_txn_listeners) {
-            listener.on_commit();
-        }
-        // txn finished, clear listeners
-        m_txn_listeners.clear();
+    if (!m_database->HasActiveTxn()) return false;
+    std::unique_ptr<SQLStatement> stmt = m_database->MakeStatement("COMMIT TRANSACTION");
+    if (stmt->Step() == SQLStatement::Status::FAIL) {
+        LogWarning("SQLiteBatch: Failed to commit the transaction");
+        return false;
     }
-    return res;
+
+    for (const auto& listener : m_txn_listeners) {
+        listener.on_commit();
+    }
+    // txn finished, clear listeners
+    m_txn_listeners.clear();
+    return true;
 }
 
 bool WalletDatastore::TxnAbort()
 {
-    bool res = m_batch->TxnAbort();
-    if (res) {
-        for (const auto& listener : m_txn_listeners) {
-            listener.on_abort();
-        }
-        // txn finished, clear listeners
-        m_txn_listeners.clear();
+    if (!m_database->HasActiveTxn()) return false;
+    std::unique_ptr<SQLStatement> stmt = m_database->MakeStatement("ROLLBACK TRANSACTION");
+    if (stmt->Step() == SQLStatement::Status::FAIL) {
+        LogWarning("SQLiteBatch: Failed to abort the transaction");
+        return false;
     }
-    return res;
+
+    for (const auto& listener : m_txn_listeners) {
+        listener.on_abort();
+    }
+    // txn finished, clear listeners
+    m_txn_listeners.clear();
+    return true;
 }
 
 void WalletDatastore::RegisterTxnListener(DbTxnListener l)
 {
-    assert(m_batch->HasActiveTxn());
+    assert(HasActiveTxn());
     m_txn_listeners.emplace_back(std::move(l));
+}
+
+bool WalletDatastore::HasActiveTxn()
+{
+    return GetDatabase().HasActiveTxn();
 }
 
 std::unique_ptr<WalletDatabase> MakeDatabase(const fs::path& path, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error)

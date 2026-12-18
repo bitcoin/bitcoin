@@ -53,12 +53,6 @@ CTxDestination getNewDestination(CWallet& w, OutputType output_type);
 using MockableData = std::map<SerializeData, SerializeData, std::less<>>;
 
 
-class MockableSQLiteBatch : public SQLiteBatch
-{
-public:
-    using SQLiteBatch::SQLiteBatch;
-};
-
 /** A WalletDatabase whose contents and return values can be modified as needed for testing
  **/
 class MockableSQLiteDatabase : public InMemoryWalletDatabase
@@ -70,7 +64,6 @@ public:
 
     std::string Filename() override { return "mockable"; }
     std::string Format() override { return "sqlite-mock"; }
-    std::unique_ptr<DatabaseBatch> MakeBatch() override { return std::make_unique<MockableSQLiteBatch>(*this); }
 };
 
 /** A SQLite wallet database that can fail selected operations for testing */

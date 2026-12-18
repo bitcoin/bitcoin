@@ -234,27 +234,6 @@ SQLiteDatabase::SQLiteDatabase(const fs::path& dir_path, const fs::path& file_pa
     }
 }
 
-void SQLiteBatch::MaybeSetupSQLStatement(SQLiteStatementType type)
-{
-    switch (type) {
-    case SQLiteStatementType::READ:
-        if (!m_read_stmt) m_read_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "SELECT value FROM main WHERE key = ?");
-        break;
-    case SQLiteStatementType::INSERT:
-        if (!m_insert_stmt) m_insert_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "INSERT INTO main VALUES(?, ?)");
-        break;
-    case SQLiteStatementType::OVERWRITE:
-        if (!m_overwrite_stmt) m_overwrite_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "INSERT or REPLACE into main values(?, ?)");
-        break;
-    case SQLiteStatementType::ERASE:
-        if (!m_delete_stmt) m_delete_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "DELETE FROM main WHERE key = ?");
-        break;
-    case SQLiteStatementType::ERASE_PREFIX:
-        if (!m_delete_prefix_stmt) m_delete_prefix_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "DELETE FROM main WHERE instr(key, ?) = 1");
-        break;
-    }
-}
-
 SQLiteDatabase::~SQLiteDatabase()
 {
     Cleanup();
@@ -472,111 +451,9 @@ int SQliteExecHandler::Exec(SQLiteDatabase& database, const std::string& stateme
     return sqlite3_exec(database.m_db, statement.data(), nullptr, nullptr, nullptr);
 }
 
-std::unique_ptr<DatabaseBatch> SQLiteDatabase::MakeBatch()
-{
-    // We ignore flush_on_close because we don't do manual flushing for SQLite
-    return std::make_unique<SQLiteBatch>(*this);
-}
-
 std::unique_ptr<SQLStatement> SQLiteDatabase::MakeStatement(const std::string& text)
 {
     return std::make_unique<SQLiteStatement>(*m_db, text);
-}
-
-SQLiteBatch::SQLiteBatch(SQLiteDatabase& database)
-    : m_database(database)
-{
-    // Make sure we have a db handle
-    assert(m_database.m_db);
-}
-
-SQLiteBatch::~SQLiteBatch()
-{
-    Close();
-}
-
-void SQLiteBatch::Close()
-{
-    bool force_conn_refresh = false;
-
-    // If we began a transaction, and it wasn't committed, abort the transaction in progress
-    if (m_txn) {
-        if (TxnAbort()) {
-            LogWarning("SQLiteBatch: Batch closed unexpectedly without the transaction being explicitly committed or aborted");
-        } else {
-            // If transaction cannot be aborted, it means there is a bug or there has been data corruption. Try to recover in this case
-            // by closing and reopening the database. Closing the database should also ensure that any changes made since the transaction
-            // was opened will be rolled back and future transactions can succeed without committing old data.
-            force_conn_refresh = true;
-            LogWarning("SQLiteBatch: Batch closed and failed to abort transaction, resetting db connection..");
-        }
-    }
-
-    // Free all of the prepared statements
-    m_read_stmt.reset();
-    m_insert_stmt.reset();
-    m_overwrite_stmt.reset();
-    m_delete_stmt.reset();
-    m_delete_prefix_stmt.reset();
-
-    if (force_conn_refresh) {
-        if (m_database.m_additional_flags & SQLITE_OPEN_MEMORY) {
-            throw std::runtime_error("SQLiteDatabase: Cannot recover in-memory database connection");
-        }
-        m_database.Close();
-        try {
-            m_database.Open();
-            // If TxnAbort failed and we refreshed the connection, the semaphore was not released, so release it here to avoid deadlocks on future writes.
-            m_database.m_write_semaphore.release();
-        } catch (const std::runtime_error&) {
-            // If open fails, cleanup this object and rethrow the exception
-            m_database.Close();
-            throw;
-        }
-    }
-}
-
-bool SQLiteBatch::TxnBegin()
-{
-    if (!m_database.m_db || m_txn) return false;
-    m_database.m_write_semaphore.acquire();
-    Assert(!m_database.HasActiveTxn());
-    int res = Assert(m_exec_handler)->Exec(m_database, "BEGIN TRANSACTION");
-    if (res != SQLITE_OK) {
-        LogWarning("SQLiteBatch: Failed to begin the transaction");
-        m_database.m_write_semaphore.release();
-    } else {
-        m_txn = true;
-    }
-    return res == SQLITE_OK;
-}
-
-bool SQLiteBatch::TxnCommit()
-{
-    if (!m_database.m_db || !m_txn) return false;
-    Assert(m_database.HasActiveTxn());
-    int res = Assert(m_exec_handler)->Exec(m_database, "COMMIT TRANSACTION");
-    if (res != SQLITE_OK) {
-        LogWarning("SQLiteBatch: Failed to commit the transaction");
-    } else {
-        m_txn = false;
-        m_database.m_write_semaphore.release();
-    }
-    return res == SQLITE_OK;
-}
-
-bool SQLiteBatch::TxnAbort()
-{
-    if (!m_database.m_db || !m_txn) return false;
-    Assert(m_database.HasActiveTxn());
-    int res = Assert(m_exec_handler)->Exec(m_database, "ROLLBACK TRANSACTION");
-    if (res != SQLITE_OK) {
-        LogWarning("SQLiteBatch: Failed to abort the transaction");
-    } else {
-        m_txn = false;
-        m_database.m_write_semaphore.release();
-    }
-    return res == SQLITE_OK;
 }
 
 std::unique_ptr<SQLiteDatabase> MakeSQLiteDatabase(const fs::path& path, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error)
