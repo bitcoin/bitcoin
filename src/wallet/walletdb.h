@@ -161,6 +161,12 @@ class WalletDatastore
 private:
     std::unique_ptr<WalletDatabase> m_database;
 
+protected:
+    virtual bool ReadKVRecord(DataStream&& key, DataStream& value);
+    virtual bool WriteKVRecord(DataStream&& key, DataStream&& value, bool overwrite = true);
+    virtual bool EraseKVRecord(DataStream&& key);
+    virtual bool HasKVRecord(DataStream&& key);
+
 public:
     explicit WalletDatastore(std::unique_ptr<WalletDatabase> database) :
         m_database(std::move(database)),
@@ -169,6 +175,8 @@ public:
     }
     WalletDatastore(const WalletDatastore&) = delete;
     WalletDatastore& operator=(const WalletDatastore&) = delete;
+
+    virtual ~WalletDatastore() = default;
 
     [[nodiscard]] bool WriteName(const std::string& strAddress, const std::string& strName);
     [[nodiscard]] bool EraseName(const std::string& strAddress);
@@ -225,12 +233,65 @@ public:
 
     [[nodiscard]] std::optional<uint64_t> ReadWalletFlags();
     [[nodiscard]] bool WriteWalletFlags(uint64_t flags);
+
+    template <typename K, typename T>
+    bool ReadKV(const K& key, T& value)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
+
+        DataStream ssValue{};
+        if (!ReadKVRecord(std::move(ssKey), ssValue)) return false;
+        try {
+            ssValue >> value;
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    template <typename K, typename T>
+    bool WriteKV(const K& key, const T& value, bool fOverwrite = true)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
+
+        DataStream ssValue{};
+        ssValue.reserve(10000);
+        ssValue << value;
+
+        return WriteKVRecord(std::move(ssKey), std::move(ssValue), fOverwrite);
+    }
+
+    template <typename K>
+    bool EraseKV(const K& key)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
+
+        return EraseKVRecord(std::move(ssKey));
+    }
+
+    template <typename K>
+    bool ExistsKV(const K& key)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
+
+        return HasKVRecord(std::move(ssKey));
+    }
+    bool EraseKVPrefix(std::span<const std::byte> prefix);
+
     //! Begin a new transaction
-    [[nodiscard]] bool TxnBegin();
+    [[nodiscard]] virtual bool TxnBegin();
     //! Commit current transaction
-    [[nodiscard]] bool TxnCommit();
+    [[nodiscard]] virtual bool TxnCommit();
     //! Abort current transaction
-    [[nodiscard]] bool TxnAbort();
+    [[nodiscard]] virtual bool TxnAbort();
     bool HasActiveTxn() { return m_batch->HasActiveTxn(); }
 
     //! Registers db txn callback functions

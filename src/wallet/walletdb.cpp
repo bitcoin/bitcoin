@@ -76,26 +76,109 @@ void LogDBInfo()
 // WalletDatastore
 //
 
+bool WalletDatastore::ReadKVRecord(DataStream&& key, DataStream& value)
+{
+    std::unique_ptr<SQLStatement> stmt = m_database->MakeStatement("SELECT value FROM main WHERE key = ?");
+
+    if (!stmt->Bind(1, key, "key")) return false;
+    SQLStatement::Status res = stmt->Step();
+    if (res != SQLStatement::Status::MORE) {
+        if (res != SQLStatement::Status::DONE) {
+            // SQLITE_DONE means "not found", don't log an error in that case.
+            LogWarning("Unable to execute read statement: %s", stmt->GetLastErrorMessage());
+        }
+        return false;
+    }
+    // Leftmost column in result is index 0
+    value.clear();
+    value.write(*stmt->Column<std::span<const std::byte>>(0));
+
+    return true;
+}
+
+bool WalletDatastore::WriteKVRecord(DataStream&& key, DataStream&& value, bool overwrite)
+{
+    std::unique_ptr<SQLStatement> stmt;
+    if (overwrite) {
+        stmt = m_database->MakeStatement("INSERT or REPLACE into main values(?, ?)");
+    } else {
+        stmt = m_database->MakeStatement("INSERT INTO main VALUES(?, ?)");
+    }
+
+    // Bind: leftmost parameter in statement is index 1
+    // Insert index 1 is key, 2 is value
+    if (!stmt->Bind(1, key, "key")) return false;
+    if (!stmt->Bind(2, value, "value")) return false;
+
+    SQLStatement::Status res = stmt->Step();
+    stmt->Reset();
+    if (res != SQLStatement::Status::DONE) {
+        LogError("Unable to execute statement: %s\n", stmt->GetLastErrorMessage());
+    }
+
+    return res == SQLStatement::Status::DONE;
+}
+
+bool WalletDatastore::EraseKVRecord(DataStream&& key)
+{
+    std::unique_ptr<SQLStatement> stmt = m_database->MakeStatement("DELETE FROM main WHERE key = ?");
+
+    // Bind: leftmost parameter in statement is index 1
+    if (!stmt->Bind(1, key, "key")) return false;
+    SQLStatement::Status res = stmt->Step();
+    stmt->Reset();
+    if (res != SQLStatement::Status::DONE) {
+        LogError("Unable to execute statement: %s\n", stmt->GetLastErrorMessage());
+    }
+
+    return res == SQLStatement::Status::DONE;
+}
+
+bool WalletDatastore::EraseKVPrefix(std::span<const std::byte> prefix)
+{
+    std::unique_ptr<SQLStatement> stmt = m_database->MakeStatement("DELETE FROM main WHERE instr(key, ?) = 1");
+
+    // Bind: leftmost parameter in statement is index 1
+    if (!stmt->Bind(1, prefix, "key")) return false;
+    SQLStatement::Status res = stmt->Step();
+    stmt->Reset();
+    if (res != SQLStatement::Status::DONE) {
+        LogError("Unable to execute statement: %s\n", stmt->GetLastErrorMessage());
+    }
+
+    return res == SQLStatement::Status::DONE;
+}
+
+bool WalletDatastore::HasKVRecord(DataStream&& key)
+{
+    std::unique_ptr<SQLStatement> stmt = m_database->MakeStatement("SELECT value FROM main WHERE key = ?");
+
+    // Bind: leftmost parameter in statement is index 1
+    if (!stmt->Bind(1, key, "key")) return false;
+    SQLStatement::Status res = stmt->Step();
+    return res == SQLStatement::Status::MORE;
+}
+
 bool WalletDatastore::WriteName(const std::string& strAddress, const std::string& strName)
 {
-    return m_batch->Write(std::make_pair(DBKeys::NAME, strAddress), strName);
+    return WriteKV(std::make_pair(DBKeys::NAME, strAddress), strName);
 }
 
 bool WalletDatastore::EraseName(const std::string& strAddress)
 {
     // This should only be used for sending addresses, never for receiving addresses,
     // receiving addresses must always have an address book entry if they're not change return.
-    return m_batch->Erase(std::make_pair(DBKeys::NAME, strAddress));
+    return EraseKV(std::make_pair(DBKeys::NAME, strAddress));
 }
 
 bool WalletDatastore::WritePurpose(const std::string& strAddress, const std::string& strPurpose)
 {
-    return m_batch->Write(std::make_pair(DBKeys::PURPOSE, strAddress), strPurpose);
+    return WriteKV(std::make_pair(DBKeys::PURPOSE, strAddress), strPurpose);
 }
 
 bool WalletDatastore::ErasePurpose(const std::string& strAddress)
 {
-    return m_batch->Erase(std::make_pair(DBKeys::PURPOSE, strAddress));
+    return EraseKV(std::make_pair(DBKeys::PURPOSE, strAddress));
 }
 
 bool WalletDatastore::WriteFullTx(const CWalletTx& wtx)
@@ -105,61 +188,61 @@ bool WalletDatastore::WriteFullTx(const CWalletTx& wtx)
     for (const auto& [wtxid, tx] : wtx.GetTxs()) {
         if (!WriteWtxVariant(txid, tx)) return false;
     }
-    return m_batch->Write(std::make_pair(DBKeys::TX, txid), wtx);
+    return WriteKV(std::make_pair(DBKeys::TX, txid), wtx);
 }
 
 bool WalletDatastore::WriteWtxVariant(const Txid& txid, const CTransactionRef& tx)
 {
-    return m_batch->Write(std::make_pair(DBKeys::WTX_VARIANT, std::make_pair(txid, tx->GetWitnessHash())), TX_WITH_WITNESS(tx));
+    return WriteKV(std::make_pair(DBKeys::WTX_VARIANT, std::make_pair(txid, tx->GetWitnessHash())), TX_WITH_WITNESS(tx));
 }
 
 bool WalletDatastore::WriteTxMetadata(const CWalletTx& wtx)
 {
-    return m_batch->Write(std::make_pair(DBKeys::TX, wtx.GetHash()), wtx);
+    return WriteKV(std::make_pair(DBKeys::TX, wtx.GetHash()), wtx);
 }
 
 bool WalletDatastore::WriteKeyMetadata(const CKeyMetadata& meta, const CPubKey& pubkey, const bool overwrite)
 {
-    return m_batch->Write(std::make_pair(DBKeys::KEYMETA, pubkey), meta, overwrite);
+    return WriteKV(std::make_pair(DBKeys::KEYMETA, pubkey), meta, overwrite);
 }
 
 bool WalletDatastore::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
 {
-    return m_batch->Write(std::make_pair(DBKeys::MASTER_KEY, nID), kMasterKey, true);
+    return WriteKV(std::make_pair(DBKeys::MASTER_KEY, nID), kMasterKey, true);
 }
 
 bool WalletDatastore::EraseMasterKey(unsigned int id)
 {
-    return m_batch->Erase(std::make_pair(DBKeys::MASTER_KEY, id));
+    return EraseKV(std::make_pair(DBKeys::MASTER_KEY, id));
 }
 
 bool WalletDatastore::WriteBestBlock(const CBlockLocator& locator)
 {
-    m_batch->Write(DBKeys::BESTBLOCK, CBlockLocator()); // Write empty block locator so versions that require a merkle branch automatically rescan
-    return m_batch->Write(DBKeys::BESTBLOCK_NOMERKLE, locator);
+    WriteKV(DBKeys::BESTBLOCK, CBlockLocator()); // Write empty block locator so versions that require a merkle branch automatically rescan
+    return WriteKV(DBKeys::BESTBLOCK_NOMERKLE, locator);
 }
 
 bool WalletDatastore::ReadBestBlock(CBlockLocator& locator)
 {
-    if (m_batch->Read(DBKeys::BESTBLOCK, locator) && !locator.vHave.empty()) return true;
-    return m_batch->Read(DBKeys::BESTBLOCK_NOMERKLE, locator);
+    if (ReadKV(DBKeys::BESTBLOCK, locator) && !locator.vHave.empty()) return true;
+    return ReadKV(DBKeys::BESTBLOCK_NOMERKLE, locator);
 }
 
 bool WalletDatastore::WriteOrderPosNext(int64_t nOrderPosNext)
 {
-    return m_batch->Write(DBKeys::ORDERPOSNEXT, nOrderPosNext);
+    return WriteKV(DBKeys::ORDERPOSNEXT, nOrderPosNext);
 }
 
 bool WalletDatastore::WriteActiveScriptPubKeyMan(uint8_t type, const uint256& id, bool internal)
 {
     std::string key = internal ? DBKeys::ACTIVEINTERNALSPK : DBKeys::ACTIVEEXTERNALSPK;
-    return m_batch->Write(make_pair(key, type), id);
+    return WriteKV(make_pair(key, type), id);
 }
 
 bool WalletDatastore::EraseActiveScriptPubKeyMan(uint8_t type, bool internal)
 {
     const std::string key{internal ? DBKeys::ACTIVEINTERNALSPK : DBKeys::ACTIVEEXTERNALSPK};
-    return m_batch->Erase(make_pair(key, type));
+    return EraseKV(make_pair(key, type));
 }
 
 bool WalletDatastore::WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey)
@@ -167,7 +250,7 @@ bool WalletDatastore::WriteDescriptorKey(const uint256& desc_id, const CPubKey& 
     // hash pubkey/privkey to accelerate wallet load
     const auto keypair_hash = Hash(pubkey, privkey);
 
-    return m_batch->Write(std::make_pair(DBKeys::WALLETDESCRIPTORKEY, std::make_pair(desc_id, pubkey)), std::make_pair(privkey, keypair_hash), false);
+    return WriteKV(std::make_pair(DBKeys::WALLETDESCRIPTORKEY, std::make_pair(desc_id, pubkey)), std::make_pair(privkey, keypair_hash), false);
 }
 
 bool WalletDatastore::WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret)
@@ -179,7 +262,7 @@ bool WalletDatastore::WriteCryptedDescriptorKey(const uint256& desc_id, const CP
     // Keep the write and erase atomic even when the caller has not started a transaction
     const bool own_txn{!HasActiveTxn()};
     if (own_txn && !TxnBegin()) return false;
-    if (!m_batch->Write(encrypted_key, secret, /*fOverwrite=*/false) || !m_batch->Erase(plaintext_key) || (own_txn && !TxnCommit())) {
+    if (!WriteKV(encrypted_key, secret, /*fOverwrite=*/false) || !EraseKV(plaintext_key) || (own_txn && !TxnCommit())) {
         // Transaction abort failure will be handled by destructors when the WalletDatastore goes out of scope
         if (own_txn) (void)TxnAbort();
         return false;
@@ -189,28 +272,28 @@ bool WalletDatastore::WriteCryptedDescriptorKey(const uint256& desc_id, const CP
 
 bool WalletDatastore::WriteDescriptor(const uint256& desc_id, const WalletDescriptor& descriptor)
 {
-    return m_batch->Write(make_pair(DBKeys::WALLETDESCRIPTOR, desc_id), descriptor);
+    return WriteKV(make_pair(DBKeys::WALLETDESCRIPTOR, desc_id), descriptor);
 }
 
 bool WalletDatastore::WriteDescriptorDerivedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index)
 {
     std::vector<unsigned char> ser_xpub;
     VectorWriter{ser_xpub, 0, xpub};
-    return m_batch->Write(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORCACHE, desc_id), std::make_pair(key_exp_index, der_index)), ser_xpub);
+    return WriteKV(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORCACHE, desc_id), std::make_pair(key_exp_index, der_index)), ser_xpub);
 }
 
 bool WalletDatastore::WriteDescriptorParentCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index)
 {
     std::vector<unsigned char> ser_xpub;
     VectorWriter{ser_xpub, 0, xpub};
-    return m_batch->Write(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORCACHE, desc_id), key_exp_index), ser_xpub);
+    return WriteKV(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORCACHE, desc_id), key_exp_index), ser_xpub);
 }
 
 bool WalletDatastore::WriteDescriptorLastHardenedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index)
 {
     std::vector<unsigned char> ser_xpub;
     VectorWriter{ser_xpub, 0, xpub};
-    return m_batch->Write(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORLHCACHE, desc_id), key_exp_index), ser_xpub);
+    return WriteKV(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORLHCACHE, desc_id), key_exp_index), ser_xpub);
 }
 
 bool WalletDatastore::WriteDescriptorCacheItems(const uint256& desc_id, const DescriptorCache& cache)
@@ -237,12 +320,12 @@ bool WalletDatastore::WriteDescriptorCacheItems(const uint256& desc_id, const De
 
 bool WalletDatastore::WriteLockedUTXO(const COutPoint& output)
 {
-    return m_batch->Write(std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(output.hash, output.n)), uint8_t{'1'});
+    return WriteKV(std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(output.hash, output.n)), uint8_t{'1'});
 }
 
 bool WalletDatastore::EraseLockedUTXO(const COutPoint& output)
 {
-    return m_batch->Erase(std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(output.hash, output.n)));
+    return EraseKV(std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(output.hash, output.n)));
 }
 
 static bool LoadEncryptionKey(CWallet* pwallet, DataStream& ssKey, DataStream& ssValue, std::string& strErr)
@@ -749,18 +832,18 @@ DBErrors WalletDatastore::LoadWallet(CWallet* pwallet)
 
     // Last client version to open this wallet
     int last_client = VERSION_LATEST;
-    bool has_last_client = m_batch->Read(DBKeys::VERSION, last_client);
+    bool has_last_client = ReadKV(DBKeys::VERSION, last_client);
     if (has_last_client) pwallet->WalletLogPrintf("Last client version = %d", last_client);
 
     std::optional<uint64_t> last_client_features;
     if (last_client >= VERSION_LAST_CLIENT_FEATURES) {
         // Features of last client to open this wallet
-        if (uint64_t features; m_batch->Read(DBKeys::LAST_OPENED_FEATURES, features)) {
+        if (uint64_t features; ReadKV(DBKeys::LAST_OPENED_FEATURES, features)) {
             last_client_features = features;
         }
 
         // Features of last client to decrypt this wallet
-        if (uint64_t last_decrypted; m_batch->Read(DBKeys::LAST_DECRYPTED_FEATURES, last_decrypted)) {
+        if (uint64_t last_decrypted; ReadKV(DBKeys::LAST_DECRYPTED_FEATURES, last_decrypted)) {
             pwallet->SetLastDecryptedFeatures(last_decrypted);
         }
     }
@@ -843,8 +926,8 @@ DBErrors WalletDatastore::LoadWallet(CWallet* pwallet)
 
     // Discard stale decryption features before updating the version, so that a locked
     // reload cannot restore the features recorded before a downgrade.
-    if (last_client < VERSION_LAST_CLIENT_FEATURES && m_batch->Exists(DBKeys::LAST_DECRYPTED_FEATURES)) {
-        if (!m_batch->Erase(DBKeys::LAST_DECRYPTED_FEATURES)) {
+    if (last_client < VERSION_LAST_CLIENT_FEATURES && ExistsKV(DBKeys::LAST_DECRYPTED_FEATURES)) {
+        if (!EraseKV(DBKeys::LAST_DECRYPTED_FEATURES)) {
             pwallet->WalletLogPrintf("Error: Unable to erase last decrypted client features.");
             return DBErrors::LOAD_FAIL;
         }
@@ -899,30 +982,30 @@ bool RunWithinTxn(WalletDatastore& datastore, std::string_view process_desc, con
 bool WalletDatastore::WriteAddressPreviouslySpent(const CTxDestination& dest, bool previously_spent)
 {
     auto key{std::make_pair(DBKeys::DESTDATA, std::make_pair(EncodeDestination(dest), std::string("used")))};
-    return previously_spent ? m_batch->Write(key, std::string("1")) : m_batch->Erase(key);
+    return previously_spent ? WriteKV(key, std::string("1")) : EraseKV(key);
 }
 
 bool WalletDatastore::WriteAddressReceiveRequest(const CTxDestination& dest, const std::string& id, const std::string& receive_request)
 {
-    return m_batch->Write(std::make_pair(DBKeys::DESTDATA, std::make_pair(EncodeDestination(dest), "rr" + id)), receive_request);
+    return WriteKV(std::make_pair(DBKeys::DESTDATA, std::make_pair(EncodeDestination(dest), "rr" + id)), receive_request);
 }
 
 bool WalletDatastore::EraseAddressReceiveRequest(const CTxDestination& dest, const std::string& id)
 {
-    return m_batch->Erase(std::make_pair(DBKeys::DESTDATA, std::make_pair(EncodeDestination(dest), "rr" + id)));
+    return EraseKV(std::make_pair(DBKeys::DESTDATA, std::make_pair(EncodeDestination(dest), "rr" + id)));
 }
 
 bool WalletDatastore::EraseAddressData(const CTxDestination& dest)
 {
     DataStream prefix;
     prefix << DBKeys::DESTDATA << EncodeDestination(dest);
-    return m_batch->ErasePrefix(prefix);
+    return EraseKVPrefix(prefix);
 }
 
 std::optional<uint64_t> WalletDatastore::ReadWalletFlags()
 {
     uint64_t flags;
-    if (m_batch->Read(DBKeys::FLAGS, flags)) {
+    if (ReadKV(DBKeys::FLAGS, flags)) {
         return flags;
     }
     return std::nullopt;
@@ -930,22 +1013,22 @@ std::optional<uint64_t> WalletDatastore::ReadWalletFlags()
 
 bool WalletDatastore::WriteWalletFlags(const uint64_t flags)
 {
-    return m_batch->Write(DBKeys::FLAGS, flags);
+    return WriteKV(DBKeys::FLAGS, flags);
 }
 
 bool WalletDatastore::WriteLastOpenedVersion()
 {
-    return m_batch->Write(DBKeys::VERSION, VERSION_LATEST);
+    return WriteKV(DBKeys::VERSION, VERSION_LATEST);
 }
 
 bool WalletDatastore::WriteLastOpenedFeatures()
 {
-    return m_batch->Write(DBKeys::LAST_OPENED_FEATURES, WALLET_CLIENT_FEATURES);
+    return WriteKV(DBKeys::LAST_OPENED_FEATURES, WALLET_CLIENT_FEATURES);
 }
 
 bool WalletDatastore::WriteLastDecryptedFeatures()
 {
-    return m_batch->Write(DBKeys::LAST_DECRYPTED_FEATURES, WALLET_CLIENT_FEATURES);
+    return WriteKV(DBKeys::LAST_DECRYPTED_FEATURES, WALLET_CLIENT_FEATURES);
 }
 
 bool WalletDatastore::TxnBegin()

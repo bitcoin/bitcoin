@@ -39,7 +39,7 @@ static std::string MigrationFilePrefix(LegacyWallet& wallet)
     return fs::PathToString(legacy_wallet_path.filename());
 }
 
-static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& new_db, const std::unordered_set<std::string>& additional_skip)
+static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatastore& new_db, const std::unordered_set<std::string>& additional_skip)
 {
     std::unordered_set<std::string> SKIP_TYPES = DBKeys::LEGACY_TYPES;
     SKIP_TYPES.insert({
@@ -52,7 +52,6 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
     });
     SKIP_TYPES.insert(additional_skip.begin(), additional_skip.end());
 
-    std::unique_ptr<DatabaseBatch> db_batch = new_db.MakeBatch();
     for (const auto& [key, value] : legacy_db.m_records) {
         DataStream ss_key{key};
         std::string type;
@@ -61,7 +60,7 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
             continue;
         }
 
-        if (!db_batch->Write(std::span{key}, std::span{value})) return false;
+        if (!new_db.WriteKV(std::span{key}, std::span{value})) return false;
     }
     return true;
 }
@@ -198,7 +197,7 @@ util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& conte
         // Make an in memory database and populate it with migrated records
         std::unique_ptr<WalletDatastore> datastore = MakeInMemoryWalletDatastore();
 
-        CopyMigrationRecords(legacy_wallet.GetBDBRODatabase(), datastore->GetDatabase(), additional_skip);
+        CopyMigrationRecords(legacy_wallet.GetBDBRODatabase(), *datastore, additional_skip);
 
         // Update flags with descriptors and disable private keys before loading
         std::optional<uint64_t> flags = datastore->ReadWalletFlags();

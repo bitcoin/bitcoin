@@ -137,10 +137,6 @@ public:
 class DatabaseBatch
 {
 private:
-    virtual bool ReadKey(DataStream&& key, DataStream& value) = 0;
-    virtual bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) = 0;
-    virtual bool EraseKey(DataStream&& key) = 0;
-    virtual bool HasKey(DataStream&& key) = 0;
 
 public:
     explicit DatabaseBatch() = default;
@@ -151,57 +147,6 @@ public:
 
     virtual void Close() = 0;
 
-    template <typename K, typename T>
-    bool Read(const K& key, T& value)
-    {
-        DataStream ssKey{};
-        ssKey.reserve(1000);
-        ssKey << key;
-
-        DataStream ssValue{};
-        if (!ReadKey(std::move(ssKey), ssValue)) return false;
-        try {
-            ssValue >> value;
-            return true;
-        } catch (const std::exception&) {
-            return false;
-        }
-    }
-
-    template <typename K, typename T>
-    bool Write(const K& key, const T& value, bool fOverwrite = true)
-    {
-        DataStream ssKey{};
-        ssKey.reserve(1000);
-        ssKey << key;
-
-        DataStream ssValue{};
-        ssValue.reserve(10000);
-        ssValue << value;
-
-        return WriteKey(std::move(ssKey), std::move(ssValue), fOverwrite);
-    }
-
-    template <typename K>
-    bool Erase(const K& key)
-    {
-        DataStream ssKey{};
-        ssKey.reserve(1000);
-        ssKey << key;
-
-        return EraseKey(std::move(ssKey));
-    }
-
-    template <typename K>
-    bool Exists(const K& key)
-    {
-        DataStream ssKey{};
-        ssKey.reserve(1000);
-        ssKey << key;
-
-        return HasKey(std::move(ssKey));
-    }
-    virtual bool ErasePrefix(std::span<const std::byte> prefix) = 0;
 
     virtual bool TxnBegin() = 0;
     virtual bool TxnCommit() = 0;

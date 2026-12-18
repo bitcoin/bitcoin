@@ -57,7 +57,6 @@ class MockableSQLiteBatch : public SQLiteBatch
 {
 public:
     using SQLiteBatch::SQLiteBatch;
-    using SQLiteBatch::WriteKey;
 };
 
 /** A WalletDatabase whose contents and return values can be modified as needed for testing
@@ -75,9 +74,11 @@ public:
 };
 
 /** A SQLite wallet database that can fail selected operations for testing */
-class FaultInjectingDatabase : public MockableSQLiteDatabase
+class FaultInjectingDatastore : public WalletDatastore
 {
 public:
+    using WalletDatastore::WalletDatastore;
+
     void FailNextWrite(std::string record_type, size_t match_skip_count = 0)
     {
         m_fail_write = {std::move(record_type), match_skip_count};
@@ -89,7 +90,7 @@ public:
     {
         DataStream prefix;
         prefix << record_type;
-        std::unique_ptr<SQLStatement> stmt = GetKVPrefixStatement(*this, prefix);
+        std::unique_ptr<SQLStatement> stmt = GetKVPrefixStatement(GetDatabase(), prefix);
 
         if (stmt->Step() == SQLStatement::Status::MORE) {
             std::optional<std::span<const std::byte>> data = stmt->Column<std::span<const std::byte>>(1);
@@ -103,8 +104,6 @@ public:
     }
 
     bool HasRecordType(const std::string& record_type) { return GetRecordValue(record_type).has_value(); }
-
-    std::unique_ptr<DatabaseBatch> MakeBatch() override { return std::make_unique<Batch>(*this); }
 
 private:
     struct Failure {
@@ -126,29 +125,23 @@ private:
         return true;
     }
 
-    struct Batch : SQLiteBatch {
-        explicit Batch(FaultInjectingDatabase& database) : SQLiteBatch(database), m_owner{database} {}
+    bool TxnCommit() override
+    {
+        if (std::exchange(m_fail_commit, false)) return false;
+        return WalletDatastore::TxnCommit();
+    }
 
-        bool TxnCommit() override
-        {
-            if (std::exchange(m_owner.m_fail_commit, false)) return false;
-            return SQLiteBatch::TxnCommit();
-        }
+    bool WriteKVRecord(DataStream&& key, DataStream&& value, bool overwrite = true) override
+    {
+        if (ShouldFail(m_fail_write, key)) return false;
+        return WalletDatastore::WriteKVRecord(std::move(key), std::move(value), overwrite);
+    }
 
-        bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) override
-        {
-            if (ShouldFail(m_owner.m_fail_write, key)) return false;
-            return SQLiteBatch::WriteKey(std::move(key), std::move(value), overwrite);
-        }
-
-        bool EraseKey(DataStream&& key) override
-        {
-            if (ShouldFail(m_owner.m_fail_erase, key)) return false;
-            return SQLiteBatch::EraseKey(std::move(key));
-        }
-
-        FaultInjectingDatabase& m_owner;
-    };
+    bool EraseKVRecord(DataStream&& key) override
+    {
+        if (ShouldFail(m_fail_erase, key)) return false;
+        return WalletDatastore::EraseKVRecord(std::move(key));
+    }
 
     std::optional<Failure> m_fail_write;
     std::optional<Failure> m_fail_erase;

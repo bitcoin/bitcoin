@@ -130,7 +130,7 @@ BOOST_AUTO_TEST_CASE(reject_invalid_descriptor_ranges)
 namespace {
 struct EncryptionFailureSetup : TestingSetup {
     WalletContext context;
-    FaultInjectingDatabase* fail_db{nullptr};
+    FaultInjectingDatastore* fail_db{nullptr};
     std::shared_ptr<CWallet> wallet;
     FakeNodeClock clock; // Frozen time makes EncryptMasterKey use the default KDF iteration count
 
@@ -145,9 +145,9 @@ struct EncryptionFailureSetup : TestingSetup {
     void RecreateWallet(uint64_t create_flags)
     {
         if (wallet) TestUnloadWallet(std::move(wallet));
-        auto database{std::make_unique<FaultInjectingDatabase>()};
+        auto database{std::make_unique<FaultInjectingDatastore>(std::make_unique<MockableSQLiteDatabase>())};
         fail_db = database.get();
-        wallet = TestCreateWallet(std::make_unique<WalletDatastore>(std::move(database)), context, create_flags);
+        wallet = TestCreateWallet(std::move(database), context, create_flags);
     }
 
     ~EncryptionFailureSetup() { TestUnloadWallet(std::move(wallet)); }

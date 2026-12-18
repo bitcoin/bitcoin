@@ -106,8 +106,7 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_descriptor_cache_invalid_xpub_size, TestingS
             BOOST_CHECK(datastore->WriteDescriptor(desc_id, wallet_descriptor));
         }
         const std::vector<unsigned char> short_xpub(BIP32_EXTKEY_SIZE - 1, 0);
-        std::unique_ptr<DatabaseBatch> raw = datastore->GetDatabase().MakeBatch();
-        BOOST_CHECK(raw->Write(std::make_pair(std::make_pair(cache_type, desc_id), uint32_t{0}), short_xpub));
+        BOOST_CHECK(datastore->WriteKV(std::make_pair(std::make_pair(cache_type, desc_id), uint32_t{0}), short_xpub));
         return datastore;
     };
 

@@ -64,13 +64,6 @@ private:
     void MaybeSetupSQLStatement(SQLiteStatementType type);
     bool ExecStatement(SQLiteStatement* stmt);
 
-protected:
-    bool ReadKey(DataStream&& key, DataStream& value) override;
-    bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) override;
-    bool EraseKey(DataStream&& key) override;
-    bool HasKey(DataStream&& key) override;
-    bool ErasePrefix(std::span<const std::byte> prefix) override;
-
 public:
     explicit SQLiteBatch(SQLiteDatabase& database);
     ~SQLiteBatch() override;
