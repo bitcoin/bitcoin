@@ -426,8 +426,11 @@ class RESTTest(BitcoinTestFramework):
 
         # Test compatibility of deprecated and newer endpoints
         self.log.info("Test compatibility of deprecated and newer endpoints")
-        assert_equal(self.test_rest_request(f"/headers/{bb_hash}", query_params={"count": 1}), self.test_rest_request(f"/headers/1/{bb_hash}"))
-        assert_equal(self.test_rest_request(f"/blockfilterheaders/basic/{bb_hash}", query_params={"count": 1}), self.test_rest_request(f"/blockfilterheaders/basic/5/{bb_hash}"))
+        genesis_hash = self.nodes[0].getblockhash(0)
+        for endpoint in ("headers", "blockfilterheaders/basic"):
+            headers = self.test_rest_request(f"/{endpoint}/{genesis_hash}", query_params={"count": 2})
+            assert_equal(len(headers), 2)
+            assert_equal(self.test_rest_request(f"/{endpoint}/2/{genesis_hash}"), headers)
 
         self.log.info("Test the /spenttxouts URI")
 
