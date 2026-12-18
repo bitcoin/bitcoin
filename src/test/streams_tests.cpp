@@ -825,6 +825,8 @@ BOOST_AUTO_TEST_CASE(size_preserves_position)
     BOOST_CHECK_EQUAL(middle, 4);
 
     // Case: Pos at EOF
+    BOOST_CHECK_EXCEPTION(f.ignore(6), std::ios_base::failure, HasReason{"AutoFile::ignore: end of file"});
+    BOOST_CHECK_EQUAL(f.tell(), 5); // TODO: Account for the five bytes consumed before EOF.
     f.seek(0, SEEK_END);
     (void)f.size();
     uint8_t end{};
