@@ -18,15 +18,6 @@ namespace wallet {
 class SQLiteDatabase;
 class SQLiteStatement;
 
-/** Class responsible for executing SQL statements in SQLite databases.
- *  Methods are virtual so they can be overridden by unit tests testing unusual database conditions. */
-class SQliteExecHandler
-{
-public:
-    virtual ~SQliteExecHandler() = default;
-    virtual int Exec(SQLiteDatabase& database, const std::string& statement);
-};
-
 /** An instance of this class represents one SQLite3 database.
  **/
 class SQLiteDatabase : public WalletDatabase
@@ -61,10 +52,6 @@ public:
     SQLiteDatabase(const fs::path& dir_path, const fs::path& file_path, const DatabaseOptions& options);
 
     ~SQLiteDatabase();
-
-    // Batches must acquire this semaphore on writing, and release when done writing.
-    // This ensures that only one batch is modifying the database at a time.
-    std::binary_semaphore m_write_semaphore;
 
     bool Verify(bilingual_str& error);
 

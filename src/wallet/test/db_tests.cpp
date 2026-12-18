@@ -207,22 +207,6 @@ BOOST_AUTO_TEST_CASE(erase_prefix)
     }
 }
 
-// Test-only statement execution error
-constexpr int TEST_SQLITE_ERROR = -999;
-
-class DbExecBlocker : public SQliteExecHandler
-{
-private:
-    SQliteExecHandler m_base_exec;
-    std::set<std::string> m_blocked_statements;
-public:
-    DbExecBlocker(std::set<std::string> blocked_statements) : m_blocked_statements(blocked_statements) {}
-    int Exec(SQLiteDatabase& database, const std::string& statement) override {
-        if (m_blocked_statements.contains(statement)) return TEST_SQLITE_ERROR;
-        return m_base_exec.Exec(database, statement);
-    }
-};
-
 BOOST_AUTO_TEST_CASE(in_memory_database_cannot_reopen)
 {
     // Reopening an in-memory database would create a fresh empty connection,

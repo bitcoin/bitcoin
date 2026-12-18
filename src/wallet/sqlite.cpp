@@ -203,7 +203,7 @@ SQLiteDatabase::SQLiteDatabase(const fs::path& dir_path, const fs::path& file_pa
 {}
 
 SQLiteDatabase::SQLiteDatabase(const fs::path& dir_path, const fs::path& file_path, const DatabaseOptions& options, int additional_flags)
-    : WalletDatabase(), m_dir_path(dir_path), m_file_path(fs::PathToString(file_path)), m_additional_flags(additional_flags), m_write_semaphore(1), m_use_unsafe_sync(options.use_unsafe_sync)
+    : WalletDatabase(), m_dir_path(dir_path), m_file_path(fs::PathToString(file_path)), m_additional_flags(additional_flags), m_use_unsafe_sync(options.use_unsafe_sync)
 {
     {
         LOCK(g_sqlite_mutex);
@@ -444,11 +444,6 @@ bool SQLiteDatabase::HasActiveTxn()
 {
     // 'sqlite3_get_autocommit' returns true by default, and false if a transaction has begun and not been committed or rolled back.
     return m_db && sqlite3_get_autocommit(m_db) == 0;
-}
-
-int SQliteExecHandler::Exec(SQLiteDatabase& database, const std::string& statement)
-{
-    return sqlite3_exec(database.m_db, statement.data(), nullptr, nullptr, nullptr);
 }
 
 std::unique_ptr<SQLStatement> SQLiteDatabase::MakeStatement(const std::string& text)
