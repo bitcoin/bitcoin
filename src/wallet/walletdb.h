@@ -325,6 +325,8 @@ private:
  */
 bool RunWithinTxn(WalletDatastore& datastore, std::string_view process_desc, const std::function<bool(WalletDatastore&)>& func);
 
+std::unique_ptr<WalletDatabase> MakeDatabase(const fs::path& path, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error);
+
 std::unique_ptr<WalletDatastore> MakeInMemoryWalletDatastore();
 } // namespace wallet
 
