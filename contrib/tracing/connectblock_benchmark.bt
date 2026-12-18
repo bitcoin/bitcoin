@@ -92,7 +92,7 @@ usdt:./build/bin/bitcoind:validation:block_connected /arg1 >= $1 && (arg1 <= $2 
   if ($2 > 0 && $height >= $2) {
     @end = nsecs;
     $duration = @end - @start;
-    printf("\nTook %d ms to connect the blocks between height %d and %d.\n", $duration / 1e9, $1, $2);
+    printf("\nTook %d ms to connect the blocks between height %d and %d.\n", $duration / 1e6, $1, $2);
     exit();
   }
 }
