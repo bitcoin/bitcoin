@@ -992,6 +992,41 @@ class IPCMiningTest(BitcoinTestFramework):
 
         asyncio.run(asyncio.wait_for(capnp.run(async_routine()), timeout=timeout))
 
+    def run_concurrent_submit_test(self):
+        """Submitting solutions to one template from two threads at once must not race."""
+        self.log.info("Running concurrent submit test")
+        timeout = 5 * self.options.timeout_factor
+
+        async def async_routine():
+            # Each context runs on its own server thread, so the two submits
+            # can run at the same time.
+            ctx, init = await make_capnp_init_ctx(self)
+            ctx2 = self.capnp_modules['proxy'].Context()
+            ctx2.thread = init.construct().threadMap.makeThread("pythread2").result
+            mining = init.makeMining(ctx).result
+
+            async with AsyncExitStack() as stack:
+                template = await mining_create_block_template(
+                    mining, stack, ctx, self.default_block_create_options, cooldown=False)
+                assert template is not None
+                block = await mining_get_block(template, ctx)
+                block.hashMerkleRoot = block.calc_merkle_root()
+                block.solve()
+                coinbase = block.vtx[0].serialize()
+
+                accepted = 0
+                # Repeat to exercise different worker-thread interleavings.
+                for _ in range(100):
+                    results = await asyncio.gather(
+                        template.submitSolution(ctx, block.nVersion, block.nTime, block.nNonce, coinbase),
+                        template.submitSolution(ctx2, block.nVersion, block.nTime, block.nNonce, coinbase))
+                    accepted += sum(result.accepted for result in results)
+                # Only the first submit adds a new block, the rest are duplicates.
+                assert_equal(accepted, 1)
+                assert_equal(self.nodes[0].getbestblockhash(), block.hash_hex)
+
+        asyncio.run(asyncio.wait_for(capnp.run(async_routine()), timeout=timeout))
+
     def run_test(self):
         self.miniwallet = MiniWallet(self.nodes[0])
         # Amount of time in milliseconds the test is allowed to wait or be idle before it should fail.
@@ -1014,6 +1049,7 @@ class IPCMiningTest(BitcoinTestFramework):
         self.run_ipc_option_override_test()
         self.run_transaction_lookup_test()
         self.run_concurrent_template_access_test()
+        self.run_concurrent_submit_test()
         self.run_unsatisfiable_timestamp_test()
 
         # Needs to run last because it resets the chain.
