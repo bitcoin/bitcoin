@@ -80,7 +80,7 @@ class BitcoinChainstateTest(BitcoinTestFramework):
         # Submit the child before its parent so processing fails for a block we haven't seen
         child = n0.getblock(n0.getblockhash(START_HEIGHT+2), 0)
         stderr = self.add_block(datadir, child, expected_stderr="Block was not accepted")
-        assert "Block is a duplicate" in stderr  # TODO: A rejected block should not be reported as a duplicate
+        assert "Block is a duplicate" not in stderr
         self.add_block(datadir, block, expected_stderr="Block has not yet been rejected")
         self.add_block(datadir, block, expected_stderr="duplicate")
         self.add_block(datadir, "00", expected_stderr="Block decode failed")
