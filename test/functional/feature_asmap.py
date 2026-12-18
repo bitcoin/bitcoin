@@ -188,7 +188,7 @@ class AsmapTest(BitcoinTestFramework):
         self.node = self.nodes[0]
         self.datadir = self.node.chain_path
         base_dir = self.config["environment"]["SRCDIR"]
-        self.asmap_raw = os.path.join(base_dir, ASMAP)
+        self.asmap_raw = os.path.normpath(os.path.join(base_dir, ASMAP))
         # The asmap version from the logs is the plain SHA256 of the file
         with open(self.asmap_raw, 'rb') as f:
             assert_equal(hashlib.sha256(f.read()).hexdigest(), VERSION)
