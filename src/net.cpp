@@ -1805,6 +1805,7 @@ void CConnman::RegisterNode(CNode* pnode, ServiceFlags local_services)
     m_msgproc->InitializeNode(*pnode, local_services);
 
     LOCK(m_nodes_mutex);
+    pnode->m_registered = NodeClock::now();
     m_nodes.push_back(pnode);
     if (pnode->IsManualOrFullOutboundConn()) ++m_network_conn_counts[pnode->addr.GetNetwork()];
 }
@@ -2063,7 +2064,7 @@ void CConnman::NotifyNumConnectionsChanged()
 
 bool CConnman::ShouldRunInactivityChecks(const CNode& node, NodeClock::time_point now) const
 {
-    return node.m_connected + m_peer_connect_timeout < now;
+    return node.m_registered + m_peer_connect_timeout < now;
 }
 
 bool CConnman::InactivityCheck(const CNode& node, NodeClock::time_point now) const

@@ -74,7 +74,7 @@ BOOST_AUTO_TEST_CASE(delayed_peer_registration)
     const auto& node{*nodes.front()};
     auto registered{NodeClock::now()};
     BOOST_REQUIRE(registered == node.m_connected + 10s);
-    BOOST_CHECK( connman.ShouldRunInactivityChecks(node, registered + 2s)); // TODO: Allow the full timeout after registration
+    BOOST_CHECK(!connman.ShouldRunInactivityChecks(node, registered + 2s));
     BOOST_CHECK( connman.ShouldRunInactivityChecks(node, registered + 3s));
 }
 

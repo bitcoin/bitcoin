@@ -718,6 +718,8 @@ public:
     std::atomic<NodeClock::time_point> m_last_recv{NodeClock::epoch};
     //! Unix epoch time at peer connection
     const NodeClock::time_point m_connected;
+    //! Time the socket handler can start servicing this peer
+    NodeClock::time_point m_registered{m_connected};
 
     //! Proxy to use regardless of global proxy settings if reconnecting to this node.
     const std::optional<Proxy> m_proxy_override;
