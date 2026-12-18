@@ -168,10 +168,7 @@ protected:
     virtual bool HasKVRecord(DataStream&& key);
 
 public:
-    explicit WalletDatastore(std::unique_ptr<WalletDatabase> database) :
-        m_database(std::move(database))
-    {
-    }
+    explicit WalletDatastore(std::unique_ptr<WalletDatabase> database);
     WalletDatastore(const WalletDatastore&) = delete;
     WalletDatastore& operator=(const WalletDatastore&) = delete;
 

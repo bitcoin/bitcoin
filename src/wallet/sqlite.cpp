@@ -366,34 +366,30 @@ void SQLiteDatabase::Open(int additional_flags)
         SetPragma(m_db, "synchronous", "OFF", "Failed to set synchronous mode to OFF");
     }
 
-    // Make the table for our key-value pairs
-    // First check that the main table exists
-    SQLiteStatement check_main_stmt(*m_db, "SELECT name FROM sqlite_master WHERE type='table' AND name='main'");
-    SQLStatement::Status check_ret = check_main_stmt.Step();
-    bool table_exists;
-    if (check_ret == SQLStatement::Status::DONE) {
-        table_exists = false;
-    } else if (check_ret == SQLStatement::Status::MORE) {
-        table_exists = true;
-    } else {
-        throw std::runtime_error(strprintf("SQLiteDatabase: Failed to execute statement to check main table existence: %s", sqlite3_errstr(*check_main_stmt.m_last_retval)));
+    // Check or set application ID to network magic
+    bilingual_str error;
+    auto app_id_res = ReadPragmaInteger(*m_db, "application_id", "the application id", error);
+    uint32_t net_magic = ReadBE32(Params().MessageStart().data());
+    if (!app_id_res.has_value()) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Unable to read application id: %s", error.original));
+    }
+    uint32_t app_id = static_cast<uint32_t>(app_id_res.value());
+    if (app_id == 0) {
+        SetPragma(m_db, "application_id", strprintf("%d", static_cast<int32_t>(net_magic)),
+                  "Failed to set the application id");
+    } else if (app_id != net_magic) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Unexpected application id. Expected %u, got %u", net_magic, app_id));
     }
 
-    // Do the db setup things because the table doesn't exist only when we are creating a new wallet
-    if (!table_exists) {
-        ret = sqlite3_exec(m_db, "CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)", nullptr, nullptr, nullptr);
-        if (ret != SQLITE_OK) {
-            throw std::runtime_error(strprintf("SQLiteDatabase: Failed to create new database: %s", sqlite3_errstr(ret)));
-        }
-
-        // Set the application id
-        uint32_t app_id = ReadBE32(Params().MessageStart().data());
-        SetPragma(m_db, "application_id", strprintf("%d", static_cast<int32_t>(app_id)),
-                  "Failed to set the application id");
-
-        // Set the user version
-        SetPragma(m_db, "user_version", strprintf("%d", WALLET_SCHEMA_VERSION),
-                  "Failed to set the wallet schema version");
+    // Check or set our schema version
+    auto schema_res = ReadPragmaInteger(*m_db, "user_version", "sqlite wallet schema version", error);
+    if (!schema_res.has_value()) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Unable to read schema version: %s", error.original));
+    }
+    int32_t user_ver = schema_res.value();
+    // Schema default value is 0, no need for us to explicitly set it
+    if (user_ver != WALLET_SCHEMA_VERSION) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Unknown sqlite wallet schema version %d. Only version %d is supported", user_ver, WALLET_SCHEMA_VERSION));
     }
 }
 
@@ -444,6 +440,22 @@ bool SQLiteDatabase::HasActiveTxn()
 {
     // 'sqlite3_get_autocommit' returns true by default, and false if a transaction has begun and not been committed or rolled back.
     return m_db && sqlite3_get_autocommit(m_db) == 0;
+}
+
+bool SQLiteDatabase::HasTable(const std::string& name)
+{
+    std::unique_ptr<SQLStatement> stmt = MakeStatement("SELECT name FROM sqlite_master WHERE type='table' AND name=?");
+    if (!stmt->Bind(1, name, "table name")) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Failed to bind statement for checking table existince: %s", stmt->GetLastErrorMessage()));
+    }
+    SQLStatement::Status check_ret = stmt->Step();
+    if (check_ret == SQLStatement::Status::DONE) {
+        return false;
+    } else if (check_ret == SQLStatement::Status::MORE) {
+        return true;
+    } else {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Failed to execute statement to check main table existence: %s", stmt->GetLastErrorMessage()));
+    }
 }
 
 std::unique_ptr<SQLStatement> SQLiteDatabase::MakeStatement(const std::string& text)

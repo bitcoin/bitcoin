@@ -75,6 +75,17 @@ void LogDBInfo()
 //
 // WalletDatastore
 //
+WalletDatastore::WalletDatastore(std::unique_ptr<WalletDatabase> database) :
+    m_database(std::move(database))
+{
+    // Make the main table for key-value pairs if it does not exist
+    if (!m_database->HasTable("main")) {
+        std::unique_ptr<SQLStatement> make_table_stmt = m_database->MakeStatement("CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)");
+        if (make_table_stmt->Step() != SQLStatement::Status::DONE) {
+            throw std::runtime_error(strprintf("WalletDatabase: Failed to create new database: %s", make_table_stmt->GetLastErrorMessage()));
+        }
+    }
+}
 
 bool WalletDatastore::ReadKVRecord(DataStream&& key, DataStream& value)
 {

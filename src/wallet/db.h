@@ -161,6 +161,9 @@ public:
     /** Return true if there is an on-going txn in this connection */
     virtual bool HasActiveTxn() = 0;
 
+    /** Whether the database has a table of the specified name */
+    virtual bool HasTable(const std::string& name) = 0;
+
     /** Make a SQLStatement that will operate on this database */
     virtual std::unique_ptr<SQLStatement> MakeStatement(const std::string& text) = 0;
 };

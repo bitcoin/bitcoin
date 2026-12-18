@@ -82,6 +82,9 @@ public:
     /** Return true if there is an on-going txn in this connection */
     bool HasActiveTxn() override;
 
+    /** Whether the database has a table of the specified name */
+    bool HasTable(const std::string& name) override;
+
     /** Make a SQLStatement that will operate on this database */
     std::unique_ptr<SQLStatement> MakeStatement(const std::string& text) override;
 
