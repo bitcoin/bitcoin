@@ -272,12 +272,12 @@ static bool LoadEncryptionKey(CWallet* pwallet, DataStream& ssKey, DataStream& s
     return true;
 }
 
-static DBErrors LoadWalletFlags(CWallet* pwallet, DatabaseBatch& batch) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
+static DBErrors LoadWalletFlags(CWallet* pwallet, WalletDatastore& datastore) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
 {
     AssertLockHeld(pwallet->cs_wallet);
-    uint64_t flags;
-    if (batch.Read(DBKeys::FLAGS, flags)) {
-        if (!pwallet->LoadWalletFlags(flags)) {
+    std::optional<uint64_t> flags = datastore.ReadWalletFlags();
+    if (flags) {
+        if (!pwallet->LoadWalletFlags(*flags)) {
             pwallet->WalletLogPrintf("Error reading wallet database: Unknown non-tolerable wallet flags found");
             return DBErrors::TOO_NEW;
         }
@@ -768,7 +768,7 @@ DBErrors WalletDatastore::LoadWallet(CWallet* pwallet)
     try {
         // Load wallet flags, so they are known when processing other records.
         // The FLAGS key is absent during wallet creation.
-        if ((result = LoadWalletFlags(pwallet, *m_batch)) != DBErrors::LOAD_OK) return result;
+        if ((result = LoadWalletFlags(pwallet, *this)) != DBErrors::LOAD_OK) return result;
 
 #ifndef ENABLE_EXTERNAL_SIGNER
         if (pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
