@@ -87,13 +87,16 @@ public:
 
     std::optional<SerializeData> GetRecordValue(const std::string& record_type)
     {
-        auto batch{MakeBatch()};
-        if (auto cursor{batch->GetNewPrefixCursor(DataStream() << record_type)}) {
-            DataStream key, value;
-            if (cursor->Next(key, value) == DatabaseCursor::Status::MORE) {
-                return SerializeData{value.begin(), value.end()};
-            }
+        DataStream prefix;
+        prefix << record_type;
+        std::unique_ptr<SQLStatement> stmt = GetKVPrefixStatement(*this, prefix);
+
+        if (stmt->Step() == SQLStatement::Status::MORE) {
+            auto data = stmt->Column<std::span<const std::byte>>(1);
+            if (!data) return SerializeData{};
+            return SerializeData{data->begin(), data->end()};
         }
+
         return std::nullopt;
     }
 

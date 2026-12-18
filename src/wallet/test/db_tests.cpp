@@ -43,15 +43,17 @@ static SerializeData StringData(std::string_view str)
     return SerializeData{bytes.begin(), bytes.end()};
 }
 
-static void CheckPrefix(DatabaseBatch& batch, std::span<const std::byte> prefix, MockableData expected)
+static void CheckPrefix(WalletDatabase& db, std::span<const std::byte> prefix, MockableData expected)
 {
-    std::unique_ptr<DatabaseCursor> cursor = batch.GetNewPrefixCursor(prefix);
+    std::unique_ptr<SQLStatement> stmt = GetKVPrefixStatement(db, prefix);
     MockableData actual;
     while (true) {
         DataStream key, value;
-        DatabaseCursor::Status status = cursor->Next(key, value);
-        if (status == DatabaseCursor::Status::DONE) break;
-        BOOST_CHECK(status == DatabaseCursor::Status::MORE);
+        SQLStatement::Status status = stmt->Step();
+        if (status == SQLStatement::Status::DONE) break;
+        BOOST_CHECK(status == SQLStatement::Status::MORE);
+        key.write(*stmt->Column<std::span<const std::byte>>(0));
+        value.write(*stmt->Column<std::span<const std::byte>>(1));
         BOOST_CHECK(
             actual.emplace(SerializeData(key.begin(), key.end()), SerializeData(value.begin(), value.end())).second);
     }
@@ -60,9 +62,9 @@ static void CheckPrefix(DatabaseBatch& batch, std::span<const std::byte> prefix,
 
 BOOST_FIXTURE_TEST_SUITE(db_tests, BasicTestingSetup)
 
-static std::vector<std::unique_ptr<WalletDatabase>> TestDatabases(const fs::path& path_root)
+static std::vector<std::unique_ptr<SQLiteDatabase>> TestDatabases(const fs::path& path_root)
 {
-    std::vector<std::unique_ptr<WalletDatabase>> dbs;
+    std::vector<std::unique_ptr<SQLiteDatabase>> dbs;
     DatabaseOptions options;
     DatabaseStatus status;
     bilingual_str error;
@@ -90,12 +92,14 @@ BOOST_AUTO_TEST_CASE(db_cursor_prefix_range_test)
         for (const auto& prefix : prefixes) {
             DataStream s_prefix;
             s_prefix << prefix;
-            std::unique_ptr<DatabaseCursor> cursor = handler->GetNewPrefixCursor(s_prefix);
-            DataStream key;
-            DataStream value;
+            std::unique_ptr<SQLStatement> stmt = GetKVPrefixStatement(*database, s_prefix);
             for (int i = 0; i < 10; i++) {
-                DatabaseCursor::Status status = cursor->Next(key, value);
-                BOOST_CHECK_EQUAL(status, DatabaseCursor::Status::MORE);
+                SQLStatement::Status status = stmt->Step();
+                BOOST_CHECK_EQUAL(status, SQLStatement::Status::MORE);
+
+                DataStream key, value;
+                key.write(*stmt->Column<std::span<const std::byte>>(0));
+                value.write(*stmt->Column<std::span<const std::byte>>(1));
 
                 std::string key_back;
                 unsigned int i_back;
@@ -108,13 +112,13 @@ BOOST_AUTO_TEST_CASE(db_cursor_prefix_range_test)
             }
 
             // Let's now read it once more, it should return DONE
-            BOOST_CHECK(cursor->Next(key, value) == DatabaseCursor::Status::DONE);
+            BOOST_CHECK(stmt->Step() == SQLStatement::Status::DONE);
         }
         handler.reset();
     }
 }
 
-// Lower level DatabaseBase::GetNewPrefixCursor test, to cover cases that aren't
+// Lower level GetKVPrefixStatement test, to cover cases that aren't
 // covered in the higher level test above. The higher level test uses
 // serialized strings which are prefixed with string length, so it doesn't test
 // truly empty prefixes or prefixes that begin with \xff
@@ -136,10 +140,10 @@ BOOST_AUTO_TEST_CASE(db_cursor_prefix_byte_test)
             batch->Write(std::span{k}, std::span{v});
         }
 
-        CheckPrefix(*batch, StringBytes(""), {e, p, ps, f, fs, ff, ffs});
-        CheckPrefix(*batch, StringBytes("prefix"), {p, ps});
-        CheckPrefix(*batch, StringBytes("\xff"), {f, fs, ff, ffs});
-        CheckPrefix(*batch, StringBytes("\xff\xff"), {ff, ffs});
+        CheckPrefix(*database, StringBytes(""), {e, p, ps, f, fs, ff, ffs});
+        CheckPrefix(*database, StringBytes("prefix"), {p, ps});
+        CheckPrefix(*database, StringBytes("\xff"), {f, fs, ff, ffs});
+        CheckPrefix(*database, StringBytes("\xff\xff"), {ff, ffs});
         batch.reset();
     }
 }
