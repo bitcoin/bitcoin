@@ -21,6 +21,7 @@
 #include <test/util/net.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
+#include <test/util/time.h>
 #include <test/util/validation.h>
 #include <util/strencodings.h>
 #include <util/string.h>
@@ -51,6 +52,30 @@ BOOST_AUTO_TEST_CASE(cnode_listen_port)
     BOOST_CHECK(gArgs.SoftSetArg("-port", ToString(altPort)));
     port = GetListenPort();
     BOOST_CHECK(port == altPort);
+}
+
+BOOST_AUTO_TEST_CASE(delayed_peer_registration)
+{
+    struct DelayedInitialization : NetEventsInterface {
+        FakeNodeClock clock;
+        void InitializeNode(const CNode&, ServiceFlags) override { clock += 10s; }
+        void FinalizeNode(const CNode&) override {}
+        bool HasAllDesirableServiceFlags(ServiceFlags) const override { return true; }
+        bool ProcessMessages(CNode&, std::atomic<bool>&) override { return false; }
+        bool SendMessages(CNode&) override { return false; }
+    } msgproc;
+    ConnmanTestMsg connman{0, 0, *m_node.addrman, *m_node.netgroupman, Params()};
+    connman.SetMsgProc(&msgproc);
+    connman.SetPeerConnectTimeout(2s);
+
+    connman.CreateNodeFromAcceptedSocketPublic(std::make_unique<ZeroSock>(), NetPermissionFlags::None, /*addr_bind=*/{}, /*addr_peer=*/{});
+    auto nodes{connman.TestNodes()};
+    BOOST_REQUIRE_EQUAL(nodes.size(), 1U);
+    const auto& node{*nodes.front()};
+    auto registered{NodeClock::now()};
+    BOOST_REQUIRE(registered == node.m_connected + 10s);
+    BOOST_CHECK( connman.ShouldRunInactivityChecks(node, registered + 2s)); // TODO: Allow the full timeout after registration
+    BOOST_CHECK( connman.ShouldRunInactivityChecks(node, registered + 3s));
 }
 
 BOOST_AUTO_TEST_CASE(cnode_simple_test)
