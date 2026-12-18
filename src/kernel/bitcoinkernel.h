@@ -1422,9 +1422,8 @@ BITCOINKERNEL_API int BITCOINKERNEL_WARN_UNUSED_RESULT btck_chainstate_manager_i
  * @param[in] chainstate_manager Non-null.
  * @param[in] block              Non-null, block to be validated.
  *
- * @param[out] new_block         Nullable, will be set to 1 if this block was not processed before. Note that this means it
- *                               might also not be 1 if processing was attempted before, but the block was found invalid
- *                               before its data was persisted.
+ * @param[out] new_block         Nullable. Set to 1 if this call stored the block data, 0 otherwise.
+ *                               Storing the block does not imply that it passed all validation checks.
  * @return                       0 if processing the block was successful. Will also return 0 for valid, but duplicate blocks.
  */
 BITCOINKERNEL_API int BITCOINKERNEL_WARN_UNUSED_RESULT btck_chainstate_manager_process_block(
