@@ -1800,6 +1800,15 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
     CreateNodeFromAcceptedSocket(std::move(sock), permission_flags, addr_bind, addr);
 }
 
+void CConnman::RegisterNode(CNode* pnode, ServiceFlags local_services)
+{
+    m_msgproc->InitializeNode(*pnode, local_services);
+
+    LOCK(m_nodes_mutex);
+    m_nodes.push_back(pnode);
+    if (pnode->IsManualOrFullOutboundConn()) ++m_network_conn_counts[pnode->addr.GetNetwork()];
+}
+
 void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
                                             NetPermissionFlags permission_flags,
                                             const CService& addr_bind,
@@ -1895,11 +1904,7 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
                                  .use_v2transport = use_v2transport,
                              });
     pnode->AddRef();
-    m_msgproc->InitializeNode(*pnode, local_services);
-    {
-        LOCK(m_nodes_mutex);
-        m_nodes.push_back(pnode);
-    }
+    RegisterNode(pnode, local_services);
     LogDebug(BCLog::NET, "connection from %s accepted\n", addr.ToStringAddrPort());
     TRACEPOINT(net, inbound_connection,
         pnode->GetId(),
@@ -3168,14 +3173,7 @@ bool CConnman::OpenNetworkConnection(const CAddress& addrConnect,
         return false;
     pnode->grantOutbound = std::move(grant_outbound);
 
-    m_msgproc->InitializeNode(*pnode, m_local_services);
-    {
-        LOCK(m_nodes_mutex);
-        m_nodes.push_back(pnode);
-
-        // update connection count by network
-        if (pnode->IsManualOrFullOutboundConn()) ++m_network_conn_counts[pnode->addr.GetNetwork()];
-    }
+    RegisterNode(pnode, m_local_services);
 
     TRACEPOINT(net, outbound_connection,
         pnode->GetId(),

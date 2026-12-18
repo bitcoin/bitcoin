@@ -1476,6 +1476,8 @@ private:
     void ThreadPrivateBroadcast() EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex, !m_unused_i2p_sessions_mutex);
     void AcceptConnection(const ListenSocket& hListenSocket) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
 
+    void RegisterNode(CNode* pnode, ServiceFlags local_services) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
+
     /**
      * Create a `CNode` object from a socket that has just been accepted and add the node to
      * the `m_nodes` member.
