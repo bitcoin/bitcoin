@@ -155,7 +155,9 @@ public:
 
         std::string error;
         FlatSigningProvider keys;
-        auto descs = Parse(descriptor_str, keys, error, true);
+        // Keep legacy 33-byte key comparison so wallets created before Tapscript x-only
+        // duplicate-key checks still load while full Miniscript sanity checks stay enforced.
+        auto descs = Parse(descriptor_str, keys, error, /*require_checksum=*/true, /*compare_xonly_keys=*/false);
         if (descs.empty()) {
             throw std::ios_base::failure("Invalid descriptor: " + error);
         }
