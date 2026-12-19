@@ -81,6 +81,9 @@ public:
     std::optional<UniValue> id = UniValue::VNULL;
     std::string strMethod;
     UniValue params;
+    //! List of original parameter names after transformNamedArguments is
+    //! called and params is changed from an object to an array.
+    std::vector<std::optional<std::string>> param_names;
     enum Mode { EXECUTE, GET_HELP, GET_ARGS } mode = EXECUTE;
     //! Context passed to the handler. Starts as the client's context, and
     //! dispatchers like the wallet's replace it with their own.
