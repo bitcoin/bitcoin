@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <merkleblock.h>
+#include <primitives/transaction.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
@@ -40,18 +41,19 @@ BOOST_AUTO_TEST_CASE(merkleblock_construct_from_txids_found)
     // vMatchedTxn is only used when bloom filter is specified.
     BOOST_CHECK_EQUAL(merkleBlock.vMatchedTxn.size(), 0U);
 
-    std::vector<Txid> vMatched;
-    std::vector<unsigned int> vIndex;
+    std::vector<Txid> vMatched{block.vtx.front()->GetHash()};
+    std::vector<unsigned int> vIndex{0};
 
     BOOST_CHECK_EQUAL(merkleBlock.txn.ExtractMatches(vMatched, vIndex).GetHex(), block.hashMerkleRoot.GetHex());
-    BOOST_CHECK_EQUAL(vMatched.size(), 2U);
+    BOOST_REQUIRE_EQUAL(vMatched.size(), 2);
+    BOOST_REQUIRE_EQUAL(vIndex.size(), vMatched.size());
 
     // Ordered by occurrence in depth-first tree traversal.
     BOOST_CHECK_EQUAL(vMatched[0], txhash2);
-    BOOST_CHECK_EQUAL(vIndex[0], 1U);
+    BOOST_CHECK_EQUAL(vIndex[0], 1);
 
     BOOST_CHECK_EQUAL(vMatched[1], txhash1);
-    BOOST_CHECK_EQUAL(vIndex[1], 8U);
+    BOOST_CHECK_EQUAL(vIndex[1], 8);
 }
 
 
