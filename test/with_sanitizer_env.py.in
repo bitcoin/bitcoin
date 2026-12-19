@@ -13,13 +13,15 @@ import subprocess
 import sys
 
 SOURCE_DIR = Path("@PROJECT_SOURCE_DIR@")
+CXX_COMPILER_ID = "@CMAKE_CXX_COMPILER_ID@"
 
 
 def sanitizer_env():
     suppressions_dir = SOURCE_DIR / "test" / "sanitizer_suppressions"
     return {
         "ASAN_OPTIONS": (
-            "detect_leaks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1"
+            f"detect_leaks={int(CXX_COMPILER_ID != 'AppleClang')}:"  # LeakSanitizer is unsupported by AppleClang.
+            "detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1"
         ),
         "LSAN_OPTIONS": (
             f"suppressions={suppressions_dir / 'lsan'}:print_suppressions=0"
