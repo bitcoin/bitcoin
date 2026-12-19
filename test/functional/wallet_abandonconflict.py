@@ -239,5 +239,64 @@ class AbandonConflictTest(BitcoinTestFramework):
         newbalance = alice.getbalance()
         assert_equal(newbalance, balance - Decimal("20"))
 
+        self.test_recreate_abandoned()
+
+    def test_recreate_abandoned(self):
+        self.log.info("Test recreating an abandoned transaction with the same txid")
+        node = self.nodes[1]
+        node.createwallet(wallet_name="recreate")
+        wallet = node.get_wallet_rpc("recreate")
+        default_wallet = node.get_wallet_rpc(self.default_wallet_name)
+
+        default_wallet.sendtoaddress(wallet.getnewaddress(address_type="bech32"), Decimal("1"))
+        self.generate(node, 1, sync_fun=self.no_op)
+        assert_equal(wallet.getbalance(), Decimal("1"))
+        dest = default_wallet.getnewaddress(address_type="bech32")
+
+        # Recreate an abandoned tx with -walletbroadcast=0 (stays TxStateInactive)
+        self.restart_node(1, extra_args=["-walletbroadcast=0"])
+        node.loadwallet("recreate")
+        wallet = node.get_wallet_rpc("recreate")
+
+        txid = wallet.sendall(recipients=[dest], fee_rate=10, options={"locktime": 0})["txid"]
+        assert_equal(len(node.getrawmempool()), 0)
+        assert_equal(wallet.gettransaction(txid)["details"][0]["abandoned"], False)
+        assert_equal(wallet.getbalance(), 0)
+
+        wallet.abandontransaction(txid)
+        assert_equal(wallet.gettransaction(txid)["details"][0]["abandoned"], True)
+        assert_equal(wallet.getbalance(), Decimal("1"))
+
+        txid2 = wallet.sendall(recipients=[dest], fee_rate=10, options={"locktime": 0})["txid"]
+        assert_equal(txid2, txid)
+        assert_equal(wallet.gettransaction(txid)["details"][0]["abandoned"], False)
+        assert_equal(wallet.getbalance(), 0)
+
+        # Unabandoned state persists across wallet reload
+        wallet.unloadwallet()
+        node.loadwallet("recreate")
+        wallet = node.get_wallet_rpc("recreate")
+        assert_equal(wallet.gettransaction(txid)["details"][0]["abandoned"], False)
+        assert_equal(wallet.getbalance(), 0)
+
+        # Abandon again, re-enable broadcast, and verify recreating the tx submits it to mempool
+        wallet.abandontransaction(txid)
+        assert_equal(wallet.gettransaction(txid)["details"][0]["abandoned"], True)
+
+        self.restart_node(1)
+        node.loadwallet("recreate")
+        wallet = node.get_wallet_rpc("recreate")
+        assert_equal(len(node.getrawmempool()), 0)
+        assert_equal(wallet.gettransaction(txid)["details"][0]["abandoned"], True)
+        assert_equal(wallet.getbalance(), Decimal("1"))
+
+        txid3 = wallet.sendall(recipients=[dest], fee_rate=10, options={"locktime": 0})["txid"]
+        assert_equal(txid3, txid)
+        assert_equal(wallet.gettransaction(txid)["details"][0]["abandoned"], False)
+        assert_equal(node.getrawmempool(), [txid])
+        self.generate(node, 1, sync_fun=self.no_op)
+        assert_equal(wallet.gettransaction(txid)["confirmations"], 1)
+        assert_equal(wallet.gettransaction(txid)["details"][0]["abandoned"], False)
+
 if __name__ == '__main__':
     AbandonConflictTest(__file__).main()
