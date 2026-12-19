@@ -6,7 +6,7 @@
 #include <policy/fees/block_policy_estimator.h>
 #include <random.h>
 
-#include <boost/test/unit_test.hpp>
+#include <test/util/framework.h>
 
 #include <set>
 
