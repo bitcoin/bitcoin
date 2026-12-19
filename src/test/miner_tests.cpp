@@ -100,6 +100,22 @@ BOOST_FIXTURE_TEST_SUITE(miner_tests, MinerTestingSetup)
 static CFeeRate blockMinFeeRate = CFeeRate(DEFAULT_BLOCK_MIN_TX_FEE);
 static const CScript COINBASE_OUTPUT_SCRIPT{CScript{} << "04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"_hex << OP_CHECKSIG};
 
+BOOST_FIXTURE_TEST_CASE(transaction_lookups_without_mempool, BasicTestingSetup)
+{
+    const node::NodeContext node;
+    const auto mining{Assert(interfaces::MakeMining(node, /*wait_loaded=*/false))};
+
+    const std::vector txids{Txid::FromUint256(uint256::ZERO), Txid::FromUint256(uint256::ONE)};
+    const auto tx_results{mining->getTransactionsByTxID(txids)};
+    BOOST_REQUIRE_EQUAL(tx_results.size(), txids.size());
+    for (auto& tx : tx_results) BOOST_CHECK(!tx);
+
+    const std::vector wtxids{Wtxid::FromUint256(uint256::ZERO), Wtxid::FromUint256(uint256::ONE)};
+    const auto wtx_results{mining->getTransactionsByWitnessID(wtxids)};
+    BOOST_REQUIRE_EQUAL(wtx_results.size(), wtxids.size());
+    for (auto& tx : wtx_results) BOOST_CHECK(!tx);
+}
+
 constexpr static struct {
     unsigned int extranonce;
     unsigned int nonce;
