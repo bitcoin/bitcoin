@@ -1151,7 +1151,7 @@ static RPCMethod decodepsbt()
             UniValue keypath(UniValue::VOBJ);
             keypath.pushKV("xpub", EncodeBase58Check(ser_xpub));
             keypath.pushKV("master_fingerprint", HexStr(xpub_pair.first.fingerprint));
-            keypath.pushKV("path", WriteHDKeypath(xpub_pair.first.path));
+            keypath.pushKV("path", WriteHDKeypath(xpub_pair.first.path, BIP32_HARDENED_CHAR));
             global_xpubs.push_back(std::move(keypath));
         }
     }
@@ -1272,7 +1272,7 @@ static RPCMethod decodepsbt()
                 keypath.pushKV("pubkey", HexStr(entry.first));
 
                 keypath.pushKV("master_fingerprint", strprintf("%08x", ReadBE32(entry.second.fingerprint.data())));
-                keypath.pushKV("path", WriteHDKeypath(entry.second.path));
+                keypath.pushKV("path", WriteHDKeypath(entry.second.path, BIP32_HARDENED_CHAR));
                 keypaths.push_back(std::move(keypath));
             }
             in.pushKV("bip32_derivs", std::move(keypaths));
@@ -1389,7 +1389,7 @@ static RPCMethod decodepsbt()
                 UniValue path_obj(UniValue::VOBJ);
                 path_obj.pushKV("pubkey", HexStr(xonly));
                 path_obj.pushKV("master_fingerprint", strprintf("%08x", ReadBE32(origin.fingerprint.data())));
-                path_obj.pushKV("path", WriteHDKeypath(origin.path));
+                path_obj.pushKV("path", WriteHDKeypath(origin.path, BIP32_HARDENED_CHAR));
                 UniValue leaf_hashes_arr(UniValue::VARR);
                 for (const auto& leaf_hash : leaf_hashes) {
                     leaf_hashes_arr.push_back(HexStr(leaf_hash));
@@ -1508,7 +1508,7 @@ static RPCMethod decodepsbt()
                 UniValue keypath(UniValue::VOBJ);
                 keypath.pushKV("pubkey", HexStr(entry.first));
                 keypath.pushKV("master_fingerprint", strprintf("%08x", ReadBE32(entry.second.fingerprint.data())));
-                keypath.pushKV("path", WriteHDKeypath(entry.second.path));
+                keypath.pushKV("path", WriteHDKeypath(entry.second.path, BIP32_HARDENED_CHAR));
                 keypaths.push_back(std::move(keypath));
             }
             out.pushKV("bip32_derivs", std::move(keypaths));
@@ -1548,7 +1548,7 @@ static RPCMethod decodepsbt()
                 UniValue path_obj(UniValue::VOBJ);
                 path_obj.pushKV("pubkey", HexStr(xonly));
                 path_obj.pushKV("master_fingerprint", strprintf("%08x", ReadBE32(origin.fingerprint.data())));
-                path_obj.pushKV("path", WriteHDKeypath(origin.path));
+                path_obj.pushKV("path", WriteHDKeypath(origin.path, BIP32_HARDENED_CHAR));
                 UniValue leaf_hashes_arr(UniValue::VARR);
                 for (const auto& leaf_hash : leaf_hashes) {
                     leaf_hashes_arr.push_back(HexStr(leaf_hash));
