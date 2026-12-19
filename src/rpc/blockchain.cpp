@@ -562,6 +562,12 @@ static RPCMethod getblockfrompeer()
         {
             {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The block hash to try to fetch"},
             {"peer_id", RPCArg::Type::NUM, RPCArg::Optional::NO, "The peer to fetch it from (see getpeerinfo for peer IDs)"},
+            {"options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "",
+                {
+                    {"retry", RPCArg::Type::BOOL, RPCArg::Default{false},
+                        "If the peer disconnects before delivering the block, retry with a full peer whose known chain includes the block."},
+                },
+                RPCArgOptions{.oneline_description="options"}},
         },
         RPCResult{RPCResult::Type::OBJ, "", /*optional=*/false, "", {}},
         RPCExamples{
@@ -576,6 +582,8 @@ static RPCMethod getblockfrompeer()
 
     const uint256& block_hash{ParseHashV(request.params[0], "blockhash")};
     const NodeId peer_id{request.params[1].getInt<int64_t>()};
+    const UniValue& retry{request.params[2].find_value("retry")};
+    const bool retry_on_disconnect{!retry.isNull() && retry.get_bool()};
 
     const CBlockIndex* const index = WITH_LOCK(cs_main, return chainman.m_blockman.LookupBlockIndex(block_hash););
 
@@ -594,7 +602,7 @@ static RPCMethod getblockfrompeer()
         throw JSONRPCError(RPC_MISC_ERROR, "Block already downloaded");
     }
 
-    if (const auto res{peerman.FetchBlock(peer_id, *index)}; !res) {
+    if (const auto res{peerman.FetchBlock(peer_id, *index, retry_on_disconnect)}; !res) {
         throw JSONRPCError(RPC_MISC_ERROR, res.error());
     }
     return UniValue::VOBJ;
