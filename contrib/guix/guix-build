@@ -286,7 +286,13 @@ mkdir -p "$OUTDIR_BASE"
 # Download the depends sources now as we won't have internet access in the build
 # container
 for host in $HOSTS; do
-    make -C "${PWD}/depends" -j"$JOBS" download-"$(host_to_commonname "$host")" ${V:+V=1} ${SOURCES_PATH:+SOURCES_PATH="$SOURCES_PATH"}
+    if [ "$host" = aarch64-w64-mingw32 ]; then
+        make -C "${PWD}/depends" -j"$JOBS" HOST="$host" \
+            NO_QT=1 NO_WALLET=1 NO_ZMQ=1 NO_IPC=1 \
+            ${V:+V=1} ${SOURCES_PATH:+SOURCES_PATH="$SOURCES_PATH"} download-one
+    else
+        make -C "${PWD}/depends" -j"$JOBS" download-"$(host_to_commonname "$host")" ${V:+V=1} ${SOURCES_PATH:+SOURCES_PATH="$SOURCES_PATH"}
+    fi
 done
 
 
@@ -330,6 +336,7 @@ for host in $HOSTS; do
         package_path="${VERSION_BASE}/guix-package-path"
         mkdir -p "$package_path"
         ln -sfn "${PWD}/contrib/guix/toolchains.scm" "${package_path}/toolchains.scm"
+        ln -sfn "${PWD}/contrib/guix/llvm-mingw.scm" "${package_path}/llvm-mingw.scm"
 
 cat << EOF
 INFO: Building ${VERSION:?not set} for platform triple ${HOST:?not set}:
@@ -481,10 +488,12 @@ EOF
                                     "${shell_opts[@]}" \
                                     bash -c "cd /bitcoin && bash contrib/guix/libexec/build_win.sh"
 
-            time-machine shell --manifest="${PWD}/contrib/guix/manifest_gui.scm" \
-                                    --root="$(profiledir_for_host "${HOST}"_gui)" \
-                                    "${shell_opts[@]}" \
-                                    bash -c "cd /bitcoin && bash contrib/guix/libexec/build_win_gui.sh"
+            if [ "$HOST" != aarch64-w64-mingw32 ]; then
+                time-machine shell --manifest="${PWD}/contrib/guix/manifest_gui.scm" \
+                                        --root="$(profiledir_for_host "${HOST}"_gui)" \
+                                        "${shell_opts[@]}" \
+                                        bash -c "cd /bitcoin && bash contrib/guix/libexec/build_win_gui.sh"
+            fi
             ;;
         esac
     )
