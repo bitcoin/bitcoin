@@ -151,6 +151,7 @@
 ["0 0","EQUAL", "P2SH,STRICTENC", "OK"],
 ["1 1 ADD", "2 EQUAL", "P2SH,STRICTENC", "OK"],
 ["1 1ADD", "2 EQUAL", "P2SH,STRICTENC", "OK"],
+["2", "DUP 1ADD 3 EQUALVERIFY 2 EQUAL", "P2SH,STRICTENC", "OK", "Incrementing a duplicate leaves the original stack item unchanged"],
 ["111 1SUB", "110 EQUAL", "P2SH,STRICTENC", "OK"],
 ["111 1 ADD 12 SUB", "100 EQUAL", "P2SH,STRICTENC", "OK"],
 ["0 ABS", "0 EQUAL", "P2SH,STRICTENC", "OK"],
