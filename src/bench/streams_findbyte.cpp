@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <vector>
 
 static void FindByte(benchmark::Bench& bench)
 {
@@ -24,9 +25,18 @@ static void FindByte(benchmark::Bench& bench)
     file.seek(0, SEEK_SET);
     BufferedFile bf{file, /*nBufSize=*/file_size + 1, /*nRewindIn=*/file_size};
 
-    bench.setup([&] { bf.SetPos(0); })
-        .run([&] { bf.FindByte(std::byte(1)); });
+    // Fill the buffer before copying it so even the first search needs no file reads
+    bf.SkipTo(file_size);
+    std::vector<BufferedFile> inputs(1024, bf);
+    bench.batch(inputs.size())
+        .setup([&] {
+            for (auto& input : inputs) assert(input.SetPos(0));
+        })
+        .run([&] {
+            for (auto& input : inputs) input.FindByte(std::byte{1});
+        });
 
+    for (const auto& input : inputs) assert(input.GetPos() == file_size - 1);
     assert(file.fclose() == 0);
 }
 

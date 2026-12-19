@@ -35,6 +35,8 @@ static void PrevectorDestructor(benchmark::Bench& bench)
         prevector<CScriptBase::STATIC_SIZE, T> t1;
         t0.resize(CScriptBase::STATIC_SIZE);
         t1.resize(CScriptBase::STATIC_SIZE + 1);
+        ankerl::nanobench::doNotOptimizeAway(t0.data());
+        ankerl::nanobench::doNotOptimizeAway(t1.data());
     });
 }
 
