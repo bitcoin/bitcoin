@@ -19,9 +19,12 @@
 #include <bitset>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <utility>
 #include <variant>
 #include <vector>
+
+struct Descriptor;
 
 namespace interfaces {
 class Chain;
@@ -439,18 +442,21 @@ class WalletTXO
 private:
     const CWalletTx& m_wtx;
     const CTxOut& m_output;
+    const std::shared_ptr<const Descriptor> m_desc;
 
 public:
-    WalletTXO(const CWalletTx& wtx, const CTxOut& output)
-    : m_wtx(wtx),
-    m_output(output)
+    WalletTXO(const CWalletTx& wtx, const CTxOut& output, std::shared_ptr<const Descriptor> desc)
+    : m_wtx(wtx), m_output(output), m_desc(std::move(desc))
     {
         Assume(std::ranges::find(wtx.GetTx()->vout, output) != wtx.GetTx()->vout.end());
+        Assert(m_desc);
     }
 
     const CWalletTx& GetWalletTx() const { return m_wtx; }
 
     const CTxOut& GetTxOut() const { return m_output; }
+
+    const Descriptor& GetDescriptor() const { return *m_desc; }
 };
 } // namespace wallet
 

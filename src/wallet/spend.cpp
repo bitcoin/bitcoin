@@ -90,16 +90,21 @@ static std::optional<int64_t> MaxInputWeight(const Descriptor& desc, const std::
     return {};
 }
 
+static int CalculateMaximumSignedInputSize(const Descriptor& desc, const COutPoint outpoint, bool can_grind_r, const CCoinControl* coin_control)
+{
+    if (const auto weight = MaxInputWeight(desc, CTxIn{outpoint}, coin_control, true, can_grind_r)) {
+        return static_cast<int>(GetVirtualTransactionSize(*weight, 0, 0));
+    }
+    return -1;
+}
+
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* provider, bool can_grind_r, const CCoinControl* coin_control)
 {
     if (!provider) return -1;
 
     if (const auto desc = InferDescriptor(txout.scriptPubKey, *provider)) {
-        if (const auto weight = MaxInputWeight(*desc, CTxIn{outpoint}, coin_control, true, can_grind_r)) {
-            return static_cast<int>(GetVirtualTransactionSize(*weight, 0, 0));
-        }
+        return CalculateMaximumSignedInputSize(*desc, outpoint, can_grind_r, coin_control);
     }
-
     return -1;
 }
 
@@ -445,7 +450,7 @@ CoinsResult AvailableCoins(const CWallet& wallet,
 
         std::unique_ptr<SigningProvider> provider = wallet.GetSolvingProvider(output.scriptPubKey);
 
-        int input_bytes = CalculateMaximumSignedInputSize(output, COutPoint(), provider.get(), can_grind_r, coinControl);
+        int input_bytes = CalculateMaximumSignedInputSize(txo.GetDescriptor(), COutPoint(), can_grind_r, coinControl);
         // Because CalculateMaximumSignedInputSize infers a solvable descriptor to get the satisfaction size,
         // it is safe to assume that this input is solvable if input_bytes is greater than -1.
         bool solvable = input_bytes > -1;
