@@ -153,9 +153,9 @@ RPCMethod importdescriptors()
                                     {"next_index", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "If a ranged descriptor is set to active, this specifies the next index to generate addresses from"},
                                     {"timestamp", RPCArg::Type::NUM, RPCArg::Optional::NO, "Time from which to start rescanning the blockchain for this descriptor, in " + UNIX_EPOCH_TIME + "\n"
                                         "Use the string \"now\" to substitute the current synced blockchain time.\n"
+                                        "Blocks up to 2 hours before the earliest timestamp of all descriptors being imported will be scanned as well as the mempool.\n"
                                         "\"now\" can be specified to bypass scanning, for outputs which are known to never have been used, and\n"
-                                        "0 can be specified to scan the entire blockchain. Blocks up to 2 hours before the earliest timestamp\n"
-                                        "of all descriptors being imported will be scanned as well as the mempool.",
+                                        "0 can be specified to scan the entire blockchain.",
                                         RPCArgOptions{.type_str={"timestamp | \"now\"", "integer / string"}}
                                     },
                                     {"internal", RPCArg::Type::BOOL, RPCArg::Default{false}, "Whether matching outputs should be treated as not incoming payments (e.g. change)"},

@@ -223,10 +223,9 @@ class AssumeutxoTest(BitcoinTestFramework):
         result = self.import_descriptor(n1, wallet_name, key, timestamp)
         assert_equal(result[0]['error']['code'], -1)
         assert_equal(result[0]['error']['message'], expected_rescan_error(timestamp))
-        now_timestamp = block_info["mediantime"]
-        result = self.import_descriptor(n1, wallet_name, get_generate_key(), "now")
+        result = self.import_descriptor(n1, wallet_name, get_generate_key(), 0)
         assert_equal(result[0]['error']['code'], -1)
-        assert_equal(result[0]['error']['message'], expected_rescan_error(now_timestamp))
+        assert_equal(result[0]['error']['message'], expected_rescan_error(0))
 
         self.log.info("Test that rescanning blocks from before the snapshot fails when blocks are not available from the background sync yet")
         w1 = n1.get_wallet_rpc(wallet_name)
