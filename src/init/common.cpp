@@ -86,7 +86,7 @@ util::Result<void> SetLoggingCategories(const ArgsManager& args)
     const auto last_negated = std::find_if(categories.rbegin(), categories.rend(),
                                            [](const std::string& cat) { return cat == "0" || cat == "none"; });
 
-    const auto categories_to_process = (last_negated == categories.rend()) ? categories : std::ranges::subrange(last_negated.base(), categories.end());
+    const auto categories_to_process = std::ranges::subrange(last_negated.base(), categories.end());
 
     for (const auto& cat : categories_to_process) {
         if (!LogInstance().EnableCategory(cat)) {
