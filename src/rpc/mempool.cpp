@@ -4,7 +4,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <rpc/mempool.h>
-#include <rpc/register.h> // IWYU pragma: associated
 
 #include <common/args.h>
 #include <consensus/amount.h>
@@ -16,17 +15,20 @@
 #include <netaddress.h>
 #include <netbase.h>
 #include <node/context.h>
+#include <node/mempool_accept.h>
 #include <node/mempool_persist.h>
 #include <node/mempool_persist_args.h>
 #include <node/transaction.h>
 #include <node/txorphanage.h>
 #include <node/types.h>
 #include <policy/feerate.h>
+#include <policy/mempool_accept_result.h>
 #include <policy/packages.h>
 #include <policy/policy.h>
 #include <policy/rbf.h>
 #include <primitives/transaction.h>
 #include <rpc/protocol.h>
+#include <rpc/register.h> // IWYU pragma: associated
 #include <rpc/request.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
@@ -396,7 +398,7 @@ static RPCMethod testmempoolaccept()
                 LOCK(::cs_main);
                 if (txns.size() > 1) return ProcessNewPackage(chainstate, mempool, txns, /*test_accept=*/true, /*client_maxfeerate=*/{});
                 return PackageMempoolAcceptResult(txns[0]->GetWitnessHash(),
-                                                  chainman.ProcessTransaction(txns[0], /*test_accept=*/true));
+                                                  node::ProcessTransaction(chainstate, &mempool, txns[0], /*test_accept=*/true));
             }();
 
             UniValue rpc_result(UniValue::VARR);
