@@ -3,15 +3,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit.
 
+#include <torcontrol.h>
+
 #include <boost/test/unit_test.hpp>
 
 #include <map>
 #include <string>
 #include <utility>
-
-
-std::pair<std::string, std::string> SplitTorReplyLine(const std::string& s);
-std::map<std::string, std::string> ParseTorReplyMapping(const std::string& s);
 
 
 BOOST_AUTO_TEST_SUITE(torcontrol_tests)
