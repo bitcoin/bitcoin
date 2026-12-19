@@ -89,6 +89,7 @@ WalletTx MakeWalletTx(CWallet& wallet, const CWalletTx& wtx)
     result.replaces_txid = wtx.m_replaces_txid;
     result.replaced_by_txid = wtx.m_replaced_by_txid;
     result.is_coinbase = wtx.IsCoinBase();
+    result.rbf_needs_sp_outputs = wtx.RBFNeedsSilentPayments();
     return result;
 }
 
@@ -301,14 +302,15 @@ public:
     util::Expected<BumpTransactionResult, WalletError> createBumpTransaction(const Txid& txid,
         const CCoinControl& coin_control) override
     {
-        std::vector<CTxOut> outputs; // just an empty list of new recipients for now
+        std::vector<std::pair<PaymentDestination, CAmount>> outputs; // just an empty list of new recipients for now
         return feebumper::CreateRateBumpTransaction(*m_wallet, txid, coin_control, /*require_mine=*/true, outputs);
     }
     bool signBumpTransaction(CMutableTransaction& mtx) override { return feebumper::SignTransaction(*m_wallet, mtx); }
     util::Expected<BumpCommitResult, WalletError> commitBumpTransaction(const Txid& txid,
-        CTransactionRef tx) override
+        CTransactionRef tx,
+        const std::vector<bip352::SilentPaymentsDestination>& sp_recipients) override
     {
-        return feebumper::CommitTransaction(*m_wallet, txid, std::move(tx));
+        return feebumper::CommitTransaction(*m_wallet, txid, std::move(tx), sp_recipients);
     }
     CTransactionRef getTx(const Txid& txid) override
     {

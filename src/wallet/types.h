@@ -16,6 +16,7 @@
 #ifndef BITCOIN_WALLET_TYPES_H
 #define BITCOIN_WALLET_TYPES_H
 
+#include <common/bip352.h>
 #include <consensus/amount.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
@@ -24,6 +25,7 @@
 
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace wallet {
 struct MinimumFeeRateResult {
@@ -68,6 +70,8 @@ struct BumpTransactionResult {
     CAmount new_fee;
     //! The bump transaction itself
     CMutableTransaction mtx;
+    //! The silent payments recipients the bump transaction pays to
+    std::vector<bip352::SilentPaymentsDestination> sp_recipients;
 };
 
 //! Committed bump transaction returned by feebumper::CommitTransaction
