@@ -3,6 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <hash.h>
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <script/script.h>
 #include <serialize.h>
 #include <streams.h>
 #include <test/util/common.h>
@@ -12,9 +15,14 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <ios>
 #include <limits>
+#include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(serialize_tests, BasicTestingSetup)
 
@@ -566,6 +574,112 @@ BOOST_AUTO_TEST_CASE(with_params_derived)
 
     BOOST_CHECK_EQUAL(stream.str(), "\x0F\x02xy"
                                     "0f\x02XY");
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(serialize_tests_block)
+
+using namespace util::hex_literals;
+
+static std::vector<std::byte> SerializeBlock(const CBlock& block, const TransactionSerParams& params)
+{
+    DataStream stream;
+    stream << params(block);
+    return {stream.begin(), stream.end()};
+}
+
+static void CheckStripped(const CBlock& block)
+{
+    const auto expected{SerializeBlock(block, TX_NO_WITNESS)};
+    auto data{SerializeBlock(block, TX_WITH_WITNESS)};
+    data.insert(data.end(), {std::byte{0xff}, std::byte{0x00}}); // Trailing bytes are ignored by the decoder and excluded by the strip
+    BOOST_CHECK(StripBlockWitness(std::move(data)) == expected);
+    BOOST_CHECK(StripBlockWitness(expected) == expected); // Legacy encodings pass through unchanged
+}
+
+BOOST_AUTO_TEST_CASE(strip_mixed_transactions)
+{
+    CBlock block;
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vout.resize(1);
+    tx.vin[0].scriptWitness = CScriptWitness{{std::vector<unsigned char>(32)}};
+    block.vtx.push_back(MakeTransactionRef(tx));
+    tx.vin[0].scriptWitness = {};
+    tx.nLockTime = 42;
+    block.vtx.push_back(MakeTransactionRef(tx));
+    tx.vin.resize(3);
+    tx.vin[0].scriptWitness = CScriptWitness{{{}, {1, 2, 3}}};
+    tx.vin[2].scriptWitness = CScriptWitness{{{}}}; // A nonempty stack containing an empty item is still witness data
+    block.vtx.push_back(MakeTransactionRef(tx));
+    block.vtx.push_back(block.vtx[1]);
+    block.vtx.push_back(MakeTransactionRef(CMutableTransaction{})); // Preserve the decoder's empty-transaction encoding, which consensus rejects
+    CheckStripped(block);
+}
+
+BOOST_AUTO_TEST_CASE(strip_compactsize_lengths)
+{
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vout.resize(1);
+    CBlock block;
+    for (auto size : {0, 1, 252, 253, 65535, 65536}) {
+        tx.vin[0].scriptSig.assign(size, 0x51);
+        tx.vout[0].scriptPubKey = tx.vin[0].scriptSig;
+        tx.vin[0].scriptWitness = CScriptWitness{{std::vector<unsigned char>(size, 0x42)}};
+        block.vtx = {MakeTransactionRef(tx)};
+        CheckStripped(block);
+    }
+    tx.vin[0].scriptSig.clear();
+    tx.vout[0].scriptPubKey.clear();
+    tx.vin[0].scriptWitness = CScriptWitness{{{0x42}}};
+    const auto small_tx{MakeTransactionRef(tx)};
+    for (auto count : {1, 252, 253}) {
+        tx.vin.resize(count);
+        tx.vout.resize(count);
+        tx.vin[0].scriptWitness = CScriptWitness{std::vector<std::vector<unsigned char>>(count)};
+        block.vtx = {MakeTransactionRef(tx)};
+        block.vtx.resize(count, small_tx);
+        CheckStripped(block);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(strip_invalid_encodings)
+{
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vout.resize(1);
+    tx.vin[0].scriptWitness = CScriptWitness{{{1, 2, 3}}};
+    CBlock block;
+    block.vtx = {MakeTransactionRef(tx)};
+    constexpr auto check_rejected{[](std::span<const std::byte> data, const char* reason) {
+        CBlock decoded;
+        BOOST_CHECK_EXCEPTION(SpanReader{data} >> TX_WITH_WITNESS(decoded), std::ios_base::failure, HasReason(reason));
+        BOOST_CHECK_EXCEPTION((void)StripBlockWitness({data.begin(), data.end()}), std::ios_base::failure, HasReason(reason));
+    }};
+    const auto valid{SerializeBlock(block, TX_WITH_WITNESS)};
+    for (size_t size{0}; size < valid.size(); ++size) check_rejected({valid.begin(), valid.begin() + size}, "end of data");
+
+    // Field offsets in `valid`, skipping the header, version and marker, prevout, nSequence and nValue
+    constexpr size_t TX_COUNT{80}, FLAG{TX_COUNT + 1 + 4 + 1}, VIN_COUNT{FLAG + 1}, SCRIPT_SIG{VIN_COUNT + 1 + 36},
+                     VOUT_COUNT{SCRIPT_SIG + 1 + 4}, SCRIPT_PUBKEY{VOUT_COUNT + 1 + 8}, STACK_SIZE{SCRIPT_PUBKEY + 1}, ITEM_SIZE{STACK_SIZE + 1};
+    for (uint8_t flag : {2, 3, 0xff}) {
+        auto data{valid};
+        data[FLAG] = std::byte{flag};
+        check_rejected(data, "Unknown transaction optional data");
+    }
+    auto empty_witness{valid};
+    empty_witness[STACK_SIZE] = std::byte{0};
+    check_rejected(empty_witness, "Superfluous witness record");
+
+    for (auto offset : {TX_COUNT, VIN_COUNT, SCRIPT_SIG, VOUT_COUNT, SCRIPT_PUBKEY, STACK_SIZE, ITEM_SIZE}) {
+        for (auto& [encoding, reason] : {std::pair{"fd0000"_hex_v, "non-canonical"}, std::pair{"fe01000002"_hex_v, "size too large"}}) {
+            auto data{valid};
+            data.insert(data.erase(data.begin() + offset), encoding.begin(), encoding.end());
+            check_rejected(data, reason);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

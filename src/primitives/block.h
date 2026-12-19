@@ -11,6 +11,7 @@
 #include <uint256.h>
 #include <util/time.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -108,6 +109,11 @@ public:
 
     std::string ToString() const;
 };
+
+/** Return the non-witness serialization of an owned block buffer, excluding trailing bytes.
+ * Throws std::ios_base::failure on invalid encoding.
+ */
+[[nodiscard]] std::vector<std::byte> StripBlockWitness(std::vector<std::byte> data);
 
 /** Describes a place in the block chain to another node such that if the
  * other node doesn't have the same branch, it can find a recent common trunk.

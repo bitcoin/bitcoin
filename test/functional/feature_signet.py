@@ -7,9 +7,17 @@
 from decimal import Decimal
 from os import path
 
+from test_framework.messages import (
+    CBlock,
+    CInv,
+    MSG_BLOCK,
+    from_binary,
+    msg_getdata,
+)
+from test_framework.p2p import P2PInterface, p2p_lock
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.signet import SIGNET_DEFAULT_CHALLENGE, message_start
-from test_framework.util import assert_equal, assert_raises_process_error
+from test_framework.util import assert_equal, assert_raises_process_error, util_xor
 
 signet_blocks = [
     '00000020f61eee3b63a380a477a063af32b2bbc97c9ff9f01f2c4225e973988108000000f575c83235984e7dc4afc1f30944c170462e84437ab6f2d52e16878a79e4678bd1914d5fae77031eccf4070001010000000001010000000000000000000000000000000000000000000000000000000000000000ffffffff025151feffffff0200f2052a010000001600149243f727dd5343293eb83174324019ec16c2630f0000000000000000776a24aa21a9ede2f61c3f71d1defd3fa999dfa36953755c690689799962b48bebd836974e8cf94c4fecc7daa2490047304402205e423a8754336ca99dbe16509b877ef1bf98d008836c725005b3c787c41ebe46022047246e4467ad7cc7f1ad98662afcaf14c115e0095a227c7b05c5182591c23e7e01000120000000000000000000000000000000000000000000000000000000000000000000000000',
@@ -105,6 +113,7 @@ class SignetBasicTest(BitcoinTestFramework):
         self.log.info("pregenerated signet blocks check (incompatible solution)")
 
         assert_equal(self.nodes[4].submitblock(signet_blocks[0]), 'bad-signet-blksig')
+        self.test_block_serving(self.nodes[2])
 
         def assert_node_datadir(node, expected_dirname):
             datadir = node.chain_path
@@ -139,6 +148,36 @@ class SignetBasicTest(BitcoinTestFramework):
         self.nodes[0].assert_start_raises_init_error(extra_args=["-signetchallenge=abc"], expected_msg="Error: -signetchallenge must be hex, not 'abc'.")
         self.nodes[0].assert_start_raises_init_error(extra_args=["-signetchallenge=abc"] * 2, expected_msg="Error: -signetchallenge cannot be multiple values.")
 
+
+    def test_block_serving(self, node):
+        self.log.info("Check that serving a Signet block from disk verifies its solution")
+        raw_block = bytes.fromhex(signet_blocks[0])  # Older than the most-recent-block cache
+        block = from_binary(CBlock, raw_block)
+        request = msg_getdata([CInv(MSG_BLOCK, block.hash_int)])
+        peer = node.add_p2p_connection(P2PInterface())
+        peer.send_and_ping(request)
+        with p2p_lock:
+            assert_equal(peer.last_message.pop("block").block.serialize(), block.serialize(with_witness=False))
+
+        with (node.blocks_path / "blk00000.dat").open("r+b") as block_file:
+            # The file starts with genesis and the first signed block.
+            disk_bytes = block_file.read(2000)
+            data = util_xor(disk_bytes, node.read_xor_key(), offset=0)
+            # Corrupt the coinbase's Signet solution marker while preserving the header and record size.
+            offset = data.index(raw_block) + raw_block.index(bytes.fromhex("ecc7daa2"))
+            original = disk_bytes[offset:offset + 1]
+            block_file.seek(offset)
+            block_file.write(bytes([original[0] ^ 1]))
+            block_file.flush()
+            try:
+                with node.assert_debug_log(["Errors in block solution"]):
+                    peer.send_without_ping(request)
+                    peer.wait_for_disconnect()
+                with p2p_lock:
+                    assert "block" not in peer.last_message
+            finally:
+                block_file.seek(offset)
+                block_file.write(original)
 
     def test_cli_signetchallenge_hint(self):
         if not self.is_cli_compiled():
