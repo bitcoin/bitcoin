@@ -40,6 +40,15 @@ void CheckDeprecatedWatchonlyOption(const CWallet& wallet, const UniValue& optio
         "To continue passing this deprecated no-op option, start the RPC server with `-deprecatedrpc=watchonly`.");
 }
 
+static std::optional<std::string> GetWalletNameFromJSONRPCRequest(const JSONRPCRequest& request)
+{
+    if (request.client.URI.starts_with(WALLET_ENDPOINT_BASE)) {
+        // wallet endpoint was used
+        return UrlDecode(std::string_view{request.client.URI}.substr(WALLET_ENDPOINT_BASE.size()));
+    }
+    return std::nullopt;
+}
+
 std::string EnsureUniqueWalletName(const JSONRPCRequest& request, std::optional<std::string_view> wallet_name)
 {
     if (auto endpoint_wallet{GetWalletNameFromJSONRPCRequest(request)}) {
@@ -58,15 +67,6 @@ std::string EnsureUniqueWalletName(const JSONRPCRequest& request, std::optional<
     }
 
     return std::string{*wallet_name};
-}
-
-std::optional<std::string> GetWalletNameFromJSONRPCRequest(const JSONRPCRequest& request)
-{
-    if (request.client.URI.starts_with(WALLET_ENDPOINT_BASE)) {
-        // wallet endpoint was used
-        return UrlDecode(std::string_view{request.client.URI}.substr(WALLET_ENDPOINT_BASE.size()));
-    }
-    return std::nullopt;
 }
 
 std::shared_ptr<CWallet> GetWalletForJSONRPCRequest(const JSONRPCRequest& request)
