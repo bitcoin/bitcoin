@@ -19,6 +19,7 @@ add_library(bitcoin_wallet STATIC EXCLUDE_FROM_ALL
   legacybdb.cpp
   load.cpp
   migration.cpp
+  pqsb.cpp
   receive.cpp
   rpc/addresses.cpp
   rpc/backup.cpp
