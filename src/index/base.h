@@ -100,6 +100,9 @@ private:
     /// could not roll back from. A later call commits when the chainstate has flushed far enough.
     void Commit();
 
+    /// Set the prune lock to the block's active-chain fork
+    void UpdatePruneLock(const CBlockIndex* block);
+
     /// Loop over disconnected blocks and call CustomRemove.
     bool Rewind(const CBlockIndex* current_tip, const CBlockIndex* new_tip);
 
@@ -135,7 +138,7 @@ protected:
 
     virtual DB& GetDB() const = 0;
 
-    /// Update the internal best block index as well as the prune lock.
+    /// Update the internal best block index
     void SetBestBlockIndex(const CBlockIndex* block);
 
 public:
