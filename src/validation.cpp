@@ -4424,6 +4424,9 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
 
     // TODO: deal better with return value and error conditions for duplicate
     // and unrequested blocks.
+    // NOTE: fAlreadyHave only means we have block data stored under this hash. The block hash
+    // does not commit to witnesses, so this also returns true for a block with a different
+    // witness than the one stored on disk.
     if (fAlreadyHave) return true;
     if (!fRequested) {  // If we didn't ask for it:
         if (pindex->nTx != 0) return true;    // This is a previously-processed block that was pruned
@@ -4497,6 +4500,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
 bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool min_pow_checked, bool* new_block)
 {
     AssertLockNotHeld(cs_main);
+    bool block_newly_written{false};
 
     {
         CBlockIndex *pindex = nullptr;
@@ -4515,7 +4519,8 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
         bool ret = CheckBlock(*block, state, GetConsensus());
         if (ret) {
             // Store to disk
-            ret = AcceptBlock(block, state, &pindex, force_processing, nullptr, new_block, min_pow_checked);
+            ret = AcceptBlock(block, state, &pindex, force_processing, nullptr, &block_newly_written, min_pow_checked);
+            if (new_block) *new_block = block_newly_written;
         }
         if (!ret) {
             if (m_options.signals) {
@@ -4529,7 +4534,8 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
     NotifyHeaderTip();
 
     BlockValidationState state; // Only used to report errors, not invalidity - ignore it
-    if (!ActiveChainstate().ActivateBestChain(state, block)) {
+    // Make sure to only pass the block through if we did write it ourselves.
+    if (!ActiveChainstate().ActivateBestChain(state, block_newly_written ? block : nullptr)) {
         LogError("%s: ActivateBestChain failed (%s)\n", __func__, state.ToString());
         return false;
     }
