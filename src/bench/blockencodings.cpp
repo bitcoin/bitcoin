@@ -47,10 +47,14 @@ private:
         block.nBits = 0x1d00ffff;
         block.nNonce = 2083236893;
         block.fChecked = false;
-        CMutableTransaction tx;
-        tx.vin.resize(1);
-        tx.vout.resize(1);
-        block.vtx.emplace_back(MakeTransactionRef(tx)); // dummy coinbase
+        block.vtx.emplace_back(MakeTransactionRef(CTransaction{
+            /*inputs=*/{
+                CTxIn{},
+            },
+            /*outputs=*/{
+                CTxOut{},
+            },
+        })); // dummy coinbase
         return block;
     }
 
@@ -84,12 +88,14 @@ static void BlockEncodingBench(benchmark::Bench& bench, size_t n_pool, size_t n_
     std::vector<CTransactionRef> refs;
     refs.reserve(n_pool + n_extra);
     for (size_t i = 0; i < n_pool + n_extra; ++i) {
-        CMutableTransaction tx = CMutableTransaction();
-        tx.vin.resize(1);
-        tx.vin[0].scriptSig = CScript() << sigspam;
-        tx.vin[0].scriptWitness = CScriptWitness{{{1}}};
-        tx.vout = {CTxOut{CAmount(i), CScript() << OP_1 << OP_EQUAL}};
-        refs.push_back(MakeTransactionRef(tx));
+        refs.push_back(MakeTransactionRef(CTransaction{
+            /*inputs=*/{
+                CTxIn{COutPoint{}, CScript() << sigspam, CTxIn::SEQUENCE_FINAL, CScriptWitness{{{1}}}},
+            },
+            /*outputs=*/{
+                CTxOut{CAmount(i), CScript() << OP_1 << OP_EQUAL},
+            },
+        }));
     }
 
     // ensure mempool ordering is different to memory ordering of transactions,

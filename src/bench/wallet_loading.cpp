@@ -7,7 +7,6 @@
 #include <consensus/amount.h>
 #include <outputtype.h>
 #include <primitives/transaction.h>
-#include <script/script.h>
 #include <test/util/setup_common.h>
 #include <util/check.h>
 #include <util/translation.h>
@@ -30,11 +29,16 @@
 namespace wallet{
 static void AddTx(CWallet& wallet)
 {
-    CMutableTransaction mtx;
-    mtx.vout.emplace_back(COIN, GetScriptForDestination(*Assert(wallet.GetNewDestination(OutputType::BECH32, ""))));
-    mtx.vin.emplace_back();
+    const CTransactionRef tx{MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{},
+        },
+        /*outputs=*/{
+            CTxOut{COIN, GetScriptForDestination(*Assert(wallet.GetNewDestination(OutputType::BECH32, "")))},
+        },
+    })};
 
-    wallet.AddToWallet(MakeTransactionRef(mtx), TxStateInactive{});
+    wallet.AddToWallet(tx, TxStateInactive{});
 }
 
 static void WalletLoadingDescriptors(benchmark::Bench& bench)
