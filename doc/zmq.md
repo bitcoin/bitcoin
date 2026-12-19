@@ -68,6 +68,12 @@ The socket type is PUB and the address must be a valid ZeroMQ socket
 address. The same address can be used in more than one notification.
 The same notification can be specified more than once.
 
+Equivalent addresses (for example `tcp://localhost:28332` and
+`tcp://127.0.0.1:28332`) share a single socket. If one configured address
+cannot be bound, only the notifier(s) using that address are disabled; the
+remaining notifiers stay active and are reported by `getzmqnotifications`.
+Failures are logged at startup.
+
 The option to set the PUB socket's outbound message high water mark
 (SNDHWM) may be set individually for each notification:
 

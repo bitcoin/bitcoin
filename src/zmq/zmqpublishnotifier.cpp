@@ -28,6 +28,8 @@
 #include <utility>
 #include <vector>
 
+// Notifiers keyed by canonical endpoint. Multiple notifiers with equivalent
+// addresses (e.g. tcp://localhost:1234 and tcp://127.0.0.1:1234) share a socket.
 static std::multimap<std::string, CZMQAbstractPublishNotifier*> mapPublishNotifiers;
 
 static const char *MSG_HASHBLOCK = "hashblock";
@@ -96,79 +98,90 @@ bool CZMQAbstractPublishNotifier::Initialize(void *pcontext)
 {
     assert(!psocket);
 
-    // check if address is being used by other publish notifier
-    std::multimap<std::string, CZMQAbstractPublishNotifier*>::iterator i = mapPublishNotifiers.find(address);
-
-    if (i==mapPublishNotifiers.end())
-    {
-        psocket = zmq_socket(pcontext, ZMQ_PUB);
-        if (!psocket)
-        {
-            zmqError("Failed to create socket");
-            return false;
-        }
-
-        LogDebug(BCLog::ZMQ, "Outbound message high water mark for %s at %s is %d\n", type, address, outbound_message_high_water_mark);
-
-        int rc = zmq_setsockopt(psocket, ZMQ_SNDHWM, &outbound_message_high_water_mark, sizeof(outbound_message_high_water_mark));
-        if (rc != 0)
-        {
-            zmqError("Failed to set outbound message high water mark");
-            zmq_close(psocket);
-            return false;
-        }
-
-        const int so_keepalive_option {1};
-        rc = zmq_setsockopt(psocket, ZMQ_TCP_KEEPALIVE, &so_keepalive_option, sizeof(so_keepalive_option));
-        if (rc != 0) {
-            zmqError("Failed to set SO_KEEPALIVE");
-            zmq_close(psocket);
-            return false;
-        }
-
-        // On some systems (e.g. OpenBSD) the ZMQ_IPV6 must not be enabled, if the address to bind isn't IPv6
-        const int enable_ipv6 { IsZMQAddressIPV6(address) ? 1 : 0};
-        rc = zmq_setsockopt(psocket, ZMQ_IPV6, &enable_ipv6, sizeof(enable_ipv6));
-        if (rc != 0) {
-            zmqError("Failed to set ZMQ_IPV6");
-            zmq_close(psocket);
-            return false;
-        }
-
-        rc = zmq_bind(psocket, address.c_str());
-        if (rc != 0)
-        {
-            zmqError("Failed to bind address");
-            zmq_close(psocket);
-            return false;
-        }
-
-        // register this notifier for the address, so it can be reused for other publish notifier
-        mapPublishNotifiers.insert(std::make_pair(address, this));
-        return true;
+    const std::optional<std::string> key{ZMQAddressKey(address)};
+    if (!key) {
+        LogError("Cannot parse ZMQ address '%s' for %s notifier\n", address, type);
+        return false;
     }
-    else
-    {
-        LogDebug(BCLog::ZMQ, "Reusing socket for address %s\n", address);
+    m_address_key = *key;
+
+    // Check if this endpoint is already being used by another publish notifier.
+    auto i = mapPublishNotifiers.find(m_address_key);
+    if (i != mapPublishNotifiers.end()) {
+        LogDebug(BCLog::ZMQ, "Reusing socket for address %s (key %s)\n", address, m_address_key);
         LogDebug(BCLog::ZMQ, "Outbound message high water mark for %s at %s is %d\n", type, address, outbound_message_high_water_mark);
 
         psocket = i->second->psocket;
-        mapPublishNotifiers.insert(std::make_pair(address, this));
-
+        mapPublishNotifiers.insert(std::make_pair(m_address_key, this));
         return true;
     }
+
+    psocket = zmq_socket(pcontext, ZMQ_PUB);
+    if (!psocket)
+    {
+        zmqError("Failed to create socket");
+        LogError("Failed to create ZMQ socket for %s notifier at %s\n", type, address);
+        return false;
+    }
+
+    LogDebug(BCLog::ZMQ, "Outbound message high water mark for %s at %s is %d\n", type, address, outbound_message_high_water_mark);
+
+    int rc = zmq_setsockopt(psocket, ZMQ_SNDHWM, &outbound_message_high_water_mark, sizeof(outbound_message_high_water_mark));
+    if (rc != 0)
+    {
+        zmqError("Failed to set outbound message high water mark");
+        LogError("Failed to set outbound message high water mark for %s notifier at %s\n", type, address);
+        zmq_close(psocket);
+        psocket = nullptr;
+        return false;
+    }
+
+    const int so_keepalive_option {1};
+    rc = zmq_setsockopt(psocket, ZMQ_TCP_KEEPALIVE, &so_keepalive_option, sizeof(so_keepalive_option));
+    if (rc != 0) {
+        zmqError("Failed to set SO_KEEPALIVE");
+        LogError("Failed to set SO_KEEPALIVE for %s notifier at %s\n", type, address);
+        zmq_close(psocket);
+        psocket = nullptr;
+        return false;
+    }
+
+    // On some systems (e.g. OpenBSD) the ZMQ_IPV6 must not be enabled, if the address to bind isn't IPv6
+    const int enable_ipv6 { IsZMQAddressIPV6(address) ? 1 : 0};
+    rc = zmq_setsockopt(psocket, ZMQ_IPV6, &enable_ipv6, sizeof(enable_ipv6));
+    if (rc != 0) {
+        zmqError("Failed to set ZMQ_IPV6");
+        LogError("Failed to set ZMQ_IPV6 for %s notifier at %s\n", type, address);
+        zmq_close(psocket);
+        psocket = nullptr;
+        return false;
+    }
+
+    rc = zmq_bind(psocket, address.c_str());
+    if (rc != 0)
+    {
+        zmqError("Failed to bind address");
+        LogError("Failed to bind ZMQ address %s for %s notifier: %s\n", address, type, zmq_strerror(errno));
+        zmq_close(psocket);
+        psocket = nullptr;
+        return false;
+    }
+
+    // Register this notifier for the endpoint, so it can be reused for other publish notifiers.
+    mapPublishNotifiers.insert(std::make_pair(m_address_key, this));
+    return true;
 }
 
 void CZMQAbstractPublishNotifier::Shutdown()
 {
-    // Early return if Initialize was not called
+    // Early return if Initialize was not called or failed
     if (!psocket) return;
 
-    int count = mapPublishNotifiers.count(address);
+    int count = mapPublishNotifiers.count(m_address_key);
 
     // remove this notifier from the list of publishers using this address
     typedef std::multimap<std::string, CZMQAbstractPublishNotifier*>::iterator iterator;
-    std::pair<iterator, iterator> iterpair = mapPublishNotifiers.equal_range(address);
+    std::pair<iterator, iterator> iterpair = mapPublishNotifiers.equal_range(m_address_key);
 
     for (iterator it = iterpair.first; it != iterpair.second; ++it)
     {
