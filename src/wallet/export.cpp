@@ -90,10 +90,11 @@ util::Result<std::string> ExportWatchOnlyWallet(const CWallet& wallet, const fs:
 
         // Parse the descriptors and add them to the new wallet
         for (const WalletDescInfo& desc_info : *Assert(exported)) {
-            // Parse the descriptor
+            // Parse the descriptor using legacy 33-byte key comparison so wallets with
+            // pre-existing Tapscript parity-twin descriptors can still be exported.
             FlatSigningProvider dummy_keys;
             std::string dummy_err;
-            std::vector<std::unique_ptr<Descriptor>> descs = Parse(desc_info.descriptor, dummy_keys, dummy_err, /*require_checksum=*/true);
+            std::vector<std::unique_ptr<Descriptor>> descs = Parse(desc_info.descriptor, dummy_keys, dummy_err, /*require_checksum=*/true, /*compare_xonly_keys=*/false);
             CHECK_NONFATAL(descs.size() == 1); // All of our descriptors should be valid, and not multipath
             CHECK_NONFATAL(dummy_keys.keys.size() == 0); // No private keys should be present in our exported descriptors
 
