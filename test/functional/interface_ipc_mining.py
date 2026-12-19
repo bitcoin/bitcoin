@@ -31,6 +31,7 @@ from test_framework.messages import (
     from_hex,
     msg_headers,
     ser_uint256,
+    uint256_from_compact,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -46,6 +47,7 @@ from test_framework.ipc_util import (
     assert_create_new_block_fails,
     destroying,
     load_capnp_modules,
+    make_capnp_init_ctx,
     make_mining_ctx,
     mining_create_block_template,
     mining_get_block,
@@ -547,7 +549,12 @@ class IPCMiningTest(BitcoinTestFramework):
         self.log.info("Running coinbase construction and submission test")
 
         async def async_routine():
-            ctx, mining = await make_mining_ctx(self)
+            ctx, init = await make_capnp_init_ctx(self)
+            mining = init.makeMining(ctx).result
+            # Second worker context on the same connection to exercise
+            # concurrent calls on the same BlockTemplate.
+            ctx_worker2 = self.capnp_modules['proxy'].Context()
+            ctx_worker2.thread = init.construct().threadMap.makeThread("pythread2").result
             # Node 0 drives the checkBlock() and submitSolution() checks. Node
             # 2 has a separate IPC interface and starts synced through node 1,
             # so it can be isolated below to test submitBlock() without
@@ -556,6 +563,8 @@ class IPCMiningTest(BitcoinTestFramework):
 
             current_block_height = self.nodes[0].getchaintips()[0]["height"]
             check_opts = self.capnp_modules['mining'].BlockCheckOptions()
+            check_opts_no_pow = self.capnp_modules['mining'].BlockCheckOptions(checkPow=False)
+            check_opts_no_pow_no_merkle = self.capnp_modules['mining'].BlockCheckOptions(checkMerkleRoot=False, checkPow=False)
 
             # Send a real transaction so the template includes it.
             self.miniwallet.send_self_transfer(fee_rate=10, from_node=self.nodes[0])
@@ -573,6 +582,57 @@ class IPCMiningTest(BitcoinTestFramework):
                 # lets node 2 accept/reject complete blocks independently.
                 self.disconnect_nodes(1, 2)
 
+                self.log.debug("checkSolution should not mutate the template's block")
+                remote_block_before_check = await mining_get_block(template, ctx)
+
+                self.log.debug("checkSolution should reject an empty coinbase")
+                check = await template.checkSolution(ctx, version=0, timestamp=0, nonce=0, coinbase=b"", options=check_opts_no_pow)
+                assert_equal(check.result, False)
+                assert_equal(check.reason, "")
+                assert_equal(check.debug, "")
+
+                self.log.debug("checkSolution should reject a coinbase that can't be deserialized")
+                await assert_capnp_raises(lambda: template.checkSolution(ctx, version=0, timestamp=0, nonce=0, coinbase=b"\x00", options=check_opts_no_pow),
+                                          "remote exception: std::exception: SpanReader::read(): end of data:")
+
+                # Pick a nonce that fails proof-of-work so the checkPow=False
+                # success assertions prove the node honored checkPow=False.
+                bad_pow_block = deepcopy(block)
+                target = uint256_from_compact(bad_pow_block.nBits)
+                while bad_pow_block.hash_int <= target:
+                    bad_pow_block.nNonce += 1
+
+                self.log.debug("checkSolution should validate an unsolved candidate with checkPow=False")
+                check = await template.checkSolution(ctx, bad_pow_block.nVersion, bad_pow_block.nTime, bad_pow_block.nNonce, coinbase.serialize(), check_opts_no_pow)
+                assert_equal(check.result, True)
+                assert_equal(check.reason, "")
+                assert_equal(check.debug, "")
+
+                check = await template.checkSolution(ctx, bad_pow_block.nVersion, bad_pow_block.nTime, bad_pow_block.nNonce, coinbase.serialize(), check_opts_no_pow_no_merkle)
+                assert_equal(check.result, True)
+                assert_equal(check.reason, "")
+                assert_equal(check.debug, "")
+
+                self.log.debug("checkSolution should reject that same candidate when checkPow=True")
+                check = await template.checkSolution(ctx, bad_pow_block.nVersion, bad_pow_block.nTime, bad_pow_block.nNonce, coinbase.serialize(), check_opts)
+                assert_equal(check.result, False)
+                assert_equal(check.reason, "high-hash")
+                assert_equal(check.debug, "proof of work failed")
+
+                self.log.debug("checkSolution should reject a coinbase with excessive reward")
+                bad_reward_coinbase = deepcopy(coinbase)
+                bad_reward_coinbase.vout[0].nValue = (await template.getCoinbaseTx(ctx)).result.blockRewardRemaining + 1
+                check = await template.checkSolution(ctx, bad_pow_block.nVersion, bad_pow_block.nTime, bad_pow_block.nNonce, bad_reward_coinbase.serialize(), check_opts_no_pow)
+                assert_equal(check.result, False)
+                assert_equal(check.reason, "bad-cb-amount")
+                assert check.debug.startswith("coinbase pays too much"), check.debug
+
+                self.log.debug("checkSolution should reject a coinbase missing witness")
+                check = await template.checkSolution(ctx, bad_pow_block.nVersion, bad_pow_block.nTime, bad_pow_block.nNonce, coinbase.serialize_without_witness(), check_opts_no_pow)
+                assert_equal(check.result, False)
+                assert_equal(check.reason, "bad-witness-nonce-size")
+                assert_equal(check.debug, "CheckWitnessMalleation : invalid witness reserved value size")
+
                 self.log.debug("submitSolution should reject an empty coinbase")
                 submitted = (await template.submitSolution(ctx, 0, 0, 0, b"")).result
                 assert_equal(submitted, False)
@@ -588,11 +648,29 @@ class IPCMiningTest(BitcoinTestFramework):
                 assert_equal(check.result, False)
                 assert_equal(check.reason, "bad-version(0x00000000)")
                 assert_equal(check.debug, "rejected nVersion=0x00000000 block")
-                self.log.debug("submitSolution should reject a bad-version block")
-                result = await template.submitSolution(ctx, block.nVersion, block.nTime, block.nNonce, coinbase.serialize())
+                self.log.debug("checkSolution should reject a bad-version block")
+                check = await template.checkSolution(ctx, block.nVersion, block.nTime, block.nNonce, coinbase.serialize(), check_opts)
+                assert_equal(check.result, False)
+                assert_equal(check.reason, "bad-version(0x00000000)")
+                assert_equal(check.debug, "rejected nVersion=0x00000000 block")
+                self.log.debug("Verify checkSolution() did not mutate the template's block")
+                remote_block_after_check = await mining_get_block(template, ctx)
+                assert_equal(remote_block_before_check.serialize().hex(), remote_block_after_check.serialize().hex())
+                self.log.debug("submitSolution should reject a bad-version block concurrently with checkSolution on another worker")
+                result, concurrent_check = await asyncio.gather(
+                    template.submitSolution(ctx, block.nVersion, block.nTime, block.nNonce, coinbase.serialize()),
+                    template.checkSolution(ctx_worker2, bad_pow_block.nVersion, bad_pow_block.nTime, bad_pow_block.nNonce, coinbase.serialize(), check_opts_no_pow),
+                )
                 assert_equal(result.result, False)
                 assert_equal(result.reason, "bad-version(0x00000000)")
                 assert_equal(result.debug, "rejected nVersion=0x00000000 block")
+                assert_equal(concurrent_check.result, True)
+                assert_equal(concurrent_check.reason, "")
+                assert_equal(concurrent_check.debug, "")
+                # Verify the template retained the rejected submission, not the preflight candidate.
+                remote_block_after_submit = await mining_get_block(template, ctx)
+                assert_equal(remote_block_after_submit.nVersion, block.nVersion)
+                assert_equal(remote_block_after_submit.nNonce, block.nNonce)
                 self.log.debug("submitBlock should reject a bad-version block")
                 await self.assert_submit_block(
                     mining2,
@@ -606,9 +684,13 @@ class IPCMiningTest(BitcoinTestFramework):
                 block.nVersion = original_version
                 block.solve()
 
-                self.log.debug("First call checkBlock()")
+                self.log.debug("First call checkBlock() and checkSolution()")
                 block_valid = (await mining.checkBlock(ctx, block.serialize(), check_opts)).result
                 assert_equal(block_valid, True)
+                check = await template.checkSolution(ctx, block.nVersion, block.nTime, block.nNonce, coinbase.serialize(), check_opts)
+                assert_equal(check.result, True)
+                assert_equal(check.reason, "")
+                assert_equal(check.debug, "")
 
                 # The remote template block will be mutated, capture the original:
                 remote_block_before = await mining_get_block(template, ctx)
@@ -687,6 +769,10 @@ class IPCMiningTest(BitcoinTestFramework):
                 self.log.debug("Submit a valid complete block before duplicate submitSolution")
                 await self.assert_submit_block(mining2, ctx2, duplicate_block, result=True)
                 self.nodes[2].waitforblockheight(current_block_height + 2)
+                self.log.debug("checkSolution should reject a stale template")
+                check = await template2.checkSolution(ctx2, duplicate_block.nVersion, duplicate_block.nTime, duplicate_block.nNonce, duplicate_coinbase.serialize(), check_opts_no_pow)
+                assert_equal(check.result, False)
+                assert_equal(check.reason, "inconclusive-not-best-prevblk")
                 self.log.debug("submitSolution should reject the duplicate block")
                 result = await template2.submitSolution(ctx2, duplicate_block.nVersion, duplicate_block.nTime, duplicate_block.nNonce, duplicate_coinbase.serialize())
                 assert_equal(result.result, False)

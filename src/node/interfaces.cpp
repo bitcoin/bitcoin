@@ -877,6 +877,15 @@ public:
     NodeContext& m_node;
 };
 
+bool CheckBlockValidity(ChainstateManager& chainman, const CBlock& block, const node::BlockCheckOptions& options, std::string& reason, std::string& debug)
+{
+    LOCK(chainman.GetMutex());
+    BlockValidationState state{TestBlockValidity(chainman.ActiveChainstate(), block, /*check_pow=*/options.check_pow, /*check_merkle_root=*/options.check_merkle_root)};
+    reason = state.GetRejectReason();
+    debug = state.GetDebugMessage();
+    return state.IsValid();
+}
+
 class BlockTemplateImpl : public BlockTemplate
 {
 public:
@@ -888,13 +897,15 @@ public:
     {
     }
 
-    CBlockHeader getBlockHeader() override
+    CBlockHeader getBlockHeader() override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
+        LOCK(m_block_mutex);
         return m_block_template->block;
     }
 
-    CBlock getBlock() override
+    CBlock getBlock() override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
+        LOCK(m_block_mutex);
         return m_block_template->block;
     }
 
@@ -913,16 +924,38 @@ public:
         return m_block_template->m_coinbase_tx;
     }
 
-    std::vector<uint256> getCoinbaseMerklePath() override
+    std::vector<uint256> getCoinbaseMerklePath() override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
+        LOCK(m_block_mutex);
         return TransactionMerklePath(m_block_template->block, 0);
     }
 
-    bool submitSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, std::string& reason, std::string& debug) override
+    bool submitSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, std::string& reason, std::string& debug) override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
     {
-        if (!coinbase) return false;
-        AddMerkleRootAndCoinbase(m_block_template->block, std::move(coinbase), version, timestamp, nonce);
-        return block_template_manager().SubmitBlock(std::make_shared<const CBlock>(m_block_template->block), reason, debug);
+        if (!coinbase) {
+            reason.clear();
+            debug.clear();
+            return false;
+        }
+        std::shared_ptr<const CBlock> block;
+        {
+            LOCK(m_block_mutex);
+            AddMerkleRootAndCoinbase(m_block_template->block, std::move(coinbase), version, timestamp, nonce);
+            block = std::make_shared<const CBlock>(m_block_template->block);
+        }
+        return block_template_manager().SubmitBlock(block, reason, debug);
+    }
+
+    bool checkSolution(uint32_t version, uint32_t timestamp, uint32_t nonce, CTransactionRef coinbase, const node::BlockCheckOptions& options, std::string& reason, std::string& debug) override EXCLUSIVE_LOCKS_REQUIRED(!m_block_mutex)
+    {
+        if (!coinbase) {
+            reason.clear();
+            debug.clear();
+            return false;
+        }
+        CBlock candidate{WITH_LOCK(m_block_mutex, return m_block_template->block)};
+        AddMerkleRootAndCoinbase(candidate, std::move(coinbase), version, timestamp, nonce);
+        return CheckBlockValidity(chainman(), candidate, options, reason, debug);
     }
 
     std::unique_ptr<BlockTemplate> waitNext(BlockWaitOptions options) override
@@ -942,9 +975,14 @@ public:
 
     const BlockCreateOptions m_create_options;
 
+    // Guards mutable fields of m_block_template->block modified by submitSolution().
+    // Other fields (vTxFees, vTxSigOpsCost, m_coinbase_tx, block.hashPrevBlock) are immutable.
+    // Must not be held across cs_main / SubmitBlock() / TestBlockValidity().
+    Mutex m_block_mutex;
     const util::NotNullUniquePtr<CBlockTemplate> m_block_template;
 
     bool m_interrupt_wait{false};
+    ChainstateManager& chainman() { return *Assert(m_node.chainman); }
     node::BlockTemplateManager& block_template_manager() { return *Assert(m_node.block_template_manager); }
     const NodeContext& m_node;
 };
@@ -1008,11 +1046,7 @@ public:
 
     bool checkBlock(const CBlock& block, const node::BlockCheckOptions& options, std::string& reason, std::string& debug) override
     {
-        LOCK(chainman().GetMutex());
-        BlockValidationState state{TestBlockValidity(chainman().ActiveChainstate(), block, /*check_pow=*/options.check_pow, /*check_merkle_root=*/options.check_merkle_root)};
-        reason = state.GetRejectReason();
-        debug = state.GetDebugMessage();
-        return state.IsValid();
+        return CheckBlockValidity(chainman(), block, options, reason, debug);
     }
 
     bool submitBlock(const CBlock& block_in, std::string& reason, std::string& debug) override
