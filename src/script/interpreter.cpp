@@ -1751,7 +1751,17 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(std::span<cons
     if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb)) {
         return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
     }
+
+    // Don't repeat identical signature checks. This caps the number of signature verifications to
+    // 999 per script execution. See comment in m_verified_sigs.
+    HashWriter entry_hasher{};
+    entry_hasher << sighash << pubkey << sig;
+    const uint256 entry{entry_hasher.GetSHA256()};
+    if (execdata.m_verified_sigs.contains(entry)) return true;
+
     if (!VerifySchnorrSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+    execdata.m_verified_sigs.insert(entry);
+
     return true;
 }
 
