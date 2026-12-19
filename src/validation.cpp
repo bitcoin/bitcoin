@@ -1841,12 +1841,14 @@ CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams)
 
 CoinsViews::CoinsViews(DBParams db_params, CoinsViewOptions options)
     : m_dbview{std::move(db_params), std::move(options)},
-      m_catcherview(&m_dbview) {}
+      m_catcherview(&m_dbview),
+      m_spentsview(&m_catcherview) {}
 
 void CoinsViews::InitCache(int32_t prevoutfetch_threads)
 {
     AssertLockHeld(::cs_main);
-    m_cacheview = std::make_unique<CCoinsViewCache>(&m_catcherview);
+    m_spentsview.Clear();
+    m_cacheview = std::make_unique<CCoinsViewCache>(&m_spentsview);
     auto thread_pool{util::MakeNotNullShared<ThreadPool>("prevout")};
     if (prevoutfetch_threads > 0) {
         thread_pool->Start(prevoutfetch_threads);
@@ -1929,6 +1931,18 @@ void Chainstate::InitCoinsCache(size_t cache_size_bytes)
     assert(m_coins_views != nullptr);
     m_coinstip_cache_size_bytes = cache_size_bytes;
     m_coins_views->InitCache(m_chainman.m_options.prevoutfetch_threads_num);
+    UpdateCompactSpents();
+}
+
+void Chainstate::UpdateCompactSpents()
+{
+    AssertLockHeld(::cs_main);
+    // Compact once spent map entries would occupy about 1/8 of the cache's
+    // maximum size, which includes unused mempool space (see
+    // GetCoinsCacheSizeState()). For the default dbcache this is ~1.3M entries.
+    const uint64_t max_size{m_coinstip_cache_size_bytes + uint64_t(m_mempool ? m_mempool->m_opts.max_size_bytes : 0)};
+    constexpr size_t approx_node_size{sizeof(memusage::unordered_node<CoinsCachePair>)};
+    CoinsTip().ConfigureCompactSpents(&m_coins_views->m_spentsview, std::max<size_t>(1, max_size / 8 / approx_node_size));
 }
 
 // Lock-free: depends on `m_cached_is_ibd`, which is latched by `UpdateIBDStatus()`.
@@ -2883,6 +2897,10 @@ bool Chainstate::FlushStateToDisk(
                 if (!CheckDiskSpace(m_chainman.m_options.datadir, 48 * 2 * 2 * CoinsTip().GetDirtyCount())) {
                     return FatalError(m_chainman.GetNotifications(), state, _("Disk space is too low!"));
                 }
+                if constexpr (G_ABORT_ON_FAILED_ASSUME) {
+                    // Debug builds: audit the coins cache before it's written.
+                    CoinsTip().SanityCheck();
+                }
                 // Flush the chainstate (which may refer to block index entries).
                 empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                 m_last_flushed_block = m_blockman.LookupBlockIndex(CoinsTip().GetBestBlock());
@@ -2957,7 +2975,7 @@ static void UpdateTipLog(
     AssertLockHeld(::cs_main);
 
     // Disable rate limiting as this may log frequently during IBD.
-    LogInfo(util::log::NO_RATE_LIMIT, "%s%s: new best=%s height=%d version=0x%08x log2_work=%f tx=%lu date='%s' progress=%f cache=%.1fMiB(%utxo)%s\n",
+    LogInfo(util::log::NO_RATE_LIMIT, "%s%s: new best=%s height=%d version=0x%08x log2_work=%f tx=%lu date='%s' progress=%f cache=%.1fMiB(%utxo) cache_used=%.1fMiB%s\n",
                    prefix, func_name,
                    tip->GetBlockHash().ToString(), tip->nHeight, tip->nVersion,
                    log(tip->nChainWork.getdouble()) / log(2.0), tip->m_chain_tx_count,
@@ -2965,6 +2983,7 @@ static void UpdateTipLog(
                    background_validation ? chainman.GetBackgroundVerificationProgress(*tip) : chainman.GuessVerificationProgress(tip),
                    coins_tip.DynamicMemoryUsage() / double(1_MiB),
                    coins_tip.GetCacheSize(),
+                   coins_tip.UsedMemoryUsage() / double(1_MiB),
                    !warning_messages.empty() ? strprintf(" warning='%s'", warning_messages) : "");
 }
 
@@ -5586,6 +5605,8 @@ bool Chainstate::ResizeCoinsCaches(size_t coinstip_size, size_t coinsdb_size)
         // Otherwise, flush state to disk and deallocate the in-memory coins map.
         ret = FlushStateToDisk(state, FlushStateMode::FORCE_FLUSH);
     }
+    // After the flush, so a lower threshold can't trigger a compaction it would discard.
+    UpdateCompactSpents();
     return ret;
 }
 
