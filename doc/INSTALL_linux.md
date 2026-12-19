@@ -26,4 +26,9 @@ On Fedora, run:
 sudo dnf install fontconfig freetype
 ```
 
+On openSUSE, run:
+```sh
+sudo zypper install libfontconfig1 libfreetype6
+```
+
 For other systems, please consult their documentation.
