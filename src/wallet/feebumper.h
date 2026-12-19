@@ -46,7 +46,7 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
 //! Sign the new transaction,
 //! @return false if the tx couldn't be found or if it was
 //! impossible to create the signature(s)
-bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx);
+[[nodiscard]] bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx);
 
 //! Commit the signed bumpfee transaction.
 //! @return a warning if the old transaction could not be marked as replaced.
