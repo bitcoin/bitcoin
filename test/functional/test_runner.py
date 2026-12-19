@@ -397,6 +397,7 @@ BASE_SCRIPTS = [
     'rpc_help.py',
     'feature_framework_testshell.py',
     'tool_rpcauth.py',
+    'tool_gen_autocompletion.py',
     'p2p_handshake.py',
     'p2p_handshake.py --v2transport',
     'interface_ipc_cli.py',
