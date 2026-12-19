@@ -123,7 +123,8 @@ public:
     //! any blocks)
     virtual std::optional<int> getHeight() = 0;
 
-    //! Get block hash. Height must be valid or this function will abort.
+    //! Get block hash. Throws std::runtime_error if height is not in the
+    //! active chain.
     virtual uint256 getBlockHash(int height) = 0;
 
     //! Check that the block is available on disk (i.e. has not been
@@ -210,6 +211,7 @@ public:
                                       std::string& err_string) = 0;
 
     //! Calculate mempool ancestor and cluster counts for the given transaction.
+    //! All outputs are set to 0 if the transaction is not in the mempool.
     virtual void getTransactionAncestry(const Txid& txid, size_t& ancestors, size_t& cluster_count, size_t* ancestorsize = nullptr, CAmount* ancestorfees = nullptr) = 0;
 
     //! For each outpoint, calculate the fee-bumping cost to spend this outpoint at the specified
