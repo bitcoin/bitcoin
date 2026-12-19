@@ -66,7 +66,10 @@ bool CWalletTx::Update(CTransactionRef new_tx, const TxState& new_state, WalletB
     }
     const auto& [wtxid, tx] = *tx_pair;
 
-    if (new_state.index() != m_state.index()) {
+    const auto* cur_inactive = state<TxStateInactive>();
+    const auto* new_inactive = std::get_if<TxStateInactive>(&new_state);
+    if (new_state.index() != m_state.index() ||
+        (cur_inactive && new_inactive && cur_inactive->abandoned != new_inactive->abandoned)) {
         m_state = new_state;
         if (state<TxStateConfirmed>()) {
             m_canonical_wtxid = wtxid;
