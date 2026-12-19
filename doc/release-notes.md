@@ -1,9 +1,9 @@
-v30.6rc1 Release Notes
+v30.6 Release Notes
 ===================
 
-Bitcoin Core version v30.6rc1 is now available from:
+Bitcoin Core version v30.6 is now available from:
 
-  <https://bitcoincore.org/bin/bitcoin-core-30.6/test.rc1/>
+  <https://bitcoincore.org/bin/bitcoin-core-30.6/>
 
 This release includes various bug fixes and performance
 improvements, as well as updated translations.
@@ -68,6 +68,7 @@ Notable changes
 
 - #36869 refactor, memusage: Make fields of STL helper structs public
 - #37007 refactor: Add missing explicit instantiations of function templates
+- #37277 tracing: report ConnectBlock benchmark time in milliseconds
 
 Credits
 =======
@@ -80,6 +81,7 @@ Thanks to everyone who directly contributed to this release:
 - hebasto
 - jeanpablo
 - jurraca
+- Lőrinc
 - naturalflavo
 - Ryan Ofsky
 - Sebastian Falbesoner
