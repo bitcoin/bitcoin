@@ -20,20 +20,18 @@ BOOST_FIXTURE_TEST_SUITE(rbf_tests, BasicTestingSetup)
 static inline CTransactionRef make_tx(const std::vector<CTransactionRef>& inputs,
                                       const std::vector<CAmount>& output_values)
 {
-    CMutableTransaction tx = CMutableTransaction();
-    tx.vin.resize(inputs.size());
-    tx.vout.resize(output_values.size());
+    std::vector<CTxIn> vin;
+    vin.reserve(inputs.size());
     for (size_t i = 0; i < inputs.size(); ++i) {
-        tx.vin[i].prevout.hash = inputs[i]->GetHash();
-        tx.vin[i].prevout.n = 0;
         // Add a witness so wtxid != txid
-        tx.vin[i].scriptWitness = CScriptWitness{{std::vector<unsigned char>(i + 10)}};
+        vin.emplace_back(COutPoint{inputs[i]->GetHash(), 0}, CScript{}, CTxIn::SEQUENCE_FINAL, CScriptWitness{{std::vector<unsigned char>(i + 10)}});
     }
-    for (size_t i = 0; i < output_values.size(); ++i) {
-        tx.vout[i].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
-        tx.vout[i].nValue = output_values[i];
+    std::vector<CTxOut> vout;
+    vout.reserve(output_values.size());
+    for (const CAmount value : output_values) {
+        vout.emplace_back(value, CScript{} << OP_11 << OP_EQUAL);
     }
-    return MakeTransactionRef(tx);
+    return MakeTransactionRef(CTransaction{std::move(vin), std::move(vout)});
 }
 
 static CTransactionRef add_descendants(const CTransactionRef& tx, int32_t num_descendants, CTxMemPool& pool)
