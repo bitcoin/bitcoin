@@ -10,6 +10,8 @@
 #include <util/fs.h>
 
 #include <cstdint>
+#include <map>
+#include <string>
 
 class CChainParams;
 
@@ -26,6 +28,8 @@ struct BlockManagerOpts {
     bool use_xor{DEFAULT_XOR_BLOCKSDIR};
     uint64_t prune_target{0};
     bool fast_prune{false};
+    //! User prune locks to set on construction, as id and height of the earliest block to keep.
+    std::map<std::string, int> user_prune_locks{};
     const fs::path blocks_dir;
     Notifications& notifications;
     DBParams block_tree_db_params;
