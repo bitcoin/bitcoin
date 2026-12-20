@@ -8,7 +8,7 @@
 #include <tinyformat.h>
 #include <util/check.h>
 
-#include <boost/multi_index/detail/hash_index_iterator.hpp>
+#include <boost/multi_index/hashed_index.hpp>
 
 #include <algorithm>
 #include <cstddef>

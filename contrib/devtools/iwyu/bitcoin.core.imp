@@ -1,3 +1,8 @@
-# Nothing for now.
 [
+  # While IWYU ships mapping files for some Boost versions, it seems
+  # reasonable to maintain our own custom mappings for the following reasons:
+  #  1) Our mappings are much smaller.
+  #  2) No need for an upstream round trip when changes are needed.
+  # Boost.MultiIndex.
+  { "include": ["<boost/multi_index/detail/hash_index_iterator.hpp>", "private", "<boost/multi_index/hashed_index.hpp>", "public"] },
 ]
