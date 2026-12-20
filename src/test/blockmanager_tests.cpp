@@ -324,6 +324,28 @@ BOOST_FIXTURE_TEST_CASE(prune_lock_update_and_delete, TestingSetup)
     BOOST_CHECK(!blockman.DeletePruneLock("nonexistent"));
 }
 
+BOOST_FIXTURE_TEST_CASE(blockmanager_block_index_growth, TestingSetup)
+{
+    LOCK(::cs_main);
+    auto& blockman{m_node.chainman->m_blockman};
+    const auto hash{m_rng.rand256()};
+    auto* first{blockman.InsertBlockIndex(hash)};
+    BOOST_REQUIRE(first);
+    const auto* key{first->phashBlock};
+    const auto buckets{blockman.m_block_index.bucket_count()};
+    const auto* pool{blockman.m_block_index.get_allocator().resource()};
+    const auto chunks{pool->NumAllocatedChunks()};
+    for (int i{0}; i < 4096; ++i) {
+        blockman.InsertBlockIndex(m_rng.rand256());
+    }
+    BOOST_CHECK_GT(pool->NumAllocatedChunks(), chunks);
+    blockman.m_block_index.rehash(buckets + blockman.m_block_index.size() * 2);
+    BOOST_CHECK_EQUAL(blockman.LookupBlockIndex(hash), first);
+    BOOST_CHECK_EQUAL(blockman.InsertBlockIndex(hash), first);
+    BOOST_CHECK_EQUAL(first->phashBlock, key);
+    BOOST_CHECK_EQUAL(first->GetBlockHash(), hash);
+}
+
 BOOST_FIXTURE_TEST_CASE(blockmanager_add_to_block_index_best_header, TestingSetup)
 {
     LOCK(::cs_main);

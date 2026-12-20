@@ -16,6 +16,7 @@
 #include <primitives/block.h>
 #include <serialize.h>
 #include <streams.h>
+#include <support/allocators/pool.h>
 #include <sync.h>
 #include <uint256.h>
 #include <util/byte_units.h>
@@ -133,7 +134,11 @@ inline constexpr uint64_t UNDO_DATA_DISK_OVERHEAD{STORAGE_HEADER_BYTES + uint256
 // we ever switch to another associative container, we need to either use a
 // container that has stable addressing (true of all std associative
 // containers), or make the key a `std::unique_ptr<CBlockIndex>`
-using BlockMap = std::unordered_map<uint256, CBlockIndex, BlockHasher>;
+// As in CCoinsMap, allow room for the implementation-specific node links
+// and cached hash. Allocations larger than a pool block use the heap.
+using BlockMapEntry = std::pair<const uint256, CBlockIndex>;
+using BlockMap = std::unordered_map<uint256, CBlockIndex, BlockHasher, std::equal_to<uint256>,
+                                    PoolAllocator<BlockMapEntry, sizeof(BlockMapEntry) + 4 * sizeof(void*)>>;
 
 struct CBlockIndexWorkComparator {
     bool operator()(const CBlockIndex* pa, const CBlockIndex* pb) const;
@@ -304,6 +309,9 @@ private:
     const FlatFileSeq m_block_file_seq;
     const FlatFileSeq m_undo_file_seq;
 
+    // Must outlive the block index and all nodes allocated from it.
+    BlockMap::allocator_type::ResourceType m_block_index_resource;
+
 protected:
     std::vector<CBlockFileInfo> m_blockfile_info;
 
@@ -330,7 +338,7 @@ public:
      */
     std::atomic_bool m_blockfiles_indexed{true};
 
-    BlockMap m_block_index GUARDED_BY(cs_main);
+    BlockMap m_block_index GUARDED_BY(cs_main){&m_block_index_resource};
 
     /**
      * The height of the base block of an assumeutxo snapshot, if one is in use.
