@@ -2440,12 +2440,6 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     // ********************************************************* Step 13: finished
 
-    // At this point, the RPC is "started", but still in warmup, which means it
-    // cannot yet be called. Before we make it callable, we need to make sure
-    // that the RPC's view of the best block is valid and consistent with
-    // ChainstateManager's active tip.
-    SetRPCWarmupFinished();
-
     uiInterface.InitMessage(_("Done loading"));
 
     for (const auto& client : node.chain_clients) {
@@ -2458,6 +2452,13 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     }, DUMP_BANS_INTERVAL);
 
     if (node.peerman) node.peerman->StartScheduledTasks(scheduler);
+
+    // At this point, the RPC is "started", but still in warmup, which means it
+    // cannot yet be called. Before we make it callable, we need to make sure
+    // that the RPC's view of the best block is valid and consistent with
+    // ChainstateManager's active tip, and that all periodic tasks have been
+    // scheduled so that RPC calls (such as mockscheduler) can rely on them.
+    SetRPCWarmupFinished();
 
 #if HAVE_SYSTEM
     StartupNotify(args);
