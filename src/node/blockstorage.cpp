@@ -588,6 +588,9 @@ bool BlockManager::LoadBlockIndexDB(const std::optional<uint256>& snapshot_block
     {
         // Initialize the blockfile cursors.
         for (size_t i = 0; i < m_blockfile_info.size(); ++i) {
+            // Pruned files have no height information. Treating their zero height as
+            // historical would displace the normal cursor during snapshot validation.
+            if (m_blockfile_info[i].nSize == 0) continue;
             const auto last_height_in_file = m_blockfile_info[i].nHeightLast;
             m_blockfile_cursors[BlockfileTypeForHeight(last_height_in_file)] = {static_cast<int>(i), 0};
         }

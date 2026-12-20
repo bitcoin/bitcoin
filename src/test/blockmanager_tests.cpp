@@ -348,4 +348,36 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_add_to_block_index_best_header, TestingSetu
     BOOST_CHECK_EQUAL(best_header, first);
 }
 
+BOOST_AUTO_TEST_CASE(blockmanager_load_pruned_file_cursors)
+{
+    const auto params{CreateChainParams(ArgsManager{}, ChainType::REGTEST)};
+    KernelNotifications notifications{Assert(m_node.shutdown_request), m_node.exit_status, *Assert(m_node.warnings)};
+    const BlockManager::Options opts{
+        .chainparams = *params,
+        .prune_target = BlockManager::PRUNE_TARGET_MANUAL,
+        .blocks_dir = m_args.GetBlocksDirPath(),
+        .notifications = notifications,
+        .block_tree_db_params = {.path = {}, .cache_bytes = 0, .memory_only = true},
+    };
+    BlockManager blockman{*Assert(m_node.shutdown_signal), opts};
+    LOCK(::cs_main);
+    // Model a historical file followed by two post-snapshot files, the first
+    // of which has been pruned. Its empty record has no height information.
+    const auto base{params->AssumeutxoForHeight(110)};
+    BOOST_REQUIRE(base);
+    blockman.InsertBlockIndex(base->blockhash)->nHeight = base->height;
+    blockman.m_block_tree_db->WriteFlag("prunedblockfiles", true);
+    CBlockFileInfo historical, pruned, snapshot;
+    historical.AddBlock(/*nHeightIn=*/10, /*nTimeIn=*/1);
+    snapshot.AddBlock(/*nHeightIn=*/120, /*nTimeIn=*/1);
+    historical.nSize = snapshot.nSize = 100;
+    blockman.m_block_tree_db->WriteBatchSync({{0, &historical}, {1, &pruned}, {2, &snapshot}}, /*nLastFile=*/2, {});
+    BOOST_REQUIRE(blockman.LoadBlockIndexDB(base->blockhash));
+
+    const auto& block{params->GenesisBlock()};
+    BOOST_CHECK_EQUAL(blockman.WriteBlock(block, /*nHeight=*/11).nFile, 0);
+    BOOST_CHECK_EQUAL(blockman.WriteBlock(block, /*nHeight=*/121).nFile, 2);
+    BOOST_CHECK_EQUAL(blockman.GetBlockFileInfo(1)->nSize, 0U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
