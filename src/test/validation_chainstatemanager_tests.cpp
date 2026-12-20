@@ -11,6 +11,7 @@
 #include <node/utxo_snapshot.h>
 #include <random.h>
 #include <rpc/blockchain.h>
+#include <streams.h>
 #include <sync.h>
 #include <test/util/chainstate.h>
 #include <test/util/common.h>
@@ -20,6 +21,7 @@
 #include <test/util/validation.h>
 #include <uint256.h>
 #include <util/byte_units.h>
+#include <util/fs.h>
 #include <util/result.h>
 #include <util/vector.h>
 #include <validation.h>
@@ -465,6 +467,36 @@ struct SnapshotTestSetup : TestChain100Setup {
         return *Assert(m_node.chainman);
     }
 };
+
+//! Opening the snapshot database can fail before any coins are read.
+BOOST_FIXTURE_TEST_CASE(snapshot_db_open_failure, SnapshotTestSetup)
+{
+    mineBlocks(10); // Reach the regtest snapshot height.
+    auto& manager{*m_node.chainman};
+    const fs::path path{manager.m_options.datadir / "chainstate_snapshot"};
+    {
+        // A regular file prevents LevelDB from creating its directory.
+        AutoFile blocker{fsbridge::fopen(path, "wb")};
+        BOOST_REQUIRE(!blocker.IsNull());
+    }
+    {
+        LOCK(::cs_main);
+        Chainstate& active{manager.ActiveChainstate()};
+        const auto tip_cache{active.m_coinstip_cache_size_bytes};
+        const auto db_cache{active.m_coinsdb_cache_size_bytes};
+        const auto* tip{active.m_chain.Tip()};
+        const SnapshotMetadata metadata{manager.GetParams().MessageStart(), tip->GetBlockHash(), /*coins_count=*/0};
+        AutoFile unused{nullptr};
+        BOOST_CHECK_THROW((void)manager.ActivateSnapshot(unused, metadata, /*in_memory=*/false), fs::filesystem_error);
+        BOOST_CHECK_EQUAL(&manager.ActiveChainstate(), &active);
+        BOOST_CHECK_EQUAL(active.m_chain.Tip(), tip);
+        BOOST_CHECK_EQUAL(active.m_coinstip_cache_size_bytes, tip_cache);
+        BOOST_CHECK_EQUAL(active.m_coinsdb_cache_size_bytes, db_cache);
+    }
+    BOOST_REQUIRE(fs::is_regular_file(path));
+    BOOST_REQUIRE(fs::remove(path));
+    BOOST_CHECK(CreateAndActivateUTXOSnapshot(this));
+}
 
 //! Test basic snapshot activation.
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_activate_snapshot, SnapshotTestSetup)
