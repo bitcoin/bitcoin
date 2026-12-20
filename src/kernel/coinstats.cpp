@@ -13,6 +13,7 @@
 #include <script/script.h>
 #include <span.h>
 #include <streams.h>
+#include <support/allocators/pool.h>
 #include <sync.h>
 #include <txdb.h>
 #include <uint256.h>
@@ -22,6 +23,7 @@
 #include <validation.h>
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <utility>
@@ -72,6 +74,11 @@ void RemoveCoinHash(MuHash3072& muhash, const COutPoint& outpoint, const Coin& c
 
 static void ApplyCoinHash(std::nullptr_t, const COutPoint& outpoint, const Coin& coin) {}
 
+// Keep numeric output order for the serialized hash, but reuse map nodes
+// across transactions instead of allocating one for every coin scanned.
+using OutputEntry = std::pair<const uint32_t, Coin>;
+using OutputMap = std::map<uint32_t, Coin, std::less<uint32_t>, PoolAllocator<OutputEntry, sizeof(OutputEntry) + 4 * sizeof(void*)>>;
+
 //! Warning: be very careful when changing this! assumeutxo and UTXO snapshot
 //! validation commitments are reliant on the hash constructed by this
 //! function.
@@ -85,7 +92,7 @@ static void ApplyCoinHash(std::nullptr_t, const COutPoint& outpoint, const Coin&
 //! construction could cause a previously invalid (and potentially malicious)
 //! UTXO snapshot to be considered valid.
 template <typename T>
-static void ApplyHash(T& hash_obj, const Txid& hash, const std::map<uint32_t, Coin>& outputs)
+static void ApplyHash(T& hash_obj, const Txid& hash, const OutputMap& outputs)
 {
     for (auto it = outputs.begin(); it != outputs.end(); ++it) {
         COutPoint outpoint = COutPoint(hash, it->first);
@@ -94,7 +101,7 @@ static void ApplyHash(T& hash_obj, const Txid& hash, const std::map<uint32_t, Co
     }
 }
 
-static void ApplyStats(CCoinsStats& stats, const std::map<uint32_t, Coin>& outputs)
+static void ApplyStats(CCoinsStats& stats, const OutputMap& outputs)
 {
     assert(!outputs.empty());
     stats.nTransactions++;
@@ -121,7 +128,8 @@ static std::optional<CCoinsStats> ComputeUTXOStats(T hash_obj, const CCoinsViewD
     CCoinsStats stats{Assert(pindex)->nHeight, pindex->GetBlockHash()};
 
     Txid prevkey;
-    std::map<uint32_t, Coin> outputs;
+    OutputMap::allocator_type::ResourceType pool{16 * 1024};
+    OutputMap outputs{&pool};
     while (pcursor->Valid()) {
         if (interruption_point) interruption_point();
         COutPoint key;
