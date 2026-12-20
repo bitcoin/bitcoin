@@ -16,6 +16,7 @@
 #include <util/check.h>
 #include <util/log.h>
 #include <util/threadnames.h>
+#include <util/time.h>
 #include <util/vector.h>
 
 #include <chrono>
@@ -30,9 +31,6 @@ static constexpr uint8_t DB_BEST_BLOCK{'B'};
 static constexpr uint8_t DB_HEAD_BLOCKS{'H'};
 // Keys used in previous version that might still be found in the DB:
 static constexpr uint8_t DB_COINS{'c'};
-
-// Threshold for warning when writing this many dirty cache entries to disk.
-static constexpr size_t WARN_FLUSH_COINS_COUNT{10'000'000};
 
 bool CCoinsViewDB::NeedsUpgrade()
 {
@@ -152,7 +150,10 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block
         }
     }
 
-    if (dirty_count > WARN_FLUSH_COINS_COUNT) LogWarning("Flushing large (%d entries) UTXO set to disk, it may take several minutes", dirty_count);
+    const bool report{dirty_count > m_options.large_flush_threshold};
+    const auto start{report ? MockableSteadyClock::now() : MockableSteadyClock::time_point{}};
+    auto last_report{start};
+    if (report) LogWarning("Flushing large (%d entries) UTXO set to disk, it may take several minutes", dirty_count);
     LOG_TIME_MILLIS_WITH_CATEGORY(strprintf("write coins cache to disk (%d out of %d cached coins)",
         dirty_count, cursor.GetTotalCount()), BCLog::BENCH);
 
@@ -179,6 +180,14 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block
 
             m_db->WriteBatch(batch);
             batch.Clear();
+            // Only count successful batches. The final batch still has to commit the best block.
+            if (report && cursor.GetDirtyCount() != 0) {
+                const auto now{MockableSteadyClock::now()};
+                if (now - last_report >= 1min) {
+                    LogInfo("UTXO flush in progress: %u of %u changed entries written", dirty_count - cursor.GetDirtyCount(), dirty_count);
+                    last_report = now;
+                }
+            }
             if (m_options.simulate_crash_ratio) {
                 static FastRandomContext rng;
                 if (rng.randrange(m_options.simulate_crash_ratio) == 0) {
@@ -195,6 +204,10 @@ void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block
 
     LogDebug(BCLog::COINDB, "Writing final batch of %.2f MiB\n", batch.ApproximateSize() / double(1_MiB));
     m_db->WriteBatch(batch);
+    if (report) {
+        const auto elapsed{Ticks<std::chrono::milliseconds>(MockableSteadyClock::now() - start)};
+        LogInfo("UTXO flush completed: %u changed entries in %d ms", dirty_count, elapsed);
+    }
     LogDebug(BCLog::COINDB, "Committed %u changed transaction outputs (out of %u) to coin database...", (unsigned int)dirty_count, (unsigned int)count);
 }
 

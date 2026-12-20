@@ -8,9 +8,11 @@
 #include <streams.h>
 #include <test/util/coins.h>
 #include <test/util/common.h>
+#include <test/util/logging.h>
 #include <test/util/poolresourcetester.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
+#include <test/util/time.h>
 #include <txdb.h>
 #include <uint256.h>
 #include <undo.h>
@@ -1041,6 +1043,56 @@ BOOST_FIXTURE_TEST_CASE(ccoins_flush_behavior, FlushTest)
     for (const auto& view : caches) {
         TestFlushBehavior(view.get(), base, caches, /*do_erasing_flush=*/false);
         TestFlushBehavior(view.get(), base, caches, /*do_erasing_flush=*/true);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(coins_db_flush_progress, FlushTest)
+{
+    FakeSteadyClock clock;
+    for (const uint32_t count : {1U, 2U, 3U, 4U}) {
+        // Force a partial batch for each change so even tiny flushes exercise the interval.
+        CCoinsViewDB db{{.path = "test", .cache_bytes = 1_MiB, .memory_only = true},
+                        {.batch_write_bytes = 0, .large_flush_threshold = 2}};
+        CCoinsViewCache cache{&db};
+        const auto hash{m_rng.rand256()};
+        cache.SetBestBlock(hash);
+        const auto txid{Txid::FromUint256(m_rng.rand256())};
+        for (uint32_t n{0}; n < count; ++n) {
+            cache.AddCoin(COutPoint{txid, n}, MakeCoin(), /*possible_overwrite=*/false);
+        }
+
+        std::vector<std::string> messages;
+        {
+            // Advance the clock on the initial warning and subsequent reports,
+            // without sleeping or depending on debug logging being enabled.
+            const auto on_log = [&](const std::string* line) {
+                if (!line) return false;
+                if (line->find("Flushing large") != std::string::npos) clock += 1min;
+                const auto pos{line->find("UTXO flush ")};
+                if (pos != std::string::npos) {
+                    messages.push_back(line->substr(pos));
+                    if (line->find("in progress") != std::string::npos) clock += count == 3 ? 60s : 59s;
+                }
+                return false; // Keep collecting subsequent messages.
+            };
+            DebugLogHelper capture{"UTXO", on_log};
+            cache.Flush();
+        }
+        if (count <= 2) {
+            BOOST_CHECK(messages.empty());
+        } else if (count == 3) {
+            // No progress message with zero changes left before the final batch.
+            BOOST_REQUIRE_EQUAL(messages.size(), 3U);
+            BOOST_CHECK_EQUAL(messages[0], "UTXO flush in progress: 1 of 3 changed entries written\n");
+            BOOST_CHECK_EQUAL(messages[1], "UTXO flush in progress: 2 of 3 changed entries written\n");
+            BOOST_CHECK_EQUAL(messages[2], "UTXO flush completed: 3 changed entries in 180000 ms\n");
+        } else {
+            BOOST_REQUIRE_EQUAL(messages.size(), 2U);
+            BOOST_CHECK_EQUAL(messages[0], "UTXO flush in progress: 1 of 4 changed entries written\n");
+            BOOST_CHECK_EQUAL(messages[1], "UTXO flush completed: 4 changed entries in 119000 ms\n");
+        }
+        BOOST_CHECK_EQUAL(db.GetBestBlock(), hash);
+        BOOST_CHECK(db.GetHeadBlocks().empty());
     }
 }
 

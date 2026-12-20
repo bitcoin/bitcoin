@@ -30,6 +30,8 @@ struct CoinsViewOptions {
     uint64_t batch_write_bytes{DEFAULT_DB_CACHE_BATCH};
     //! If non-zero, randomly exit when the database is flushed with (1/ratio) probability.
     int simulate_crash_ratio{0};
+    //! Report progress when more than this many dirty entries are flushed.
+    size_t large_flush_threshold{10'000'000};
 };
 
 /** CCoinsView backed by the coin database (chainstate/) */
