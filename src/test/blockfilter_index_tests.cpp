@@ -219,8 +219,14 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, TestChain100Setup)
     BOOST_CHECK(filter_index.LookupFilterHashRange(0, tip, filter_hashes));
 
     assert(tip->nHeight >= 0);
-    BOOST_CHECK_EQUAL(filters.size(), tip->nHeight + 1U);
-    BOOST_CHECK_EQUAL(filter_hashes.size(), tip->nHeight + 1U);
+    BOOST_REQUIRE_EQUAL(filters.size(), tip->nHeight + 1U);
+    BOOST_REQUIRE_EQUAL(filter_hashes.size(), tip->nHeight + 1U);
+    // Connecting A, B, then A again puts non-adjacent records in the range.
+    for (const CBlockIndex* index{tip}; index; index = index->pprev) {
+        const auto height{index->nHeight};
+        BOOST_CHECK_EQUAL(filters[height].GetBlockHash(), index->GetBlockHash());
+        BOOST_CHECK_EQUAL(filters[height].GetHash(), filter_hashes[height]);
+    }
 
     filters.clear();
     filter_hashes.clear();

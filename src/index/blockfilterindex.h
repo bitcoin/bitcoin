@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
+class AutoFile;
 class BlockFilter;
 class CBlockIndex;
 enum class BlockFilterType : uint8_t;
@@ -45,7 +46,7 @@ private:
     FlatFilePos m_next_filter_pos;
     std::unique_ptr<FlatFileSeq> m_filter_fileseq;
 
-    bool ReadFilterFromDisk(const FlatFilePos& pos, const uint256& hash, BlockFilter& filter) const;
+    bool ReadFilterFromDisk(AutoFile& filein, const uint256& hash, BlockFilter& filter) const;
     uint64_t WriteFilterToDisk(FlatFilePos& pos, const BlockFilter& filter);
 
     Mutex m_cs_headers_cache;

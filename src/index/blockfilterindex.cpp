@@ -154,9 +154,8 @@ bool BlockFilterIndex::CustomCommit(CDBBatch& batch)
     return true;
 }
 
-bool BlockFilterIndex::ReadFilterFromDisk(const FlatFilePos& pos, const uint256& hash, BlockFilter& filter) const
+bool BlockFilterIndex::ReadFilterFromDisk(AutoFile& filein, const uint256& hash, BlockFilter& filter) const
 {
-    AutoFile filein{m_filter_fileseq->Open(pos, true)};
     if (filein.IsNull()) {
         return false;
     }
@@ -180,13 +179,16 @@ bool BlockFilterIndex::ReadFilterFromDisk(const FlatFilePos& pos, const uint256&
     return true;
 }
 
+static uint64_t FilterRecordSize(const BlockFilter& filter)
+{
+    return GetSerializeSize(filter.GetBlockHash()) + GetSerializeSize(filter.GetEncodedFilter());
+}
+
 uint64_t BlockFilterIndex::WriteFilterToDisk(FlatFilePos& pos, const BlockFilter& filter)
 {
     assert(filter.GetFilterType() == GetFilterType());
 
-    uint64_t data_size{
-        GetSerializeSize(filter.GetBlockHash()) +
-        GetSerializeSize(filter.GetEncodedFilter())};
+    const uint64_t data_size{FilterRecordSize(filter)};
 
     // If writing the filter would overflow the file, flush and move to the next one.
     if (pos.nPos + data_size > MAX_FLTR_FILE_SIZE) {
@@ -368,7 +370,8 @@ bool BlockFilterIndex::LookupFilter(const CBlockIndex* block_index, BlockFilter&
         return false;
     }
 
-    return ReadFilterFromDisk(entry.pos, entry.hash, filter_out);
+    AutoFile file{m_filter_fileseq->Open(entry.pos, /*read_only=*/true)};
+    return ReadFilterFromDisk(file, entry.hash, filter_out);
 }
 
 bool BlockFilterIndex::LookupFilterHeader(const CBlockIndex* block_index, uint256& header_out)
@@ -410,12 +413,17 @@ bool BlockFilterIndex::LookupFilterRange(int start_height, const CBlockIndex* st
     }
 
     filters_out.resize(entries.size());
-    auto filter_pos_it = filters_out.begin();
-    for (const auto& entry : entries) {
-        if (!ReadFilterFromDisk(entry.pos, entry.hash, *filter_pos_it)) {
-            return false;
+    std::optional<AutoFile> file;
+    FlatFilePos next;
+    for (size_t i{0}; i < entries.size(); ++i) {
+        const auto& entry{entries[i]};
+        // A reorg can leave gaps between consecutive heights in the same file.
+        if (!file || next != entry.pos) {
+            file.emplace(m_filter_fileseq->Open(entry.pos, /*read_only=*/true));
+            next = entry.pos;
         }
-        ++filter_pos_it;
+        if (!ReadFilterFromDisk(*file, entry.hash, filters_out[i])) return false;
+        next.nPos += FilterRecordSize(filters_out[i]);
     }
 
     return true;
