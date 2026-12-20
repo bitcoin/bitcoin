@@ -11,6 +11,7 @@
 #include <node/utxo_snapshot.h>
 #include <random.h>
 #include <rpc/blockchain.h>
+#include <streams.h>
 #include <sync.h>
 #include <test/util/chainstate.h>
 #include <test/util/common.h>
@@ -20,6 +21,7 @@
 #include <test/util/validation.h>
 #include <uint256.h>
 #include <util/byte_units.h>
+#include <util/fs.h>
 #include <util/result.h>
 #include <util/vector.h>
 #include <validation.h>
@@ -1019,6 +1021,47 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_args, BasicTestingSetup)
     BOOST_CHECK_EQUAL(get_valid_opts({"-prevoutfetchthreads=3"}).prevoutfetch_threads_num, 3);
     BOOST_CHECK_EQUAL(get_valid_opts({"-prevoutfetchthreads=100"}).prevoutfetch_threads_num, MAX_PREVOUTFETCH_THREADS);
     BOOST_CHECK(!get_opts({"-prevoutfetchthreads=-1"}));
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_export_buffer_boundary)
+{
+    // A single transaction spans the write buffer and leaves a partial tail.
+    auto& manager{*m_node.chainman};
+    auto& chainstate{manager.ActiveChainstate()};
+    constexpr uint32_t count{1200};
+    const Txid txid{Txid::FromUint256(m_rng.rand256())};
+    CScript script;
+    script << std::vector<unsigned char>(80, OP_1);
+    const Coin coin{CTxOut{1, script}, /*nHeightIn=*/0, /*fCoinBaseIn=*/false};
+    {
+        LOCK(::cs_main);
+        for (uint32_t i{0}; i < count; ++i) {
+            chainstate.CoinsTip().AddCoin(COutPoint{txid, i}, Coin{coin}, /*possible_overwrite=*/false);
+        }
+    }
+
+    const fs::path path{m_path_root / "buffered.dat"};
+    AutoFile out{fsbridge::fopen(path, "wb")};
+    BOOST_REQUIRE(!out.IsNull());
+    CreateUTXOSnapshot(m_node, chainstate, std::move(out), path, path);
+
+    BOOST_REQUIRE_GT(fs::file_size(path), 64U * 1024);
+    AutoFile in{fsbridge::fopen(path, "rb")};
+    BOOST_REQUIRE(!in.IsNull());
+    SnapshotMetadata metadata{manager.GetParams().MessageStart()};
+    Txid actual_txid;
+    in >> metadata >> actual_txid;
+    BOOST_REQUIRE_EQUAL(metadata.m_coins_count, count);
+    BOOST_REQUIRE(actual_txid == txid);
+    BOOST_REQUIRE_EQUAL(ReadCompactSize(in), count);
+    for (uint32_t i{0}; i < count; ++i) {
+        BOOST_REQUIRE_EQUAL(ReadCompactSize(in), i);
+        Coin actual;
+        in >> actual;
+        BOOST_CHECK(actual.out == coin.out && actual.nHeight == coin.nHeight && actual.fCoinBase == coin.fCoinBase);
+    }
+    BOOST_CHECK_THROW(in.ignore(1), std::ios_base::failure);
+    BOOST_CHECK(in.feof());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -3434,13 +3434,22 @@ UniValue WriteUTXOSnapshot(
     // (key.hash) and when we have them all (key.hash != last_hash) we write
     // them to file using the below lambda function.
     // See also https://github.com/bitcoin/bitcoin/issues/25675
-    auto write_coins_to_file = [&](AutoFile& afile, const Txid& last_hash, const std::vector<std::pair<uint32_t, Coin>>& coins, size_t& written_coins_count) {
-        afile << last_hash;
-        WriteCompactSize(afile, coins.size());
+    // Batch the many small writes. Drain explicitly so any write error
+    // propagates before the file is closed and the snapshot is published.
+    static constexpr size_t BUFFER_SIZE{64 * 1024};
+    DataStream buffer;
+    buffer.reserve(BUFFER_SIZE);
+    auto write_coins_to_file = [&] {
+        buffer << last_hash;
+        WriteCompactSize(buffer, coins.size());
         for (const auto& [n, coin] : coins) {
-            WriteCompactSize(afile, n);
-            afile << coin;
+            WriteCompactSize(buffer, n);
+            buffer << coin;
             ++written_coins_count;
+            if (buffer.size() >= BUFFER_SIZE) {
+                afile.write(buffer);
+                buffer.clear();
+            }
         }
     };
 
@@ -3451,7 +3460,7 @@ UniValue WriteUTXOSnapshot(
         ++iter;
         if (pcursor->GetKey(key) && pcursor->GetValue(coin)) {
             if (key.hash != last_hash) {
-                write_coins_to_file(afile, last_hash, coins, written_coins_count);
+                write_coins_to_file();
                 last_hash = key.hash;
                 coins.clear();
             }
@@ -3461,8 +3470,10 @@ UniValue WriteUTXOSnapshot(
     }
 
     if (!coins.empty()) {
-        write_coins_to_file(afile, last_hash, coins, written_coins_count);
+        write_coins_to_file();
     }
+
+    if (!buffer.empty()) afile.write(buffer);
 
     CHECK_NONFATAL(written_coins_count == maybe_stats->coins_count);
 
