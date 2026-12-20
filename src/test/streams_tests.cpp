@@ -765,6 +765,30 @@ BOOST_AUTO_TEST_CASE(buffered_writer_reader)
     }
     BOOST_REQUIRE_EQUAL(file.fclose(), 0);
 
+    // Skip the second value entirely from the buffer, across its boundary,
+    // or entirely from the underlying file. Check an initial skip too.
+    for (const size_t size : {0U, 2U, 4U, 8U}) {
+        AutoFile input{fsbridge::fopen(test_file, "rb")};
+        BufferedReader reader{std::move(input), size};
+        uint32_t value{0};
+        reader.ignore(0);
+        reader >> value;
+        BOOST_CHECK_EQUAL(value, v1);
+        reader.ignore(sizeof(v2));
+        reader.read(std::as_writable_bytes(std::span{&value, 1}));
+        BOOST_CHECK_EQUAL(value, v3);
+        BOOST_CHECK_THROW(reader.ignore(1), std::ios_base::failure);
+    }
+    {
+        AutoFile input{fsbridge::fopen(test_file, "rb")};
+        BufferedReader reader{std::move(input)};
+        reader.ignore(sizeof(v1));
+        uint32_t value{0};
+        reader >> value;
+        BOOST_CHECK_EQUAL(value, v2);
+        BOOST_CHECK_THROW(reader.ignore(sizeof(v3) + 1), std::ios_base::failure);
+    }
+
     // Read back and verify using BufferedReader
     {
         uint32_t _v1{0}, _v2{0}, _v3{0};

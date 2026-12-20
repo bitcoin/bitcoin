@@ -5896,12 +5896,15 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
     LogInfo("[snapshot] loading %d coins from snapshot %s", coins_left, base_blockhash.ToString());
     int64_t coins_processed{0};
 
+    // Keep the final end-of-file check on the same stream: there may be
+    // unread bytes in the buffer after the last coin.
+    BufferedReader reader{std::move(coins_file)};
     while (coins_left > 0) {
         try {
             Txid txid;
-            coins_file >> txid;
+            reader >> txid;
             size_t coins_per_txid{0};
-            coins_per_txid = ReadCompactSize(coins_file);
+            coins_per_txid = ReadCompactSize(reader);
 
             if (coins_per_txid > coins_left) {
                 return util::Error{Untranslated("Mismatch in coins count in snapshot metadata and actual snapshot data")};
@@ -5910,9 +5913,9 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
             for (size_t i = 0; i < coins_per_txid; i++) {
                 COutPoint outpoint;
                 Coin coin;
-                outpoint.n = static_cast<uint32_t>(ReadCompactSize(coins_file));
+                outpoint.n = static_cast<uint32_t>(ReadCompactSize(reader));
                 outpoint.hash = txid;
-                coins_file >> coin;
+                reader >> coin;
                 if (coin.nHeight > base_height ||
                     outpoint.n >= std::numeric_limits<decltype(outpoint.n)>::max() // Avoid integer wrap-around in coinstats.cpp:ApplyHash
                 ) {
@@ -5974,7 +5977,7 @@ util::Result<void> ChainstateManager::PopulateAndValidateSnapshot(
     bool out_of_coins{false};
     try {
         std::byte left_over_byte;
-        coins_file >> left_over_byte;
+        reader >> left_over_byte;
     } catch (const std::ios_base::failure&) {
         // We expect an exception since we should be out of coins.
         out_of_coins = true;

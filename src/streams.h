@@ -678,6 +678,13 @@ public:
         }
     }
 
+    void ignore(size_t n)
+    {
+        const auto buffered{std::min(n, m_buf.size() - m_buf_pos)};
+        m_buf_pos += buffered;
+        if (n > buffered) m_src.ignore(n - buffered);
+    }
+
     template <typename T>
     BufferedReader& operator>>(T&& obj)
     {
