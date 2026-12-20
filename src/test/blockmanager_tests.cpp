@@ -348,4 +348,32 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_add_to_block_index_best_header, TestingSetu
     BOOST_CHECK_EQUAL(best_header, first);
 }
 
+BOOST_FIXTURE_TEST_CASE(blockmanager_load_index_order, ChainTestingSetup)
+{
+    LOCK(::cs_main);
+    auto& blockman{m_node.chainman->m_blockman};
+    std::vector<CBlockIndex*> indices;
+    BOOST_REQUIRE(blockman.LoadBlockIndexDB(std::nullopt, indices));
+    BOOST_REQUIRE(indices.empty());
+
+    // Include a fork and insert the child before its parent.
+    auto* child{blockman.InsertBlockIndex(m_rng.rand256())};
+    auto* parent{blockman.InsertBlockIndex(m_rng.rand256())};
+    auto* sibling{blockman.InsertBlockIndex(m_rng.rand256())};
+    auto* root{blockman.InsertBlockIndex(m_rng.rand256())};
+    child->pprev = parent;
+    child->nHeight = 2;
+    parent->pprev = sibling->pprev = root;
+    parent->nHeight = sibling->nHeight = 1;
+    for (auto* index : {root, parent, sibling, child}) index->nBits = 0x1d00ffff;
+
+    BOOST_REQUIRE(blockman.LoadBlockIndexDB(std::nullopt, indices));
+    BOOST_REQUIRE_EQUAL(indices.size(), 4U);
+    BOOST_CHECK(indices.front() == root);
+    BOOST_CHECK((indices[1] == parent && indices[2] == sibling) || (indices[1] == sibling && indices[2] == parent));
+    BOOST_CHECK(indices.back() == child);
+    BOOST_CHECK(child->nChainWork > parent->nChainWork);
+    BOOST_CHECK(parent->nChainWork == sibling->nChainWork);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
