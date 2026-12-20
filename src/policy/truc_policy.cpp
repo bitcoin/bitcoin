@@ -8,8 +8,6 @@
 #include <tinyformat.h>
 #include <util/check.h>
 
-#include <boost/multi_index/hashed_index.hpp>
-
 #include <algorithm>
 #include <cstddef>
 #include <functional>

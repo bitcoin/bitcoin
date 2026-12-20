@@ -37,8 +37,6 @@
 #include <validation.h>
 #include <validationinterface.h>
 
-#include <boost/multi_index/hashed_index.hpp>
-
 #include <cstddef>
 #include <cstdint>
 #include <functional>

@@ -12,8 +12,6 @@
 #include <util/check.h>
 #include <util/feefrac.h>
 
-#include <boost/multi_index/hashed_index.hpp>
-
 #include <algorithm>
 #include <compare>
 #include <numeric>
