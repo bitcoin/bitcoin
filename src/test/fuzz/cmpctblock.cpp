@@ -6,9 +6,7 @@
 #include <blockencodings.h>
 #include <chain.h>
 #include <chainparams.h>
-#include <coins.h>
 #include <consensus/amount.h>
-#include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <net.h>
 #include <net_processing.h>
@@ -39,14 +37,13 @@
 #include <validation.h>
 #include <validationinterface.h>
 
-#include <boost/multi_index/detail/hash_index_iterator.hpp>
+#include <boost/multi_index/hashed_index.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iterator>
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>

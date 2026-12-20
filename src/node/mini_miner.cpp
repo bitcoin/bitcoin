@@ -4,19 +4,21 @@
 
 #include <node/mini_miner.h>
 
-#include <boost/multi_index/detail/hash_index_iterator.hpp>
-#include <boost/operators.hpp>
 #include <consensus/amount.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <sync.h>
 #include <txmempool.h>
-#include <uint256.h>
 #include <util/check.h>
+#include <util/feefrac.h>
+
+#include <boost/multi_index/hashed_index.hpp>
 
 #include <algorithm>
+#include <compare>
 #include <numeric>
 #include <ranges>
+#include <tuple>
 #include <utility>
 #include <vector>
 
