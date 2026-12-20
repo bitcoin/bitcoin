@@ -9,12 +9,10 @@
 #include <consensus/amount.h>
 #include <serialize.h>
 #include <util/feefrac.h>
-#include <util/fees.h>
 
-
+#include <concepts>
 #include <cstdint>
 #include <string>
-#include <type_traits>
 
 inline const std::string CURRENCY_UNIT = "BTC"; // One formatted unit
 inline const std::string CURRENCY_ATOM = "sat"; // One indivisible minimum value unit

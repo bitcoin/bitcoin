@@ -15,13 +15,16 @@
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/script.h>
+#include <script/script_error.h>
 #include <script/solver.h>
 #include <serialize.h>
 #include <tinyformat.h>
+#include <util/check.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <ranges>
+#include <span>
 #include <vector>
 
 CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
