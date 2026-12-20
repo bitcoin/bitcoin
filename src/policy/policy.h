@@ -56,6 +56,14 @@ inline constexpr unsigned int MAX_STANDARD_P2WSH_STACK_ITEMS{100};
 inline constexpr unsigned int MAX_STANDARD_P2WSH_STACK_ITEM_SIZE{80};
 /** The maximum size in bytes of each witness stack item in a standard BIP 342 script (Taproot, leaf version 0xc0) */
 inline constexpr unsigned int MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE{80};
+/** The maximum size in bytes of each witness stack item in a standard BIP 342 script that contains
+ *  OP_CHECKSHRINCS* (bip-checkshrincs): the largest SHRINCS signature, a stateless one, with its
+ *  hash type byte (5777 + 1), so that SHRINCS signatures relay. */
+inline constexpr unsigned int MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE{5778};
+/** The maximum size in bytes of each witness stack item in a standard BIP 342 script that has a
+ *  P-521 key (bip-p521-tapscript): a 66-byte push that an OP_CHECKSIG* takes. A P-521 signature
+ *  with its hash type (132 + 1), so that P-521 signatures relay. */
+inline constexpr unsigned int MAX_STANDARD_P521_STACK_ITEM_SIZE{133};
 /** The maximum size in bytes of a standard witnessScript */
 inline constexpr unsigned int MAX_STANDARD_P2WSH_SCRIPT_SIZE{3600};
 /** The maximum size of a standard ScriptSig */
@@ -101,7 +109,10 @@ inline constexpr script_verify_flags MANDATORY_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY
                                                              SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY |
                                                              SCRIPT_VERIFY_CHECKSEQUENCEVERIFY |
                                                              SCRIPT_VERIFY_WITNESS |
-                                                             SCRIPT_VERIFY_TAPROOT};
+                                                             SCRIPT_VERIFY_TAPROOT |
+                                                             SCRIPT_VERIFY_P2MR |
+                                                             SCRIPT_VERIFY_CHECKSHRINCS |
+                                                             SCRIPT_VERIFY_P521};
 
 /**
  * Standard script verification flags that standard transactions will comply

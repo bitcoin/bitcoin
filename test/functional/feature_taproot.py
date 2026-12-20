@@ -676,6 +676,9 @@ TX_STANDARD_VERSIONS = [1, 2, TX_MAX_STANDARD_VERSION]
 
 # === Actual test cases ===
 
+# Key sizes with a meaning in tapscript: BIP340 (32) and P-521 (66) (bip-p521-tapscript).
+DEFINED_PUBKEY_SIZES = (32, 66)
+
 
 def spenders_taproot_active():
     """Return a list of Spenders for testing post-Taproot activation behavior."""
@@ -865,6 +868,9 @@ def spenders_taproot_active():
                     return CScript([CScriptOp.encode_op_n(witver), prog])
                 scripts = [("s0", CScript([pubs[0], OP_CHECKSIG])), ("dummy", CScript([OP_RETURN]))]
                 tap = taproot_construct(pubs[1], scripts)
+                if not p2sh and witver == 2 and witlen == 32:
+                    # P2MR (BIP 360), tested in feature_p2mr.py
+                    continue
                 if not p2sh and witver == 1 and witlen == 32:
                     add_spender(spenders, "applic/keypath", p2sh=p2sh, spk_mutate_pre_p2sh=mutate, tap=tap, key=secs[1], **SIGHASH_BITFLIP, **ERR_SCHNORR_SIG)
                     add_spender(spenders, "applic/scriptpath", p2sh=p2sh, leaf="s0", spk_mutate_pre_p2sh=mutate, tap=tap, key=secs[0], **SINGLE_SIG, failure={"leaf": "dummy"}, **ERR_OP_RETURN)
@@ -1110,7 +1116,7 @@ def spenders_taproot_active():
     ]
     for annex in [None, bytes([ANNEX_TAG]) + random.randbytes(random.randrange(1000))]:
         for hashtype in [SIGHASH_DEFAULT, SIGHASH_ALL]:
-            for pubkey in [pubs[1], random.randbytes(random.choice([x for x in range(2, 81) if x != 32]))]:
+            for pubkey in [pubs[1], random.randbytes(random.choice([x for x in range(2, 81) if x not in DEFINED_PUBKEY_SIZES]))]:
                 for fn_num, fn in enumerate(SIGOPS_RATIO_SCRIPTS):
                     merkledepth = random.randrange(129)
 

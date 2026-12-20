@@ -90,6 +90,12 @@ bool ExtractDestination(const CScript& scriptPubKey, CTxDestination& addressRet)
         addressRet = PayToAnchor();
         return true;
     }
+    case TxoutType::WITNESS_V2_P2MR: {
+        // P2MR outputs have no destination type of their own: their address is
+        // the bech32m encoding of any witness program.
+        addressRet = WitnessUnknown{2, vSolutions[0]};
+        return true;
+    }
     case TxoutType::WITNESS_UNKNOWN: {
         addressRet = WitnessUnknown{vSolutions[0][0], vSolutions[1]};
         return true;

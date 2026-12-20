@@ -1510,7 +1510,7 @@ BOOST_AUTO_TEST_CASE(v2transport_test)
         BOOST_CHECK(std::ranges::equal((*ret)[1]->m_recv, MakeByteSpan(msg_data_2)));
 
         // Then send a too-large message.
-        auto msg_data_3 = m_rng.randbytes<uint8_t>(4005000);
+        auto msg_data_3 = m_rng.randbytes<uint8_t>(MAX_PROTOCOL_MESSAGE_LENGTH + 5000);
         tester.SendMessage(uint8_t(11), msg_data_3); // getdata short id
         ret = tester.Interact();
         BOOST_CHECK(!ret);

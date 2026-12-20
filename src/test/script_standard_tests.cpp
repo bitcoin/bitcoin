@@ -122,6 +122,18 @@ BOOST_AUTO_TEST_CASE(script_standard_Solver_success)
     BOOST_CHECK_EQUAL(solutions.size(), 1U);
     BOOST_CHECK(solutions[0] == ToByteVector(uint256::ZERO));
 
+    // TxoutType::WITNESS_V2_P2MR (BIP 360): the program is the Merkle root
+    s.clear();
+    s << OP_2 << ToByteVector(uint256::ONE);
+    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::WITNESS_V2_P2MR);
+    BOOST_CHECK_EQUAL(solutions.size(), 1U);
+    BOOST_CHECK(solutions[0] == ToByteVector(uint256::ONE));
+
+    // TxoutType::WITNESS_UNKNOWN: a witness v2 program of another size
+    s.clear();
+    s << OP_2 << std::vector<unsigned char>(33, 1);
+    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::WITNESS_UNKNOWN);
+
     // TxoutType::WITNESS_UNKNOWN
     s.clear();
     s << OP_16 << ToByteVector(uint256::ONE);
@@ -297,11 +309,13 @@ BOOST_AUTO_TEST_CASE(script_standard_ExtractDestination)
     WitnessUnknown unk_v1{1, ToByteVector(pubkey)};
     BOOST_CHECK_EQUAL(std::get<WitnessUnknown>(address), unk_v1);
     s.clear();
-    // -> segwit versions 2+ are not specified yet
+    // -> P2MR (segwit version 2, 32 bytes, BIP 360) has no destination type of its own: its
+    //    address is the bech32m encoding of the unknown witness program, bc1z...
     s << OP_2 << ToByteVector(xpk);
     BOOST_CHECK(ExtractDestination(s, address));
     WitnessUnknown unk_v2{2, ToByteVector(xpk)};
     BOOST_CHECK_EQUAL(std::get<WitnessUnknown>(address), unk_v2);
+    BOOST_CHECK(EncodeDestination(address).starts_with("bc1z"));
 }
 
 BOOST_AUTO_TEST_CASE(script_standard_GetScriptFor_)

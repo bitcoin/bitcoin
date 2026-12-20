@@ -546,8 +546,9 @@ class EstimateFeeTest(BitcoinTestFramework):
         self.broadcast_and_maybe_mine(node0, high_feerate, TXS_COUNT, 6, miner)
         self.log.info("Test estimatesmartfee returns block policy estimator estimate when mempool is higher")
         # Add 10 large insane-feerate transactions enough to generate a block template
-        num_txs = 10
+        num_txs = 10 * (MAX_BLOCK_WEIGHT // 4_000_000)
         target_vsize = int(((MAX_BLOCK_WEIGHT - DEFAULT_BLOCK_RESERVED_WEIGHT) / WITNESS_SCALE_FACTOR) / num_txs)
+        self.wallet.rescan_utxos()
         utxos = [self.wallet.get_utxo(confirmed_only=True) for _ in range(num_txs)]
         insane_feerate = Decimal("0.01")
         self.send_transactions(utxos, insane_feerate, target_vsize)
@@ -569,6 +570,7 @@ class EstimateFeeTest(BitcoinTestFramework):
         self.generate(node0, 1, sync_fun=lambda: None)
         assert_equal(node0.getmempoolinfo()['size'], 0)
         low_feerate = Decimal("0.00004")
+        self.wallet.rescan_utxos()
         low_utxos = [self.wallet.get_utxo(confirmed_only=True) for _ in range(num_txs)]
         self.send_transactions(low_utxos, low_feerate, target_vsize)
         lower_estimate = node0.estimatesmartfee(1, "economical", {"fee_rate_estimator": "auto"})
@@ -602,9 +604,16 @@ class EstimateFeeTest(BitcoinTestFramework):
         assert_equal(self.nodes[0].estimatesmartfee(1, "economical", {"fee_rate_estimator": "auto"})["estimator"], "mempool_policy")
         anyone_can_spend_script = CScript([OP_TRUE]).hex()
         quarter_block_vsize = int(MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR / 4)
+        # These transactions are mined directly and never relayed, but the wallet still
+        # checks that the fee is covered by the spent utxo. Keep the total fee per
+        # quarter block constant as the block weight limit scales: 10 sat/vB at 4M.
+        quarter_block_feerate = max(1, 10 * 4_000_000 // MAX_BLOCK_WEIGHT)
         expected_stats = []
         for _ in range(MEMPOOL_HEALTH_WINDOW):
-            unseen_txs = [make_tx(self.wallet, self.wallet.get_utxo(confirmed_only=True), 10, quarter_block_vsize) for _ in range(3)]
+            # The transactions below are mined directly instead of relayed, so the wallet's
+            # cached utxo list (and its confirmation counts) must be refreshed from the chain.
+            self.wallet.rescan_utxos()
+            unseen_txs = [make_tx(self.wallet, self.wallet.get_utxo(confirmed_only=True), quarter_block_feerate, quarter_block_vsize) for _ in range(3)]
             mempool_txs = [self.wallet.send_self_transfer(from_node=self.nodes[1]) for _ in range(3)]
             self.sync_mempools([self.nodes[0], self.nodes[1]])
             self.generateblock(self.nodes[1], output=f"raw({anyone_can_spend_script})",

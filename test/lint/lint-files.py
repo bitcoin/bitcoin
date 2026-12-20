@@ -21,7 +21,7 @@ ALL_SOURCE_FILENAMES_REGEXP = r"^.*\.(cpp|h|py|sh)$"
 ALLOWED_FILENAME_REGEXP = "^[a-zA-Z0-9/_.@][a-zA-Z0-9/_.@-]*$"
 ALLOWED_SOURCE_FILENAME_REGEXP = "^[a-z0-9_./-]+$"
 ALLOWED_SOURCE_FILENAME_EXCEPTION_REGEXP = (
-    "^src/(secp256k1/|minisketch/|test/fuzz/FuzzedDataProvider.h)"
+    "^src/(secp256k1/|secp521r1/|minisketch/|test/fuzz/FuzzedDataProvider.h)"
 )
 ALLOWED_PERMISSION_NON_EXECUTABLES = 0o644
 ALLOWED_PERMISSION_EXECUTABLES = 0o755
@@ -128,6 +128,9 @@ def check_all_file_permissions(files) -> int:
     """
     failed_tests = 0
     for filename, file_meta in files.items():
+        # The libsecp521r1 subtree keeps its upstream file modes and shebangs.
+        if filename.startswith("src/secp521r1/"):
+            continue
         if file_meta.permissions == ALLOWED_PERMISSION_EXECUTABLES:
             with open(filename, "rb") as f:
                 shebang = f.readline().rstrip(b"\n")
@@ -177,6 +180,9 @@ def check_shebang_file_permissions(files_meta) -> int:
 
     failed_tests = 0
     for filename in filenames:
+        # The libsecp521r1 subtree keeps its upstream file modes and shebangs.
+        if filename.startswith("src/secp521r1/"):
+            continue
         file_meta = files_meta[filename]
         if file_meta.permissions != ALLOWED_PERMISSION_EXECUTABLES:
             # These file types are typically expected to be sourced and not executed directly

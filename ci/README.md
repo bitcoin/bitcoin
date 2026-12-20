@@ -107,5 +107,46 @@ To configure the primary repository, follow these steps:
 When used in a fork the CI will run on GitHub's free hosted runners by default.
 In this case, GitHub's cache size limitations may cause caches to be frequently evicted and missed, but the workflows will run (slowly).
 
+A push to a branch that has an open pull request in the same repository would run the CI twice, once
+for the push and once for the pull request. The `[meta] skip duplicate push run` job detects this and
+skips the jobs of the push run. Pushes to branches without a pull request still run. To skip every
+push run (for example when opening pull requests against another repository), set the repository
+variable `SKIP_BRANCH_PUSH=true`.
+
 It is also possible to use your own WarpBuild Runners in your own fork by replacing the references to `bitcoin/bitcoin` in `../.github/workflows/ci.yml` with the name of your fork (e.g. `your-org/bitcoin`).
 NB that WarpBuild Runners only work at an organisation level, therefore in order to use your own WarpBuild Runners, *the fork must be within your own organisation*.
+
+### Self-hosted Linux runner
+
+A fork can also run the Linux jobs on its own machine, without editing the workflow:
+
+1. Register a self-hosted Linux x86_64 runner with a custom label (for example `bitcoin-ci`).
+   It needs a `docker` command (Docker, or `podman-docker`), `git`, `python3` and `sudo`.
+2. Set the repository (or organization) variable `CI_SELF_HOSTED_LINUX` to that label.
+   Deleting the variable moves the jobs back to GitHub's hosted runners.
+
+The jobs then use the `local` cache provider. Nothing is uploaded: container image layers
+stay in the runner's container storage, and each job keeps its ccache, depends, previous
+releases and build directory in `${CI_LOCAL_CACHE_DIR:-$HOME/.cache/bitcoin-ci}/<container name>`.
+Those paths are the same on every runner, which is what lets ccache hit no matter which
+runner picks a job up. This trades a fresh environment for speed.
+
+Several runners may share one machine and container engine. Container names, subnets and
+the build directory are fixed per job, so `.github/ci-local-serialize.sh` takes
+`<cache dir>/locks/<container name>.lock` for the duration of a job: different jobs run in
+parallel, a second run of the same job waits. A runner-side cleanup hook can rely on the
+same lock, since a lock that can be taken means no job of that name is running. The runner
+is responsible for its own disk hygiene. Every job defaults to `-j$(nproc)` and a 2G
+ccache, so set `MAKEJOBS` and `CCACHE_MAXSIZE` in the runners' environment to suit the
+machine.
+
+The macOS and Windows jobs stay on hosted runners, and so do the matrix entries marked
+`github-hosted-only` (32-bit ARM needs an arm64 host).
+
+The TSan and MSan jobs need `vm.mmap_rnd_bits=28` on the host (see above). On hosted
+runners the workflow sets it; on a self-hosted runner it is not touched, so check the
+host with `sysctl vm.mmap_rnd_bits` and lower it there if it is higher.
+
+A self-hosted runner executes the code of every pull request it builds. On a public
+repository, set `Settings -> Actions -> General -> Fork pull request workflows` to require
+approval for all external contributors.

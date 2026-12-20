@@ -56,6 +56,7 @@ pub fn lint_copyright_doc() -> LintResult {
                 ":(exclude)src/univalue/lib/univalue_write.cpp",
                 ":(exclude)src/util/subprocess.h",
                 ":(exclude)test/functional/test_framework/authproxy.py",
+                ":(exclude)test/functional/test_framework/crypto/shrincs.py",
                 // Empty Python package marker files.
                 ":(exclude,glob)**/__init__.py",
                 // Generated file.

@@ -32,8 +32,13 @@ enum BuriedDeployment : int16_t {
     // SCRIPT_VERIFY_WITNESS is enforced from genesis, but the check for downloading
     // missing witness data is not. BIP 147 also relies on hardcoded activation height.
     DEPLOYMENT_SEGWIT,
+    // Pay-to-Merkle-Root outputs (BIP 360) and the script leaf versions defined for them, with
+    // OP_CHECKSHRINCS* and large stack elements in tapscript (bip-checkshrincs): one activation.
+    DEPLOYMENT_P2MR,
+    // P-521 keys in tapscript (bip-p521-tapscript).
+    DEPLOYMENT_P521,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_SEGWIT; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_P521; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -108,6 +113,17 @@ struct Params {
      * Note that segwit v0 script rules are enforced on all blocks except the
      * BIP 16 exception blocks. */
     int SegwitHeight;
+    /** Block height at which Pay-to-Merkle-Root outputs (BIP 360) and their script leaf
+     * versions become active, with OP_CHECKSHRINCS* and large stack elements in tapscript
+     * (bip-checkshrincs). Regtest activates them at height 1; no other network deploys them
+     * by default. -testactivationheight=p2mr@<height> sets the height, for example on a
+     * custom signet. */
+    int P2MRHeight{std::numeric_limits<int>::max()};
+    /** Block height at which P-521 keys in tapscript (bip-p521-tapscript) become
+     * active. Regtest activates them at genesis; no other network deploys them by default.
+     * -testactivationheight=p521@<height> sets the height. A height stands in for the
+     * deployment until it has one. */
+    int P521Height{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
@@ -153,6 +169,10 @@ struct Params {
             return CSVHeight;
         case DEPLOYMENT_SEGWIT:
             return SegwitHeight;
+        case DEPLOYMENT_P2MR:
+            return P2MRHeight;
+        case DEPLOYMENT_P521:
+            return P521Height;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }

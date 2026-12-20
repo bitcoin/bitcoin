@@ -144,7 +144,7 @@ BOOST_AUTO_TEST_CASE(pmt_malformed)
 
     // The transaction count is limited to MAX_BLOCK_WEIGHT / MIN_TRANSACTION_WEIGHT.
     constexpr uint32_t max_tx_count{MAX_BLOCK_WEIGHT / MIN_TRANSACTION_WEIGHT};
-    static_assert(max_tx_count == 16666);
+    static_assert(max_tx_count == 66666);
     BOOST_CHECK_EQUAL(extract(max_tx_count, 1, {0x00}), uint256{1});
     BOOST_CHECK(extract(max_tx_count + 1, 1, {0x00}).IsNull());
     // An empty tree, more hashes than transactions, and fewer bits than hashes are

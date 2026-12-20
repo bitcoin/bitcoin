@@ -427,26 +427,24 @@ static CMutableTransaction CreateBigSigOpsTx(const COutPoint& input, unsigned in
     return tx;
 }
 
-std::vector<CTransactionRef> CreateBigSigOpsCluster(const CTransactionRef& first_tx)
+std::vector<CTransactionRef> CreateBigSigOpsCluster(const CTransactionRef& first_tx, unsigned int num_children, unsigned int num_outputs)
 {
     std::vector<CTransactionRef> ret;
 
     CMutableTransaction tx;
-    // block sigops > limit: 1000 CHECKMULTISIG + 1
     tx.vin = {
         CTxIn{COutPoint{first_tx->GetHash(), 0}, CScript{} << OP_0 << OP_0 << OP_CHECKSIG << OP_1},
     };
-    tx.vout.assign(50, CTxOut{first_tx->vout[0].nValue / 50, CScript{} << OP_1});
+    tx.vout.assign(num_children, CTxOut{first_tx->vout[0].nValue / num_children, CScript{} << OP_1});
     tx.vout[0].nValue -= CENT;
     CTransactionRef parent_tx = MakeTransactionRef(tx);
     ret.push_back(parent_tx);
     assert(GetLegacySigOpCount(*parent_tx) == 1);
 
-    // Tx1 has 1 sigops, 1 input, 50 outputs.
-    // Tx2-51 has 400 sigops: 1 input, 20 CHECKMULTISIG outputs
-    // Total: 1000 CHECKMULTISIG + 1
-    for (unsigned int i = 0; i < 50; ++i) {
-        ret.push_back(MakeTransactionRef(CreateBigSigOpsTx(COutPoint{parent_tx->GetHash(), i}, /*num_outputs=*/20)));
+    // Tx1 has 1 sigops, 1 input, num_children outputs.
+    // Tx2.. has 20 * num_outputs sigops each: 1 input, num_outputs CHECKMULTISIG outputs.
+    for (unsigned int i = 0; i < num_children; ++i) {
+        ret.push_back(MakeTransactionRef(CreateBigSigOpsTx(COutPoint{parent_tx->GetHash(), i}, num_outputs)));
     }
     return ret;
 }
@@ -502,6 +500,16 @@ BOOST_AUTO_TEST_CASE(basic_mining)
         .coinbase_output_script = COINBASE_OUTPUT_SCRIPT,
     };
 
+    // The mempool's cluster size limit bounds how many sigops a single cluster can
+    // hold once its entries carry accurate sigop counts, so the block sigops limit
+    // is exceeded by two clusters together. Each child has NUM_OUTPUTS CHECKMULTISIG
+    // outputs (20 legacy sigops each), and its sigops-adjusted weight is
+    // NUM_OUTPUTS * 20 * WITNESS_SCALE_FACTOR * nBytesPerSigOp.
+    constexpr unsigned int NUM_CHILDREN{25};
+    constexpr unsigned int NUM_OUTPUTS{static_cast<unsigned int>(MAX_BLOCK_SIGOPS_COST / (2 * NUM_CHILDREN * 20 * WITNESS_SCALE_FACTOR))};
+    constexpr int64_t CLUSTER_SIGOPS{2 * (int64_t{NUM_CHILDREN} * NUM_OUTPUTS * 20 + 1)};
+    static_assert(CLUSTER_SIGOPS * WITNESS_SCALE_FACTOR > MAX_BLOCK_SIGOPS_COST);
+
     {
         CTxMemPool& tx_mempool{MakeMempool()};
         LOCK(tx_mempool.cs);
@@ -510,18 +518,21 @@ BOOST_AUTO_TEST_CASE(basic_mining)
         auto block_template{mining->createNewBlock(options, /*cooldown=*/false)};
         BOOST_REQUIRE(block_template);
 
-        auto txs = CreateBigSigOpsCluster(txFirst[0]);
+        const CTransactionRef first_txs[2]{txFirst[0], txFirst[1]};
 
         int64_t legacy_sigops = 0;
-        for (auto& t : txs) {
-            // If we don't set the number of sigops in the CTxMemPoolEntry,
-            // template creation fails during sanity checks.
-            TryAddToMempool(tx_mempool, entry.Fee(LOWFEE).Time(Now<NodeSeconds>()).SpendsCoinbase(true).FromTx(t));
-            legacy_sigops += GetLegacySigOpCount(*t);
-            BOOST_CHECK(tx_mempool.GetIter(t->GetHash()).has_value());
+        for (const auto& first_tx : first_txs) {
+            auto txs = CreateBigSigOpsCluster(first_tx, NUM_CHILDREN, NUM_OUTPUTS);
+            for (auto& t : txs) {
+                // If we don't set the number of sigops in the CTxMemPoolEntry,
+                // template creation fails during sanity checks.
+                TryAddToMempool(tx_mempool, entry.Fee(LOWFEE).Time(Now<NodeSeconds>()).SpendsCoinbase(true).FromTx(t));
+                legacy_sigops += GetLegacySigOpCount(*t);
+                BOOST_CHECK(tx_mempool.GetIter(t->GetHash()).has_value());
+            }
         }
-        assert(tx_mempool.mapTx.size() == 51);
-        assert(legacy_sigops == 20001);
+        assert(tx_mempool.mapTx.size() == 2 * (NUM_CHILDREN + 1));
+        assert(legacy_sigops == CLUSTER_SIGOPS);
         BOOST_CHECK_EXCEPTION(mining->createNewBlock(options, /*cooldown=*/false), std::runtime_error, HasReason("bad-blk-sigops"));
     }
 
@@ -536,16 +547,22 @@ BOOST_AUTO_TEST_CASE(basic_mining)
         auto block_template{mining->createNewBlock(options, /*cooldown=*/false)};
         BOOST_REQUIRE(block_template);
 
-        auto txs = CreateBigSigOpsCluster(txFirst[0]);
+        const CTransactionRef first_txs[2]{txFirst[0], txFirst[1]};
 
+        // Use a local helper: setting SigOpsCost on the shared entry would leak into
+        // later sections that assume the default value.
+        TestMemPoolEntryHelper sigops_entry{entry};
         int64_t legacy_sigops = 0;
-        for (auto& t : txs) {
-            TryAddToMempool(tx_mempool, entry.Fee(LOWFEE).Time(Now<NodeSeconds>()).SpendsCoinbase(true).SigOpsCost(GetLegacySigOpCount(*t)*WITNESS_SCALE_FACTOR).FromTx(t));
-            legacy_sigops += GetLegacySigOpCount(*t);
-            BOOST_CHECK(tx_mempool.GetIter(t->GetHash()).has_value());
+        for (const auto& first_tx : first_txs) {
+            auto txs = CreateBigSigOpsCluster(first_tx, NUM_CHILDREN, NUM_OUTPUTS);
+            for (auto& t : txs) {
+                TryAddToMempool(tx_mempool, sigops_entry.Fee(LOWFEE).Time(Now<NodeSeconds>()).SpendsCoinbase(true).SigOpsCost(GetLegacySigOpCount(*t) * WITNESS_SCALE_FACTOR).FromTx(t));
+                legacy_sigops += GetLegacySigOpCount(*t);
+                BOOST_CHECK(tx_mempool.GetIter(t->GetHash()).has_value());
+            }
         }
-        assert(tx_mempool.mapTx.size() == 51);
-        assert(legacy_sigops == 20001);
+        assert(tx_mempool.mapTx.size() == 2 * (NUM_CHILDREN + 1));
+        assert(legacy_sigops == CLUSTER_SIGOPS);
 
         BOOST_REQUIRE(mining->createNewBlock(options, /*cooldown=*/false));
     }

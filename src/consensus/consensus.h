@@ -10,11 +10,12 @@
 #include <cstdint>
 
 /** The maximum allowed size for a serialized block, in bytes (only for buffer size limits) */
-inline constexpr unsigned int MAX_BLOCK_SERIALIZED_SIZE{4'000'000};
+inline constexpr unsigned int MAX_BLOCK_SERIALIZED_SIZE{16'000'000};
 /** The maximum allowed weight for a block, see BIP 141 (network rule) */
-inline constexpr unsigned int MAX_BLOCK_WEIGHT{4'000'000};
-/** The maximum allowed number of signature check operations in a block (network rule) */
-inline constexpr int64_t MAX_BLOCK_SIGOPS_COST{80'000};
+inline constexpr unsigned int MAX_BLOCK_WEIGHT{16'000'000};
+/** The maximum allowed number of signature check operations in a block (network rule).
+ * Kept at one sigop per 50 weight units, so it scales with MAX_BLOCK_WEIGHT. */
+inline constexpr int64_t MAX_BLOCK_SIGOPS_COST{320'000};
 /** Coinbase transaction outputs can only be spent after this number of new blocks (network rule) */
 inline constexpr int COINBASE_MATURITY = 100;
 

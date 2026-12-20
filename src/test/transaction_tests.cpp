@@ -1121,7 +1121,7 @@ BOOST_AUTO_TEST_CASE(spends_witness_prog_p2sh_v1_unknown)
     BOOST_CHECK(!SpendsWitnessProg(p2sh_v1_unknown));
 }
 
-// Various undefined version >1 32-byte witness programs.
+// Version 2 (P2MR) and various undefined version >2 32-byte witness programs.
 BOOST_AUTO_TEST_CASE(spends_witness_prog_unknown_versions)
 {
     const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
@@ -1129,7 +1129,7 @@ BOOST_AUTO_TEST_CASE(spends_witness_prog_unknown_versions)
     const auto program{ToByteVector(XOnlyPubKey{pubkey})};
     for (int i{2}; i <= 16; ++i) {
         const CScript unknown{GetScriptForDestination(WitnessUnknown{i, program})};
-        BOOST_CHECK_EQUAL(Solver(unknown, sol_dummy), TxoutType::WITNESS_UNKNOWN);
+        BOOST_CHECK_EQUAL(Solver(unknown, sol_dummy), i == 2 ? TxoutType::WITNESS_V2_P2MR : TxoutType::WITNESS_UNKNOWN);
         BOOST_CHECK(SpendsWitnessProg(unknown));
     }
 }

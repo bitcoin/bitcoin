@@ -101,6 +101,20 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid Schnorr signature size";
         case SCRIPT_ERR_SCHNORR_SIG_HASHTYPE:
             return "Invalid Schnorr signature hash type";
+        case SCRIPT_ERR_SHRINCS_SIG_SIZE:
+            return "Invalid SHRINCS signature size";
+        case SCRIPT_ERR_SHRINCS_SIG_HASHTYPE:
+            return "Invalid SHRINCS signature hash type";
+        case SCRIPT_ERR_SHRINCS_SIG:
+            return "Invalid SHRINCS signature";
+        case SCRIPT_ERR_CHECKSHRINCSVERIFY:
+            return "Script failed an OP_CHECKSHRINCSVERIFY operation";
+        case SCRIPT_ERR_P521_SIG_SIZE:
+            return "Invalid P-521 signature size";
+        case SCRIPT_ERR_P521_SIG_HASHTYPE:
+            return "Invalid P-521 signature hash type";
+        case SCRIPT_ERR_P521_SIG:
+            return "Invalid P-521 signature";
         case SCRIPT_ERR_SCHNORR_SIG:
             return "Invalid Schnorr signature";
         case SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE:
@@ -113,6 +127,8 @@ std::string ScriptErrorString(const ScriptError serror)
             return "OP_IF/NOTIF argument must be minimal in tapscript";
         case SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY:
             return "Empty public key in tapscript";
+        case SCRIPT_ERR_P2MR_CONTROL_BIT:
+            return "The lowest bit of the first byte of a P2MR control block must be set";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:

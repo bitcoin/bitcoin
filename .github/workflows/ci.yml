@@ -19,6 +19,11 @@ concurrency:
 
 env:
   CI_FAILFAST_TEST_LEAVE_DANGLING: 1  # GHA does not care about dangling processes and setting this variable avoids killing the CI script itself on error
+  # Linux jobs run on a self-hosted runner when the repository (or organization)
+  # variable CI_SELF_HOSTED_LINUX is set to that runner's label. The 'local'
+  # provider then keeps caches on the runner's disk instead of uploading them.
+  # Unset the variable to fall back to GitHub-hosted runners.
+  CI_PROVIDER: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || vars.CI_SELF_HOSTED_LINUX && 'local' || 'gha' }}
 
 defaults:
   run:
@@ -29,7 +34,7 @@ defaults:
 jobs:
   test-each-commit:
     name: 'test ancestor commits'
-    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-2604-x64-8x' || 'ubuntu-26.04' }}
+    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-2604-x64-8x' || vars.CI_SELF_HOSTED_LINUX || 'ubuntu-26.04' }}
     env:
       TEST_RUNNER_PORT_MIN: "14000"  # Use a larger port range to avoid colliding with other CI services.
     if: github.event_name == 'pull_request' && github.event.pull_request.commits != 1
@@ -99,23 +104,62 @@ jobs:
           sudo apt-get update --error-on=any
           sudo apt-get install clang mold ccache build-essential cmake ninja-build pkgconf python3-zmq libboost-dev libsqlite3-dev systemtap-sdt-dev libzmq3-dev qt6-base-dev qt6-tools-dev qt6-l10n-tools libqrencode-dev capnproto libcapnp-dev -y
           sudo pip3 install --break-system-packages pycapnp
+      - name: Wait for job lock
+        if: ${{ env.CI_PROVIDER == 'local' }}
+        run: ./.github/ci-local-serialize.sh test-each-commit
       - name: Compile and run tests
         run: |
           # Run tests on commits after the last merge commit and before the PR head commit
           git rebase --exec "git merge --no-commit origin/${GITHUB_BASE_REF} && python3 ./.github/ci-test-each-commit-exec.py && git reset --hard" ${{ env.TEST_BASE }}
 
+  skip-duplicate:
+    # A push to a branch that has an open pull request in the same repository
+    # triggers two CI runs: one for the push and one for the pull request.
+    # Only the pull request run is needed, so this decides whether the jobs
+    # of a push run are skipped. Setting SKIP_BRANCH_PUSH=true as a custom
+    # variable in the GitHub repository settings skips every push run, which
+    # also covers pull requests made from a fork to another repository.
+    name: '[meta] skip duplicate push run'
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SKIP_BRANCH_PUSH: ${{ vars.SKIP_BRANCH_PUSH }}
+          PULLS_URL: ${{ github.api_url }}/repos/${{ github.repository }}/pulls
+          HEAD: ${{ github.repository_owner }}:${{ github.ref_name }}
+        run: |
+          run=true
+          if [ "${EVENT}" != "pull_request" ]; then
+            if [ "${SKIP_BRANCH_PUSH}" = "true" ]; then
+              run=false
+            # On any error the run goes ahead.
+            # The response is captured first: piping curl into a grep that exits
+            # early fails the pipeline under pipefail.
+            elif pulls="$(curl --fail --silent --show-error --location --get \
+                --header "Authorization: Bearer ${GH_TOKEN}" \
+                --data-urlencode "state=open" --data-urlencode "per_page=1" \
+                --data-urlencode "head=${HEAD}" "${PULLS_URL}")" && [[ "${pulls}" == *'"number":'* ]]; then
+              echo "${HEAD} has an open pull request, whose own run covers this push."
+              run=false
+            fi
+          fi
+          echo "run=${run}" >> "$GITHUB_OUTPUT"
+
   macos-native-arm64:
     name: ${{ matrix.job-name }}
+    needs: skip-duplicate
     # Use any image to support the xcode-select below, but hardcode version to avoid silent upgrades (and breaks).
     # See: https://github.com/actions/runner-images#available-images.
     runs-on: macos-26
 
-    # When a contributor maintains a fork of the repo, any pull request they make
-    # to their own fork, or to the main repository, will trigger two CI runs:
-    # one for the branch push and one for the pull request.
-    # This can be avoided by setting SKIP_BRANCH_PUSH=true as a custom env variable
-    # in Github repository settings.
-    if: &PULL_FILTER ${{ vars.SKIP_BRANCH_PUSH != 'true' || github.event_name == 'pull_request' }}
+    if: &PULL_FILTER ${{ needs.skip-duplicate.outputs.run == 'true' }}
 
     timeout-minutes: 120
 
@@ -194,6 +238,7 @@ jobs:
 
   windows-native-dll:
     name: ${{ matrix.job-name }}
+    needs: skip-duplicate
     runs-on: windows-2025-vs2026
 
     if: *PULL_FILTER
@@ -304,8 +349,8 @@ jobs:
 
   windows-cross:
     name: 'Windows-cross to x86_64'
-    needs: record-frozen-commit
-    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || 'ubuntu-latest' }}
+    needs: [skip-duplicate, record-frozen-commit]
+    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || vars.CI_SELF_HOSTED_LINUX || 'ubuntu-latest' }}
     if: *PULL_FILTER
     timeout-minutes: 120
 
@@ -324,17 +369,24 @@ jobs:
 
       - name: Configure environment
         uses: ./.github/actions/configure-environment
+        with:
+          provider: ${{ env.CI_PROVIDER }}
+
+      - &LOCAL_JOB_LOCK
+        name: Wait for job lock
+        if: ${{ env.CI_PROVIDER == 'local' }}
+        run: ./.github/ci-local-serialize.sh "${CONTAINER_NAME}"
 
       - name: Restore caches
         id: restore-cache
         uses: ./.github/actions/cache/restore
         with:
-          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: Configure Docker
         uses: ./.github/actions/configure-docker
         with:
-          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: CI script
         run: ./ci/test_run_all.sh
@@ -342,7 +394,7 @@ jobs:
       - name: Save caches
         uses: ./.github/actions/cache/save
         with:
-          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: Upload built executables
         uses: actions/upload-artifact@v7
@@ -400,8 +452,8 @@ jobs:
 
   macos-cross-arm64:
     name: 'macOS-cross to arm64'
-    needs: record-frozen-commit
-    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || 'ubuntu-latest' }}
+    needs: [skip-duplicate, record-frozen-commit]
+    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-4x' || vars.CI_SELF_HOSTED_LINUX || 'ubuntu-latest' }}
     if: *PULL_FILTER
     timeout-minutes: 120
 
@@ -416,20 +468,24 @@ jobs:
 
       - name: Configure environment
         uses: ./.github/actions/configure-environment
+        with:
+          provider: ${{ env.CI_PROVIDER }}
+
+      - *LOCAL_JOB_LOCK
 
       - name: Restore caches
         id: restore-cache
         uses: ./.github/actions/cache/restore
         with:
-          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: Configure Docker
         uses: ./.github/actions/configure-docker
         with:
-          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: Clear unnecessary files
-        if: ${{ github.repository != 'bitcoin/bitcoin' }} # Only needed on GHA runners
+        if: ${{ env.CI_PROVIDER == 'gha' }} # Only needed on GHA runners
         uses: ./.github/actions/clear-files
 
       - name: CI script
@@ -438,7 +494,7 @@ jobs:
       - name: Save caches
         uses: ./.github/actions/cache/save
         with:
-          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: Archive macOS arm64 binaries
         run: |
@@ -517,13 +573,15 @@ jobs:
 
   ci-matrix:
     name: ${{ matrix.name }}
-    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && matrix.warp-runner || matrix.fallback-runner }}
+    needs: skip-duplicate
+    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && matrix.warp-runner || (!matrix.github-hosted-only && vars.CI_SELF_HOSTED_LINUX) || matrix.fallback-runner }}
     if: *PULL_FILTER
     timeout-minutes: ${{ matrix.timeout-minutes }}
 
     env:
       DANGER_CI_ON_HOST_FOLDERS: 1
       FILE_ENV: ${{ matrix.file-env }}
+      CI_PROVIDER: ${{ matrix.provider || (github.repository == 'bitcoin/bitcoin' && 'warp' || (vars.CI_SELF_HOSTED_LINUX && !matrix.github-hosted-only) && 'local' || 'gha') }}
       RUN_UNIT_TESTS: ${{ matrix.run_unit_tests }}
       RUN_FUNCTIONAL_TESTS: ${{ matrix.run_functional_tests }}
 
@@ -543,6 +601,7 @@ jobs:
             timeout-minutes: 120
             file-env: './ci/test/00_setup_env_arm.sh'
             provider: 'gha'
+            github-hosted-only: true
             run_unit_tests: false
             run_functional_tests: false
 
@@ -643,30 +702,37 @@ jobs:
 
       - name: Configure environment
         uses: ./.github/actions/configure-environment
+        with:
+          provider: ${{ env.CI_PROVIDER }}
+
+      - *LOCAL_JOB_LOCK
 
       - name: Restore caches
         id: restore-cache
         uses: ./.github/actions/cache/restore
         with:
-          provider: ${{ matrix.provider || (github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha') }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: Configure Docker
         uses: ./.github/actions/configure-docker
         with:
-          provider: ${{ matrix.provider || (github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha') }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: Clear unnecessary files
-        if: ${{ github.repository != 'bitcoin/bitcoin' || matrix.provider == 'gha' }} # Only needed on GHA runners
+        if: ${{ env.CI_PROVIDER == 'gha' }} # Only needed on GHA runners
         uses: ./.github/actions/clear-files
 
       - name: Enable bpfcc script
-        if: ${{ env.CONTAINER_NAME == 'ci_native_asan' }}
+        # A self-hosted runner's kernel does not match the container, and BCC needs a privileged container.
+        if: ${{ env.CONTAINER_NAME == 'ci_native_asan' && env.CI_PROVIDER != 'local' }}
         # In the image build step, no external environment variables are available,
         # so any settings will need to be written to the settings env file:
         run: sed -i "s|\${INSTALL_BCC_TRACING_TOOLS}|true|g" ./ci/test/00_setup_env_native_asan.sh
 
       - name: Set mmap_rnd_bits
-        if: ${{ env.CONTAINER_NAME == 'ci_native_tsan' || env.CONTAINER_NAME == 'ci_native_msan' || env.CONTAINER_NAME == 'ci_native_fuzz_with_msan' }}
+        # A self-hosted runner may be unable to change (or even read) this
+        # host-wide setting, so there the host must already have it at 28.
+        if: ${{ env.CI_PROVIDER != 'local' && (env.CONTAINER_NAME == 'ci_native_tsan' || env.CONTAINER_NAME == 'ci_native_msan' || env.CONTAINER_NAME == 'ci_native_fuzz_with_msan') }}
         # Prevents crashes due to high ASLR entropy
         run: sudo sysctl -w vm.mmap_rnd_bits=28
 
@@ -676,11 +742,12 @@ jobs:
       - name: Save caches
         uses: ./.github/actions/cache/save
         with:
-          provider: ${{ matrix.provider || (github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha') }}
+          provider: ${{ env.CI_PROVIDER }}
 
   lint:
     name: 'lint'
-    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-2x' || 'ubuntu-latest' }}
+    needs: skip-duplicate
+    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-latest-x64-2x' || vars.CI_SELF_HOSTED_LINUX || 'ubuntu-latest' }}
     if: *PULL_FILTER
     timeout-minutes: 20
     env:
@@ -697,9 +764,12 @@ jobs:
       - name: Configure Docker
         uses: ./.github/actions/configure-docker
         with:
-          provider: ${{ github.repository == 'bitcoin/bitcoin' && 'warp' || 'gha' }}
+          provider: ${{ env.CI_PROVIDER }}
 
       - name: CI script
         run: |
+          # A self-hosted runner keeps the sibling directory between jobs.
+          git worktree remove --force ../lint-worktree 2>/dev/null || rm -rf ../lint-worktree
+          git worktree prune
           git worktree add ../lint-worktree HEAD
           ../lint-worktree/ci/lint.py

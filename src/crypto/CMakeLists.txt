@@ -18,6 +18,7 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   sha256_sse4.cpp
   sha3.cpp
   sha512.cpp
+  shrincs.cpp
   siphash.cpp
   ../support/cleanse.cpp
   $<$<NOT:$<STREQUAL:${CMAKE_SYSTEM_NAME},Generic>>:../support/lockedpool.cpp>
@@ -27,6 +28,11 @@ target_link_libraries(bitcoin_crypto
   PRIVATE
     core_interface
 )
+
+if(TARGET shrincs_native)
+  target_link_libraries(bitcoin_crypto PRIVATE shrincs_native)
+  target_compile_definitions(bitcoin_crypto PRIVATE HAVE_SHRINCS_NATIVE=1)
+endif()
 
 if(HAVE_SSE41)
   target_compile_definitions(bitcoin_crypto PRIVATE ENABLE_SSE41)

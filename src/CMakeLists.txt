@@ -29,6 +29,13 @@ endif()
 include(../cmake/secp256k1.cmake)
 add_secp256k1(secp256k1)
 
+if(WITH_SHRINCS_NATIVE AND UNIX AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" OR
+     (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND NOT APPLE))
+    add_subdirectory(shrincs-native)
+  endif()
+endif()
+
 # Set top-level target output locations.
 if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
@@ -62,6 +69,7 @@ target_link_libraries(bitcoin_clientversion
 add_dependencies(bitcoin_clientversion generate_build_info)
 
 add_subdirectory(crypto)
+add_subdirectory(crypto/p521)
 add_subdirectory(util)
 if(ENABLE_IPC)
   add_subdirectory(ipc)
@@ -79,6 +87,7 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   primitives/transaction.cpp
   pubkey.cpp
   script/interpreter.cpp
+  script/p521.cpp
   script/script.cpp
   script/script_error.cpp
   uint256.cpp
@@ -87,8 +96,12 @@ target_link_libraries(bitcoin_consensus
   PRIVATE
     core_interface
     bitcoin_crypto
+    bitcoin_p521
     secp256k1
 )
+# The Makefile generator of older CMake does not order an object library
+# linked into an EXCLUDE_FROM_ALL static library before it.
+add_dependencies(bitcoin_consensus bitcoin_p521)
 
 if(WITH_ZMQ)
   add_subdirectory(zmq)

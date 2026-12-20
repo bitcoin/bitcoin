@@ -1,0 +1,11 @@
+build/
+build-*/
+bench-results-*.txt
+*.o
+*.a
+*.exe
+__pycache__/
+*.pyc
+!Makefile
+!vectors/roasbeef_packed66/*.txt
+!vectors/wycheproof/*.json

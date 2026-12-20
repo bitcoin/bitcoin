@@ -16,8 +16,10 @@ runs:
           network=host
           env.BUILDKIT_STEP_LOG_MAX_SIZE=5242880
 
+    # The 'local' provider is a self-hosted runner that keeps its image layers
+    # between jobs, so it needs neither a buildx builder nor a remote cache.
     - name: Set up Docker Buildx
-      if: ${{ inputs.provider != 'warp' }}
+      if: ${{ inputs.provider == 'gha' }}
       uses: docker/setup-buildx-action@v4
       with:
         driver-opts: |
@@ -27,6 +29,7 @@ runs:
     # Docker will check for variables $ACTIONS_CACHE_URL, $ACTIONS_RESULTS_URL and $ACTIONS_RUNTIME_TOKEN
     # which are set automatically when running on GitHub infra: https://docs.docker.com/build/cache/backends/gha/#synopsis
     - name: Expose actions cache variables
+      if: ${{ inputs.provider != 'local' }}
       uses: actions/github-script@v8
       with:
         script: |
@@ -40,6 +43,11 @@ runs:
     - name: Construct docker build cache args
       shell: bash
       run: |
+        if [[ "${{ inputs.provider }}" == "local" ]]; then
+          echo "DOCKER_BUILD_CACHE_ARG=" >> $GITHUB_ENV
+          exit 0
+        fi
+
         cache_options="scope=${CONTAINER_NAME}"
         if [[ "${{ inputs.provider }}" == "warp" ]]; then
           cache_options="url=http://127.0.0.1:49160/,version=1,${cache_options}"

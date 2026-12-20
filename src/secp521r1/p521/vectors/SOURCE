@@ -1,0 +1,17 @@
+Roasbeef libp521/v4 packed66 vectors copied unchanged from
+https://github.com/Roasbeef/libp521 at commit 848ce8e45789d1e3e310203b5d0944752354abce
+(testdata/packed66/{adaptor,hd,preprocess,session,shake256,tweaked}.txt).
+
+Wycheproof secp521r1 test vectors copied unchanged from
+https://github.com/C2SP/wycheproof (testvectors_v1/ecdsa_secp521r1_sha512_test.json
+and testvectors_v1/ecdh_secp521r1_test.json).
+
+SHA-256:
+1133f94b70e03673d527936fbcad8dce2f26859b882e1300e88d57d1e86b50bb  vectors/roasbeef_packed66/adaptor.txt
+77bb13926e6fa9b60f2087e01bcd54970d635b34ebcbd29412dff3fef37ddf10  vectors/roasbeef_packed66/hd.txt
+09cf664d7d46efee1445bcef3c4ffb4833b39c2db6408506f7eab1d1897f9263  vectors/roasbeef_packed66/preprocess.txt
+52fb7a7273fa03a090147b54f738dd971a3c54f407472ecbb0dbfe1367c8fdf4  vectors/roasbeef_packed66/session.txt
+c5824268e1f464eb7439841e82933a0691bc541eeb07f0a6891416b478d6544e  vectors/roasbeef_packed66/shake256.txt
+33bc5e393c1096b2d0315c38283de4475666f5814410419803eb6e99975c61b7  vectors/roasbeef_packed66/tweaked.txt
+b5e379919833afa94ef6cb7e085367408a5ea63cf486ad008ad36ef9be4bebf0  vectors/wycheproof/ecdh_secp521r1_test.json
+0fa3bb09a2319242253028b53d555fb8ec2081d891271321205cdaeabb3eef3e  vectors/wycheproof/ecdsa_secp521r1_sha512_test.json

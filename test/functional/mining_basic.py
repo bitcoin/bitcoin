@@ -331,7 +331,7 @@ class MiningTest(BitcoinTestFramework):
     def test_block_max_weight(self):
         self.log.info("Testing default and custom -blockmaxweight startup options.")
 
-        LARGE_TXS_COUNT = 10
+        LARGE_TXS_COUNT = 10 * (MAX_BLOCK_WEIGHT // 4_000_000)
         LARGE_VSIZE = int(((MAX_BLOCK_WEIGHT - DEFAULT_BLOCK_RESERVED_WEIGHT) / WITNESS_SCALE_FACTOR) / LARGE_TXS_COUNT)
         HIGH_FEERATE = Decimal("0.0003")
 
@@ -363,9 +363,9 @@ class MiningTest(BitcoinTestFramework):
         # Reducing the weight by 2000 units will prevent 1 large transaction from fitting into the block.
         self.restart_node(0, extra_args=[f"-blockmaxweight={custom_block_weight}"])
 
-        self.log.info("Testing the block template with custom -blockmaxweight to include 9 large and 2 normal transactions.")
+        self.log.info("Testing the block template with custom -blockmaxweight to include all but one large transaction and 2 normal transactions.")
         self.verify_block_template(
-            expected_tx_count=11,
+            expected_tx_count=LARGE_TXS_COUNT + 1,
             expected_weight=MAX_BLOCK_WEIGHT - DEFAULT_BLOCK_RESERVED_WEIGHT - 2000,
         )
 
@@ -387,7 +387,7 @@ class MiningTest(BitcoinTestFramework):
         # Lowering the -blockreservedweight by 4000 will allow for two more transactions.
         self.restart_node(0, extra_args=["-blockreservedweight=4000"])
         self.verify_block_template(
-            expected_tx_count=12,
+            expected_tx_count=LARGE_TXS_COUNT + 2,
             expected_weight=MAX_BLOCK_WEIGHT - 4000,
         )
 

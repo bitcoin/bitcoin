@@ -100,6 +100,7 @@ maintained:
 * for `src/leveldb`: https://github.com/bitcoin-core/leveldb-subtree.git (branch bitcoin-fork)
 * for `src/minisketch`: https://github.com/bitcoin-core/minisketch.git (branch master)
 * for `src/secp256k1`: https://github.com/bitcoin-core/secp256k1.git (branch master)
+* for `src/secp521r1`: https://github.com/rbitcoin-org/libsecp521r1.git (branch master)
 
 Keep this list in sync with `fn get_subtrees()` in the lint runner.
 

@@ -233,7 +233,9 @@ class PrioritiseTransactionTest(BitcoinTestFramework):
         self.txouts = gen_return_txouts()
         self.relayfee = self.nodes[0].getnetworkinfo()['relayfee']
 
-        utxo_count = 90
+        # Scale the number of big transactions with the block weight so that each
+        # fee bucket still exceeds a quarter of a block (see the assertion below).
+        utxo_count = 90 * (MAX_BLOCK_WEIGHT // 4_000_000)
         utxos = self.wallet.send_self_transfer_multi(from_node=self.nodes[0], num_outputs=utxo_count)['new_utxos']
         self.generate(self.wallet, 1)
         assert_equal(len(self.nodes[0].getrawmempool()), 0)

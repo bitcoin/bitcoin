@@ -30,6 +30,7 @@ from .messages import (
     uint256_from_compact,
     WITNESS_SCALE_FACTOR,
     MAX_SEQUENCE_NONFINAL,
+    MAX_BLOCK_SIGOPS_COST,
 )
 from .script import (
     CScript,
@@ -47,9 +48,9 @@ from .script_util import (
 )
 from .util import assert_equal
 
-MAX_BLOCK_SIGOPS = 20000
+MAX_BLOCK_SIGOPS = MAX_BLOCK_SIGOPS_COST // WITNESS_SCALE_FACTOR
 MAX_BLOCK_SIGOPS_WEIGHT = MAX_BLOCK_SIGOPS * WITNESS_SCALE_FACTOR
-MAX_STANDARD_TX_SIGOPS = 4000
+MAX_STANDARD_TX_SIGOPS = MAX_BLOCK_SIGOPS_COST // (5 * WITNESS_SCALE_FACTOR)
 MAX_STANDARD_TX_WEIGHT = 400000
 
 # Genesis block time (regtest)

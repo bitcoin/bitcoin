@@ -1,0 +1,1189 @@
+name: CI
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - master
+  schedule:
+    # Run on the default branch every Monday morning.
+    # This also warms the Docker caches after key rotation.
+    - cron: '22 2 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name != 'pull_request' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  ### compiler options
+  HOST:
+  WRAPPER_CMD:
+  # Specific warnings can be disabled with -Wno-error=foo.
+  # -pedantic-errors is not equivalent to -Werror=pedantic and thus not implied by -Werror according to the GCC manual.
+  WERROR_CFLAGS: '-Werror -pedantic-errors'
+  MAKEFLAGS: '-j2'
+  BUILD: 'check'
+  ### secp256k1 config
+  ECMULTWINDOW: 15
+  ECMULTGENKB: 86
+  ASM: 'no'
+  WIDEMUL: 'auto'
+  WITH_VALGRIND: 'yes'
+  EXTRAFLAGS:
+  ### secp256k1 modules
+  EXPERIMENTAL: 'no'
+  ECDH: 'yes'
+  RECOVERY: 'yes'
+  EXTRAKEYS: 'yes'
+  SCHNORRSIG: 'yes'
+  MUSIG: 'yes'
+  ELLSWIFT: 'yes'
+  SILENTPAYMENTS: 'yes'
+  ### test options
+  SECP256K1_TEST_ITERS: 64
+  BENCH: 'yes'
+  SECP256K1_BENCH_ITERS: 2
+  CTIMETESTS: 'yes'
+  SYMBOL_CHECK: 'yes'
+  # Compile and run the examples.
+  EXAMPLES: 'yes'
+  # Also run exhaustive_tests for this group order, with these command line arguments.
+  EXHAUSTIVE_TEST_ORDER:
+  EXHAUSTIVE_TEST_ARGS:
+  # Disable Docker build summary generation.
+  # See https://github.com/docker/build-push-action/blob/master/README.md#environment-variables.
+  DOCKER_BUILD_SUMMARY: false
+
+jobs:
+  setup_gcp_runners:
+    name: "Provision ephemeral GCP Spot runners (if configured)"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      run_upstream: ${{ steps.scope.outputs.run_upstream || 'true' }}
+      use_gcp: ${{ steps.provision.outputs.use_gcp || 'false' }}
+      x64_runner: ${{ steps.provision.outputs.x64_runner || 'ubuntu-latest' }}
+      x64_2404_runner: ${{ steps.provision.outputs.x64_2404_runner || 'ubuntu-24.04' }}
+      arm64_runner: ${{ steps.provision.outputs.arm64_runner || 'ubuntu-24.04-arm' }}
+      vg_i686_runner: ${{ steps.provision.outputs.vg_i686_runner || steps.provision.outputs.x64_runner || 'ubuntu-latest' }}
+      x64_cached: ${{ steps.provision.outputs.x64_cached || 'false' }}
+      arm64_cached: ${{ steps.provision.outputs.arm64_cached || 'false' }}
+      x64_vm: ${{ steps.provision.outputs.x64_vm || '' }}
+      x64_zone: ${{ steps.provision.outputs.x64_zone || '' }}
+      arm64_vm: ${{ steps.provision.outputs.arm64_vm || '' }}
+      arm64_zone: ${{ steps.provision.outputs.arm64_zone || '' }}
+      vg_vm: ${{ steps.provision.outputs.vg_vm || '' }}
+      vg_zone: ${{ steps.provision.outputs.vg_zone || '' }}
+    steps:
+      - name: Determine CI scope (full vs p521-only)
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$PR_NUM" ]; then
+            echo "run_upstream=true" >> "$GITHUB_OUTPUT"
+            echo "Scope: full (upstream secp256k1 + secp521r1) [event=$EVENT_NAME]"
+            exit 0
+          fi
+          FILES_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUM}/files?per_page=100" || true)"
+          if [ -z "$FILES_JSON" ] || ! echo "$FILES_JSON" | jq -e 'type == "array" and length > 0 and length < 100' >/dev/null 2>&1; then
+            echo "run_upstream=true" >> "$GITHUB_OUTPUT"
+            echo "Scope: full (default fallback)"
+            exit 0
+          fi
+          NON_P521="$(echo "$FILES_JSON" | jq -r '[.[] | .filename | select(startswith("p521/") | not)] | length')"
+          if [ "$NON_P521" -eq 0 ]; then
+            echo "run_upstream=false" >> "$GITHUB_OUTPUT"
+            echo "Scope: p521-only (all changed files are under p521/)"
+          else
+            echo "run_upstream=true" >> "$GITHUB_OUTPUT"
+            echo "Scope: full ($NON_P521 file(s) outside p521/)"
+          fi
+
+      - name: Check GCP Spot runner eligibility
+        id: check
+        env:
+          HAS_REG_TOKEN: ${{ secrets.GCP_RUNNER_REG_TOKEN != '' }}
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GHA_SA: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          VM_SA: ${{ vars.GCP_VM_SERVICE_ACCOUNT }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          TRUSTED="false"
+          if [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "schedule" ]; then
+            TRUSTED="true"
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ "$PR_HEAD_REPO" = "$THIS_REPO" ]; then
+            TRUSTED="true"
+          fi
+          if [ "$TRUSTED" = "true" ] && [ "$HAS_REG_TOKEN" = "true" ] && [ -n "$PROJECT_ID" ] && [ -n "$WIF_PROVIDER" ] && [ -n "$GHA_SA" ] && [ -n "$VM_SA" ]; then
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            echo "Using standard GitHub-hosted runners (trusted=$TRUSTED, has_token=$HAS_REG_TOKEN, project=${PROJECT_ID:-unset})."
+          fi
+
+      - name: Checkout scripts and Dockerfile
+        if: steps.check.outputs.eligible == 'true'
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            ci/linux-debian.Dockerfile
+            .github/scripts/gcp-runner-startup.sh
+
+      - name: Authenticate to GCP via OIDC
+        if: steps.check.outputs.eligible == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud CLI
+        if: steps.check.outputs.eligible == 'true'
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Provision ephemeral x64 and arm64 Spot VMs
+        id: provision
+        if: steps.check.outputs.eligible == 'true'
+        env:
+          GH_PAT: ${{ secrets.GCP_RUNNER_REG_TOKEN }}
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+          AR_REPO: ${{ vars.GCP_AR_REPO || 'p521-ci' }}
+          VM_SA: ${{ vars.GCP_VM_SERVICE_ACCOUNT }}
+          X64_MTYPE: ${{ vars.GCP_X64_MACHINE_TYPE || 'n2-highcpu-48' }}
+          X64_WORKERS: ${{ vars.GCP_X64_WORKERS || '24' }}
+          ARM64_MTYPE: ${{ vars.GCP_ARM64_MACHINE_TYPE || 't2a-standard-8' }}
+          ARM64_WORKERS: ${{ vars.GCP_ARM64_WORKERS || '6' }}
+          VG_MTYPE: ${{ vars.GCP_VG_MACHINE_TYPE || 'c3-highcpu-8' }}
+          RUN_UPSTREAM: ${{ steps.scope.outputs.run_upstream }}
+          MAX_MINUTES: ${{ vars.GCP_MAX_MINUTES || '90' }}
+        run: |
+          set -euo pipefail
+          DF_HASH="$(sha256sum ci/linux-debian.Dockerfile | awk '{print substr($1,1,12)}')"
+          REG_TOKEN="$(curl -fsSL -X POST \
+            -H "Authorization: Bearer ${GH_PAT}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners/registration-token" \
+            | jq -r '.token // empty')"
+          if [ -z "$REG_TOKEN" ]; then
+            echo "::warning::Failed to obtain GitHub runner registration token; falling back to GitHub-hosted runners."
+            exit 0
+          fi
+          echo "::add-mask::${REG_TOKEN}"
+          RUNNER_VER="$(curl -fsSL -H "Authorization: Bearer ${GH_PAT}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/actions/runner/releases/latest" \
+            | jq -r '.tag_name // empty' | sed 's/^v//' || true)"
+          RUNNER_VER="${RUNNER_VER:-2.339.0}"
+
+          X64_IMG="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/linux-debian:x86_64-${DF_HASH}"
+          ARM64_IMG="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/linux-debian:arm64-${DF_HASH}"
+          X64_CACHED="false"
+          ARM64_CACHED="false"
+          if gcloud artifacts docker images describe "$X64_IMG" --project="$PROJECT_ID" >/dev/null 2>&1; then
+            X64_CACHED="true"
+          fi
+          if gcloud artifacts docker images describe "$ARM64_IMG" --project="$PROJECT_ID" >/dev/null 2>&1; then
+            ARM64_CACHED="true"
+          fi
+
+          create_vm() {
+            local name="$1" mtype="$2" img_family="$3" arch="$4" label="$5" workers="$6" ar_img="$7" zones="$8" disk_gb="$9"
+            for attempt in 1 2; do
+              for z in $zones; do
+                if gcloud compute instances create "$name" \
+                  --project="$PROJECT_ID" \
+                  --zone="$z" \
+                  --machine-type="$mtype" \
+                  --provisioning-model=SPOT \
+                  --instance-termination-action=DELETE \
+                  --image-family="$img_family" \
+                  --image-project=ubuntu-os-cloud \
+                  --boot-disk-size="${disk_gb}GB" \
+                  --boot-disk-type=pd-balanced \
+                  --service-account="$VM_SA" \
+                  --scopes=https://www.googleapis.com/auth/cloud-platform \
+                  --labels="app=p521-ci,run-id=${GITHUB_RUN_ID},arch=${arch}" \
+                  --metadata="gh-repo=${GITHUB_REPOSITORY},gh-reg-token=${REG_TOKEN},runner-label=${label},runner-arch=${arch},runner-version=${RUNNER_VER},worker-count=${workers},ar-image=${ar_img},max-minutes=${MAX_MINUTES}" \
+                  --metadata-from-file="startup-script=.github/scripts/gcp-runner-startup.sh" \
+                  --quiet >/dev/null 2>&1; then
+                  echo "$z"
+                  return 0
+                fi
+              done
+              if [ "$attempt" = "1" ]; then
+                sleep 20
+              fi
+            done
+            return 1
+          }
+
+          wait_runner_online() {
+            local label="$1"
+            for _ in $(seq 1 48); do
+              CNT="$(curl -fsSL -H "Authorization: Bearer ${GH_PAT}" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+                | jq --arg lbl "$label" '[.runners[] | select(.status == "online" and (.labels | map(.name) | index($lbl)))] | length')"
+              if [ "${CNT:-0}" -ge 1 ]; then
+                return 0
+              fi
+              sleep 5
+            done
+            return 1
+          }
+
+          X64_LABEL="gcp-x64-${GITHUB_RUN_ID}"
+          ARM64_LABEL="gcp-arm64-${GITHUB_RUN_ID}"
+          VG_LABEL="gcp-vgi686-${GITHUB_RUN_ID}"
+          X64_VM="p521-ci-x64-${GITHUB_RUN_ID}"
+          ARM64_VM="p521-ci-arm64-${GITHUB_RUN_ID}"
+          VG_VM="p521-ci-vgi686-${GITHUB_RUN_ID}"
+
+          X64_ZONE="$(create_vm "$X64_VM" "$X64_MTYPE" "ubuntu-2404-lts-amd64" "x64" "$X64_LABEL" "$X64_WORKERS" "$X64_IMG" "${REGION}-a ${REGION}-b ${REGION}-c ${REGION}-f" 60 || true)"
+          ARM64_ZONE="$(create_vm "$ARM64_VM" "$ARM64_MTYPE" "ubuntu-2404-lts-arm64" "arm64" "$ARM64_LABEL" "$ARM64_WORKERS" "$ARM64_IMG" "${REGION}-a ${REGION}-b ${REGION}-f" 40 || true)"
+          VG_ZONE=""
+          if [ "$RUN_UPSTREAM" = "true" ]; then
+            VG_ZONE="$(create_vm "$VG_VM" "$VG_MTYPE" "ubuntu-2404-lts-amd64" "x64" "$VG_LABEL" 2 "$X64_IMG" "${REGION}-a ${REGION}-b ${REGION}-c ${REGION}-f" 25 || true)"
+          else
+            VG_VM=""
+          fi
+
+          USE_GCP="false"
+          OUT_X64="ubuntu-latest"
+          OUT_X64_2404="ubuntu-24.04"
+          OUT_ARM64="ubuntu-24.04-arm"
+          OUT_X64_CACHED="false"
+          OUT_ARM64_CACHED="false"
+
+          if [ -n "$X64_ZONE" ]; then
+            if wait_runner_online "$X64_LABEL"; then
+              USE_GCP="true"
+              OUT_X64="$X64_LABEL"
+              OUT_X64_2404="$X64_LABEL"
+              OUT_X64_CACHED="$X64_CACHED"
+              echo "x64 GCP runner online: ${X64_VM} (${X64_ZONE}, ${X64_MTYPE}, workers=${X64_WORKERS}, cached=${X64_CACHED})"
+            else
+              echo "::warning::x64 GCP runner failed to come online; deleting ${X64_VM} and falling back."
+              for _ in 1 2 3 4 5; do
+            OUT="$(gcloud compute instances delete "$X64_VM" --project="$PROJECT_ID" --zone="$X64_ZONE" --quiet 2>&1)" && break
+            echo "$OUT"
+            echo "$OUT" | grep -q "was not found" && break
+            sleep 5
+          done
+              X64_VM=""
+              X64_ZONE=""
+            fi
+          fi
+
+          if [ -n "$ARM64_ZONE" ]; then
+            if wait_runner_online "$ARM64_LABEL"; then
+              USE_GCP="true"
+              OUT_ARM64="$ARM64_LABEL"
+              OUT_ARM64_CACHED="$ARM64_CACHED"
+              echo "arm64 GCP runner online: ${ARM64_VM} (${ARM64_ZONE}, ${ARM64_MTYPE}, workers=${ARM64_WORKERS}, cached=${ARM64_CACHED})"
+            else
+              echo "::warning::arm64 GCP runner failed to come online; deleting ${ARM64_VM} and falling back."
+              for _ in 1 2 3 4 5; do
+            OUT="$(gcloud compute instances delete "$ARM64_VM" --project="$PROJECT_ID" --zone="$ARM64_ZONE" --quiet 2>&1)" && break
+            echo "$OUT"
+            echo "$OUT" | grep -q "was not found" && break
+            sleep 5
+          done
+              ARM64_VM=""
+              ARM64_ZONE=""
+            fi
+          fi
+
+          OUT_VG="$OUT_X64"
+          if [ -n "$VG_ZONE" ]; then
+            if wait_runner_online "$VG_LABEL"; then
+              USE_GCP="true"
+              OUT_VG="$VG_LABEL"
+              echo "vgi686 GCP runner online: ${VG_VM} (${VG_ZONE}, ${VG_MTYPE}, workers=2, cached=${X64_CACHED})"
+            else
+              echo "::warning::vgi686 GCP runner failed to come online; deleting ${VG_VM} and falling back to ${OUT_X64}."
+              for _ in 1 2 3 4 5; do
+            OUT="$(gcloud compute instances delete "$VG_VM" --project="$PROJECT_ID" --zone="$VG_ZONE" --quiet 2>&1)" && break
+            echo "$OUT"
+            echo "$OUT" | grep -q "was not found" && break
+            sleep 5
+          done
+              VG_VM=""
+              VG_ZONE=""
+            fi
+          else
+            VG_VM=""
+          fi
+
+          {
+            echo "use_gcp=${USE_GCP}"
+            echo "x64_runner=${OUT_X64}"
+            echo "x64_2404_runner=${OUT_X64_2404}"
+            echo "arm64_runner=${OUT_ARM64}"
+            echo "vg_i686_runner=${OUT_VG}"
+            echo "x64_cached=${OUT_X64_CACHED}"
+            echo "arm64_cached=${OUT_ARM64_CACHED}"
+            echo "x64_vm=${X64_VM}"
+            echo "x64_zone=${X64_ZONE}"
+            echo "arm64_vm=${ARM64_VM}"
+            echo "arm64_zone=${ARM64_ZONE}"
+            echo "vg_vm=${VG_VM}"
+            echo "vg_zone=${VG_ZONE}"
+          } >> "$GITHUB_OUTPUT"
+
+  docker_cache:
+    name: "Build ${{ matrix.arch }} Docker image"
+    needs: setup_gcp_runners
+    if: ${{ needs.setup_gcp_runners.outputs.x64_cached != 'true' || needs.setup_gcp_runners.outputs.arm64_cached != 'true' }}
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      cache_scope: ${{ steps.cache_timestamp.outputs.period }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Get cache validity period
+        id: cache_timestamp
+        run: echo "period=$((10#$(date +%V) / 4))" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          # See: https://github.com/moby/buildkit/issues/3969.
+          driver-opts: |
+            network=host
+
+      - name: Build container
+        uses: docker/build-push-action@v7
+        with:
+          file: ./ci/linux-debian.Dockerfile
+          cache-from: type=gha,scope=${{ runner.arch }}-${{ steps.cache_timestamp.outputs.period }}
+          cache-to: type=gha,scope=${{ runner.arch }}-${{ steps.cache_timestamp.outputs.period }},mode=min
+
+  x86_64-debian:
+    name: "x86_64: Linux (Debian stable)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: { WIDEMUL: 'int64' }
+          - env_vars: { WIDEMUL: 'int128' }
+          - env_vars: { WIDEMUL: 'int128_struct' }
+          - env_vars: { WIDEMUL: 'int128', ASM: 'x86_64' }
+          - env_vars: { CTIMETESTS: 'no', CPPFLAGS: '-DVERIFY' }
+          - env_vars: { BUILD: 'distcheck', WITH_VALGRIND: 'no', CTIMETESTS: 'no', BENCH: 'no' }
+          - env_vars: { CPPFLAGS: '-DDETERMINISTIC' }
+          - env_vars: { CFLAGS: '-O0', CTIMETESTS: 'no' }
+          - env_vars: { CFLAGS: '-O1' }
+          - env_vars: { ECMULTGENKB: 2, ECMULTWINDOW: 2 }
+          - env_vars: { ECMULTGENKB: 86, ECMULTWINDOW: 4 }
+          - env_vars: { ECDH: 'no' }
+          - env_vars: { RECOVERY: 'no' }
+          - env_vars: { EXTRAKEYS: 'no', SCHNORRSIG: 'no', MUSIG: 'no', SILENTPAYMENTS: 'no' }
+          - env_vars: { SCHNORRSIG: 'no', MUSIG: 'no' }
+          - env_vars: { MUSIG: 'no' }
+          - env_vars: { ELLSWIFT: 'no' }
+          - env_vars: { SILENTPAYMENTS: 'no' }
+        cc:
+          - 'gcc'
+          - 'clang'
+          - 'gcc-snapshot'
+          - 'clang-snapshot'
+
+    env:
+      CC: ${{ matrix.cc }}
+
+    steps:
+      - &CHECKOUT
+        name: Checkout
+        uses: actions/checkout@v5
+
+      - &CI_SCRIPT_IN_DOCKER
+        name: CI script
+        env: ${{ matrix.configuration.env_vars }}
+        uses: ./.github/actions/run-in-docker-action
+        with:
+          dockerfile: ./ci/linux-debian.Dockerfile
+          scope: ${{ runner.arch }}-${{ needs.docker_cache.outputs.cache_scope }}
+          command: ${{ needs.setup_gcp_runners.outputs.run_upstream == 'true' && './ci/ci.sh && if [ -x ./p521/ci/ci.sh ]; then ./p521/ci/ci.sh; fi' || 'if [ -x ./p521/ci/ci.sh ]; then ./p521/ci/ci.sh; fi' }}
+
+      - &PRINT_LOGS
+        name: Print logs
+        uses: ./.github/actions/print-logs
+        if: ${{ !cancelled() }}
+
+  i686_debian:
+    name: "i686: Linux (Debian stable)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: {}
+        cc:
+          - 'i686-linux-gnu-gcc'
+          - 'clang --target=i686-pc-linux-gnu -isystem /usr/i686-linux-gnu/include'
+
+    env:
+      HOST: 'i686-linux-gnu'
+      CC: ${{ matrix.cc }}
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  s390x_debian:
+    name: "s390x (big-endian): Linux (Debian stable, QEMU)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      matrix:
+        configuration:
+          - env_vars: {}
+
+    env:
+      WRAPPER_CMD: 'qemu-s390x'
+      SECP256K1_TEST_ITERS: 16
+      HOST: 's390x-linux-gnu'
+      WITH_VALGRIND: 'no'
+      CTIMETESTS: 'no'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  arm32_debian:
+    name: "ARM32: Linux (Debian stable, QEMU)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: {}
+          - env_vars: { EXPERIMENTAL: 'yes', ASM: 'arm32' }
+
+    env:
+      WRAPPER_CMD: 'qemu-arm'
+      SECP256K1_TEST_ITERS: 16
+      HOST: 'arm-linux-gnueabihf'
+      WITH_VALGRIND: 'no'
+      CTIMETESTS: 'no'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  arm64-debian:
+    name: "arm64: Linux (Debian stable)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.arm64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    env:
+      SECP256K1_TEST_ITERS: 16
+      CC: ${{ matrix.cc }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: {}
+        cc:
+          - 'gcc'
+          - 'clang'
+          - 'gcc-snapshot'
+          - 'clang-snapshot'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  ppc64le_debian:
+    name: "ppc64le: Linux (Debian stable, QEMU)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      matrix:
+        configuration:
+          - env_vars: {}
+
+    env:
+      WRAPPER_CMD: 'qemu-ppc64le'
+      SECP256K1_TEST_ITERS: 16
+      HOST: 'powerpc64le-linux-gnu'
+      WITH_VALGRIND: 'no'
+      CTIMETESTS: 'no'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  riscv64_debian:
+    name: "riscv64: Linux (Debian stable, QEMU)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      matrix:
+        configuration:
+          - env_vars: {}
+
+    env:
+      WRAPPER_CMD: 'qemu-riscv64'
+      SECP256K1_TEST_ITERS: 16
+      HOST: 'riscv64-linux-gnu'
+      WITH_VALGRIND: 'no'
+      CTIMETESTS: 'no'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  valgrind_x64_debian:
+    name: "Valgrind x64 (${{ matrix.configuration.env_vars.CC }}, ASM=${{ matrix.configuration.env_vars.ASM }})"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: { CC: 'clang', ASM: 'auto' }
+          - env_vars: { CC: 'gcc',   ASM: 'auto', CTIMETESTS: 'yes' }
+          - env_vars: { CC: 'clang', ASM: 'no', ECMULTGENKB: 2, ECMULTWINDOW: 2 }
+
+    env:
+      # The `--error-exitcode` is required to make the test fail if valgrind found errors,
+      # otherwise it will return 0 (https://www.valgrind.org/docs/manual/manual-core.html).
+      WRAPPER_CMD: 'valgrind --error-exitcode=42'
+      CTIMETESTS: 'no'
+      SECP256K1_TEST_ITERS: 2
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  valgrind_i686_debian:
+    name: "Valgrind i686 (${{ matrix.configuration.env_vars.CC }}, ASM=${{ matrix.configuration.env_vars.ASM }})"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.vg_i686_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: { CC: 'i686-linux-gnu-gcc', HOST: 'i686-linux-gnu', ASM: 'auto' }
+          - env_vars: { CC: 'i686-linux-gnu-gcc', HOST: 'i686-linux-gnu', ASM: 'no', ECMULTGENKB: 2, ECMULTWINDOW: 2 }
+
+    env:
+      WRAPPER_CMD: 'valgrind --error-exitcode=42'
+      CTIMETESTS: 'no'
+      SECP256K1_TEST_ITERS: 2
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  valgrind_arm64_debian:
+    name: "Valgrind arm64 (${{ matrix.configuration.env_vars.CC }}, ASM=${{ matrix.configuration.env_vars.ASM }})"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.arm64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: { CC: 'clang', ASM: 'auto', CTIMETESTS: 'yes' }
+          - env_vars: { CC: 'clang', ASM: 'no', ECMULTGENKB: 2, ECMULTWINDOW: 2, CTIMETESTS: 'yes' }
+
+    env:
+      WRAPPER_CMD: 'valgrind --error-exitcode=42'
+      CTIMETESTS: 'no'
+      SECP256K1_TEST_ITERS: 2
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  sanitizers_debian:
+    name: "UBSan, ASan, LSan"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: { CC: 'clang',                                      ASM: 'auto' }
+          - env_vars: { CC: 'i686-linux-gnu-gcc', HOST: 'i686-linux-gnu', ASM: 'auto' }
+          - env_vars: { CC: 'clang',                                      ASM: 'no', ECMULTGENKB: 2, ECMULTWINDOW: 2 }
+          - env_vars: { CC: 'i686-linux-gnu-gcc', HOST: 'i686-linux-gnu', ASM: 'no', ECMULTGENKB: 2, ECMULTWINDOW: 2 }
+
+    env:
+      CTIMETESTS: 'no'
+      CFLAGS: '-fsanitize=undefined,address -g'
+      UBSAN_OPTIONS: 'print_stacktrace=1:halt_on_error=1'
+      ASAN_OPTIONS: 'strict_string_checks=1:detect_stack_use_after_return=1:detect_leaks=1'
+      LSAN_OPTIONS: 'use_unaligned=1'
+      SECP256K1_TEST_ITERS: 32
+      SYMBOL_CHECK: 'no'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  exhaustive_debian:
+    name: "Exhaustive tests, group order ${{ matrix.configuration.env_vars.EXHAUSTIVE_TEST_ORDER }}"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && needs.setup_gcp_runners.outputs.run_upstream == 'true' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars: { EXHAUSTIVE_TEST_ORDER: 7 }
+          # A full run takes weeks: run one part in 20000.
+          - env_vars: { EXHAUSTIVE_TEST_ORDER: 199, EXHAUSTIVE_TEST_ARGS: '2 00000000000000000000000000000000 20000 0' }
+
+    env:
+      CC: 'gcc'
+      BUILD: 'exhaustive_tests'
+      WITH_VALGRIND: 'no'
+      CTIMETESTS: 'no'
+      BENCH: 'no'
+      EXAMPLES: 'no'
+      SYMBOL_CHECK: 'no'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  msan_debian:
+    name: "MSan"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - env_vars:
+              CTIMETESTS: 'yes'
+              CFLAGS: '-fsanitize=memory -fsanitize-recover=memory -g'
+          - env_vars:
+              ECMULTGENKB: 2
+              ECMULTWINDOW: 2
+              CTIMETESTS: 'yes'
+              CFLAGS: '-fsanitize=memory -fsanitize-recover=memory -g -O3'
+          - env_vars:
+              # -fsanitize-memory-param-retval is clang's default, but our build system disables it
+              # when ctime_tests when enabled.
+              CFLAGS: '-fsanitize=memory -fsanitize-recover=memory -fsanitize-memory-param-retval -g'
+              CTIMETESTS: 'no'
+        cc:
+          - 'clang'
+          - 'clang-snapshot'
+
+    env:
+      CC: ${{ matrix.cc }}
+      SECP256K1_TEST_ITERS: 32
+      ASM: 'no'
+      WITH_VALGRIND: 'no'
+      SYMBOL_CHECK: 'no'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  mingw_debian:
+    name: ${{ matrix.configuration.job_name }}
+    # Wine fails on ubuntu-26.04 until https://github.com/actions/runner-images/issues/14790 is fixed.
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_2404_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    env:
+      WRAPPER_CMD: 'wine'
+      WITH_VALGRIND: 'no'
+      CTIMETESTS: 'no'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - job_name: 'x86_64 (mingw32-w64): Windows (Debian stable, Wine)'
+            env_vars:
+              HOST: 'x86_64-w64-mingw32'
+          - job_name: 'i686 (mingw32-w64): Windows (Debian stable, Wine)'
+            env_vars:
+              HOST: 'i686-w64-mingw32'
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  arm64-macos-native:
+    name: "ARM64: macOS"
+    # See: https://github.com/actions/runner-images#available-images.
+    runs-on: macos-latest
+    needs: setup_gcp_runners
+
+    env:
+      CC: 'clang'
+      WITH_VALGRIND: 'no'
+      CTIMETESTS: 'no'
+      SYMBOL_CHECK: 'no'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        env_vars:
+          - { WIDEMUL: 'int128' }
+          - { WIDEMUL: 'int64' }
+
+    steps:
+      - *CHECKOUT
+
+      - name: Setup Homebrew
+        if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+        uses: ./.github/actions/setup-homebrew
+
+      - name: Install Homebrew packages
+        if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+        run: |
+          brew install --quiet automake libtool
+
+      - name: CI script
+        env: ${{ matrix.env_vars }}
+        run: ${{ needs.setup_gcp_runners.outputs.run_upstream == 'true' && './ci/ci.sh && if [ -x ./p521/ci/ci.sh ]; then ./p521/ci/ci.sh; fi' || 'if [ -x ./p521/ci/ci.sh ]; then ./p521/ci/ci.sh; fi' }}
+
+      - name: Symbol check
+        if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+        env:
+          VIRTUAL_ENV: '${{ github.workspace }}/venv'
+        run: |
+          python3 --version
+          python3 -m venv $VIRTUAL_ENV
+          export PATH="$VIRTUAL_ENV/bin:$PATH"
+          python3 -m pip install lief
+          python3 ./tools/symbol-check.py .libs/libsecp256k1.dylib
+
+      - *PRINT_LOGS
+
+  win64-native:
+    name: ${{ matrix.configuration.job_name }}
+    # See: https://github.com/actions/runner-images#available-images.
+    runs-on: windows-2022
+    needs: setup_gcp_runners
+
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration:
+          - job_name: 'x64 (MSVC): Windows (VS 2022, shared)'
+            cmake_options: '-A x64 -DBUILD_SHARED_LIBS=ON'
+            p521_win_args: 'x64 cl'
+            symbol_check: 'true'
+          - job_name: 'x64 (MSVC): Windows (VS 2022, static)'
+            cmake_options: '-A x64 -DBUILD_SHARED_LIBS=OFF'
+            p521_win_args: 'x64 cl'
+          - job_name: 'x64 (MSVC): Windows (VS 2022, int128_struct)'
+            cmake_options: '-A x64 -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128_struct'
+            p521_win_args: 'x64 cl /DUSE_FORCE_WIDEMUL_INT128_STRUCT'
+          - job_name: 'x64 (MSVC): Windows (VS 2022, int128_struct with __(u)mulh)'
+            cmake_options: '-A x64 -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128_struct'
+            cpp_flags: '/DSECP256K1_MSVC_MULH_TEST_OVERRIDE'
+            p521_win_args: 'x64 cl /DUSE_FORCE_WIDEMUL_INT128_STRUCT /DSECP256K1_MSVC_MULH_TEST_OVERRIDE'
+          - job_name: 'x86 (MSVC): Windows (VS 2022)'
+            cmake_options: '-A Win32'
+            p521_win_args: 'x86 cl'
+          - job_name: 'x64 (clang-cl): Windows (VS 2022, shared)'
+            cmake_options: '-T ClangCL -DBUILD_SHARED_LIBS=ON'
+            p521_win_args: 'x64 clang-cl'
+            symbol_check: 'true'
+          - job_name: 'x64 (clang-cl): Windows (VS 2022, static)'
+            cmake_options: '-T ClangCL -DBUILD_SHARED_LIBS=OFF'
+            p521_win_args: 'x64 clang-cl'
+          - job_name: 'x64 (clang-cl): Windows (VS 2022, int128_struct)'
+            cmake_options: '-T ClangCL -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128_struct'
+            p521_win_args: 'x64 clang-cl /DUSE_FORCE_WIDEMUL_INT128_STRUCT'
+          - job_name: 'x64 (clang-cl): Windows (VS 2022, int128_struct with __(u)mulh)'
+            cmake_options: '-T ClangCL -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128_struct'
+            cpp_flags: '/DSECP256K1_MSVC_MULH_TEST_OVERRIDE'
+            p521_win_args: 'x64 clang-cl /DUSE_FORCE_WIDEMUL_INT128_STRUCT /DSECP256K1_MSVC_MULH_TEST_OVERRIDE'
+
+    steps:
+      - *CHECKOUT
+
+      - name: Generate buildsystem
+        if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+        run: cmake -E env CFLAGS="/WX ${{ matrix.configuration.cpp_flags }}" cmake -B build -DSECP256K1_ENABLE_MODULE_RECOVERY=ON -DSECP256K1_BUILD_EXAMPLES=ON ${{ matrix.configuration.cmake_options }}
+
+      - name: Build
+        if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+        run: cmake --build build --config RelWithDebInfo -- /p:UseMultiToolTask=true /maxCpuCount
+
+      - name: Binaries info
+        if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+        # Use the bash shell included with Git for Windows.
+        shell: bash
+        run: |
+          cd build/bin/RelWithDebInfo && file *tests.exe bench*.exe libsecp256k1-*.dll || true
+
+      - name: Symbol check
+        if: ${{ needs.setup_gcp_runners.outputs.run_upstream == 'true' && matrix.configuration.symbol_check }}
+        shell: bash
+        run: |
+          py -3 --version
+          py -3 -m pip install lief
+          py -3 ./tools/symbol-check.py build/bin/RelWithDebInfo/libsecp256k1-*.dll
+
+      - name: Check
+        if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+        run: |
+          ctest -C RelWithDebInfo --test-dir build -j ([int]$env:NUMBER_OF_PROCESSORS + 1)
+          build\bin\RelWithDebInfo\bench_ecmult.exe
+          build\bin\RelWithDebInfo\bench_internal.exe
+          build\bin\RelWithDebInfo\bench.exe
+
+      - name: Check secp521r1
+        shell: cmd
+        run: if exist p521\ci\ci_win.bat call p521\ci\ci_win.bat ${{ matrix.configuration.p521_win_args }}
+
+  win64-native-headers:
+    name: "x64 (MSVC): C++ (public headers)"
+    # See: https://github.com/actions/runner-images#available-images.
+    runs-on: windows-2022
+
+    steps:
+      - *CHECKOUT
+
+      - name: C++ (public headers)
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl.exe -c -WX -TP include/*.h || exit /b 1
+          if exist p521\include\secp521r1.h (cl.exe -c -WX -TP -Iinclude -Ip521/include p521/include/*.h || exit /b 1)
+
+  cxx_fpermissive_debian:
+    name: "C++ -fpermissive (entire project)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    strategy:
+      matrix:
+        configuration:
+          - env_vars: {}
+
+    env:
+      CC: 'g++'
+      CFLAGS: '-fpermissive -g'
+      CPPFLAGS: '-DSECP256K1_CPLUSPLUS_TEST_OVERRIDE'
+      WERROR_CFLAGS:
+
+    steps:
+      - *CHECKOUT
+      - *CI_SCRIPT_IN_DOCKER
+      - *PRINT_LOGS
+
+  cxx_headers_debian:
+    name: "C++ (public headers)"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    steps:
+      - *CHECKOUT
+
+      - name: CI script
+        uses: ./.github/actions/run-in-docker-action
+        with:
+          dockerfile: ./ci/linux-debian.Dockerfile
+          scope: ${{ runner.arch }}-${{ needs.docker_cache.outputs.cache_scope }}
+          command: |
+            g++ -Werror include/*.h
+            clang -Werror -x c++-header include/*.h
+            if [ -d p521/include ]; then g++ -Werror -Iinclude -Ip521/include p521/include/*.h && clang -Werror -x c++-header -Iinclude -Ip521/include p521/include/*.h; fi
+
+  p521_checks_debian:
+    name: "secp521r1: reproducibility, co-inclusion & Valgrind ctime"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    steps:
+      - *CHECKOUT
+
+      - name: Check precomp/generator reproducibility, C89/C++ co-inclusion & 3x Valgrind ctime
+        uses: ./.github/actions/run-in-docker-action
+        with:
+          dockerfile: ./ci/linux-debian.Dockerfile
+          scope: ${{ runner.arch }}-${{ needs.docker_cache.outputs.cache_scope }}
+          command: if [ -x ./p521/ci/check_repro.sh ]; then ./p521/ci/check_repro.sh; fi
+
+  p521_fuzz_and_exhaustive_debian:
+    name: "secp521r1: EXHAUSTIVE_TEST_ORDER + libFuzzer smoke"
+    runs-on: ${{ needs.setup_gcp_runners.outputs.x64_runner }}
+    needs: [setup_gcp_runners, docker_cache]
+    if: ${{ !cancelled() && needs.setup_gcp_runners.result == 'success' && (needs.docker_cache.result == 'success' || needs.docker_cache.result == 'skipped') }}
+
+    steps:
+      - *CHECKOUT
+
+      - name: Check EXHAUSTIVE_TEST_ORDER configs and ASan/UBSan/libFuzzer harnesses
+        uses: ./.github/actions/run-in-docker-action
+        with:
+          dockerfile: ./ci/linux-debian.Dockerfile
+          scope: ${{ runner.arch }}-${{ needs.docker_cache.outputs.cache_scope }}
+          command: if [ -x ./p521/ci/check_fuzz_exhaustive.sh ]; then ./p521/ci/check_fuzz_exhaustive.sh; fi
+
+  sage:
+    name: "SageMath prover"
+    runs-on: ubuntu-latest
+    needs: setup_gcp_runners
+    if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+    container:
+      image: sagemath/sagemath:latest
+      options: --user root
+
+    steps:
+      - *CHECKOUT
+
+      - name: CI script
+        run: |
+          cd sage
+          sage prove_group_implementations.sage
+
+  release:
+    runs-on: ubuntu-latest
+    needs: setup_gcp_runners
+    if: needs.setup_gcp_runners.outputs.run_upstream == 'true'
+
+    steps:
+      - *CHECKOUT
+
+      - run: ./autogen.sh && ./configure --enable-dev-mode && make distcheck
+
+      - name: Check installation with Autotools
+        env:
+          CI_INSTALL: ${{ runner.temp }}/${{ github.run_id }}${{ github.action }}/install
+        run: |
+          ./autogen.sh && ./configure --prefix=${{ env.CI_INSTALL }} && make clean && make install && ls -RlAh ${{ env.CI_INSTALL }}
+          gcc -o ecdsa examples/ecdsa.c $(PKG_CONFIG_PATH=${{ env.CI_INSTALL }}/lib/pkgconfig pkg-config --cflags --libs libsecp256k1) -Wl,-rpath,"${{ env.CI_INSTALL }}/lib" && ./ecdsa
+
+      - name: Check installation with CMake
+        env:
+          CI_BUILD: ${{ runner.temp }}/${{ github.run_id }}${{ github.action }}/build
+          CI_INSTALL: ${{ runner.temp }}/${{ github.run_id }}${{ github.action }}/install
+        run: |
+          cmake -B ${{ env.CI_BUILD }} -DCMAKE_INSTALL_PREFIX=${{ env.CI_INSTALL }} && cmake --build ${{ env.CI_BUILD }} && cmake --install ${{ env.CI_BUILD }} && ls -RlAh ${{ env.CI_INSTALL }}
+          gcc -o ecdsa examples/ecdsa.c -I ${{ env.CI_INSTALL }}/include -L ${{ env.CI_INSTALL }}/lib*/ -l secp256k1 -Wl,-rpath,"${{ env.CI_INSTALL }}/lib",-rpath,"${{ env.CI_INSTALL }}/lib64" && ./ecdsa
+
+  teardown_gcp_arm64:
+    name: "Teardown ephemeral GCP arm64 Spot runner"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - setup_gcp_runners
+      - arm64-debian
+      - valgrind_arm64_debian
+    if: ${{ always() && needs.setup_gcp_runners.outputs.arm64_vm != '' }}
+    steps:
+      - name: Authenticate to GCP via OIDC
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Delete arm64 Spot VM and unregister arm64 runners
+        env:
+          GH_PAT: ${{ secrets.GCP_RUNNER_REG_TOKEN }}
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          ARM64_VM: ${{ needs.setup_gcp_runners.outputs.arm64_vm }}
+          ARM64_ZONE: ${{ needs.setup_gcp_runners.outputs.arm64_zone }}
+        run: |
+          set -u
+          for _ in 1 2 3 4 5; do
+            OUT="$(gcloud compute instances delete "$ARM64_VM" --project="$PROJECT_ID" --zone="$ARM64_ZONE" --quiet 2>&1)" && break
+            echo "$OUT"
+            echo "$OUT" | grep -q "was not found" && break
+            sleep 5
+          done
+          if [ -n "$GH_PAT" ]; then
+            IDS="$(curl -fsSL -H "Authorization: Bearer ${GH_PAT}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+              | jq -r --arg lbl "gcp-arm64-${GITHUB_RUN_ID}" '.runners[] | select(.labels | map(.name) | index($lbl)) | .id' || true)"
+            for rid in $IDS; do
+              curl -fsSL -X DELETE -H "Authorization: Bearer ${GH_PAT}" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners/${rid}" >/dev/null || true
+            done
+          fi
+
+  teardown_gcp_valgrind_i686:
+    name: "Teardown ephemeral GCP Valgrind i686 Spot runner"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - setup_gcp_runners
+      - valgrind_i686_debian
+    if: ${{ always() && needs.setup_gcp_runners.outputs.vg_vm != '' }}
+    steps:
+      - name: Authenticate to GCP via OIDC
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Delete Valgrind i686 Spot VM and unregister runners
+        env:
+          GH_PAT: ${{ secrets.GCP_RUNNER_REG_TOKEN }}
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          VG_VM: ${{ needs.setup_gcp_runners.outputs.vg_vm }}
+          VG_ZONE: ${{ needs.setup_gcp_runners.outputs.vg_zone }}
+        run: |
+          set -u
+          for _ in 1 2 3 4 5; do
+            OUT="$(gcloud compute instances delete "$VG_VM" --project="$PROJECT_ID" --zone="$VG_ZONE" --quiet 2>&1)" && break
+            echo "$OUT"
+            echo "$OUT" | grep -q "was not found" && break
+            sleep 5
+          done
+          if [ -n "$GH_PAT" ]; then
+            IDS="$(curl -fsSL -H "Authorization: Bearer ${GH_PAT}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+              | jq -r --arg lbl "gcp-vgi686-${GITHUB_RUN_ID}" '.runners[] | select(.labels | map(.name) | index($lbl)) | .id' || true)"
+            for rid in $IDS; do
+              curl -fsSL -X DELETE -H "Authorization: Bearer ${GH_PAT}" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners/${rid}" >/dev/null || true
+            done
+          fi
+
+  teardown_gcp_x64:
+    name: "Teardown ephemeral GCP x64 Spot runner"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - setup_gcp_runners
+      - x86_64-debian
+      - i686_debian
+      - s390x_debian
+      - arm32_debian
+      - ppc64le_debian
+      - riscv64_debian
+      - valgrind_x64_debian
+      - valgrind_i686_debian
+      - sanitizers_debian
+      - exhaustive_debian
+      - msan_debian
+      - mingw_debian
+      - cxx_fpermissive_debian
+      - cxx_headers_debian
+      - p521_checks_debian
+      - p521_fuzz_and_exhaustive_debian
+    if: ${{ always() && needs.setup_gcp_runners.outputs.x64_vm != '' }}
+    steps:
+      - name: Authenticate to GCP via OIDC
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Delete x64 Spot VM and unregister x64 runners
+        env:
+          GH_PAT: ${{ secrets.GCP_RUNNER_REG_TOKEN }}
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          X64_VM: ${{ needs.setup_gcp_runners.outputs.x64_vm }}
+          X64_ZONE: ${{ needs.setup_gcp_runners.outputs.x64_zone }}
+        run: |
+          set -u
+          for _ in 1 2 3 4 5; do
+            OUT="$(gcloud compute instances delete "$X64_VM" --project="$PROJECT_ID" --zone="$X64_ZONE" --quiet 2>&1)" && break
+            echo "$OUT"
+            echo "$OUT" | grep -q "was not found" && break
+            sleep 5
+          done
+          if [ -n "$GH_PAT" ]; then
+            IDS="$(curl -fsSL -H "Authorization: Bearer ${GH_PAT}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+              | jq -r --arg lbl "gcp-x64-${GITHUB_RUN_ID}" '.runners[] | select(.labels | map(.name) | index($lbl)) | .id' || true)"
+            for rid in $IDS; do
+              curl -fsSL -X DELETE -H "Authorization: Bearer ${GH_PAT}" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners/${rid}" >/dev/null || true
+            done
+          fi

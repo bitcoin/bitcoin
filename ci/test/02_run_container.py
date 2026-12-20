@@ -212,7 +212,12 @@ def main():
     if not os.getenv("DANGER_RUN_CI_ON_HOST"):
         print("Stop and remove CI container by ID")
         run(["docker", "container", "kill", container_id])
-        run(["docker", "network", "rm", network_name])
+        # The container was started with --rm. Its removal is asynchronous
+        # (notably with podman), and the network cannot be removed before it.
+        for attempt in range(30):
+            if run(["docker", "network", "rm", network_name], check=attempt == 29).returncode == 0:
+                break
+            time.sleep(1)
 
 
 if __name__ == "__main__":
