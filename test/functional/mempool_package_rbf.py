@@ -17,6 +17,7 @@ from test_framework.mempool_util import (
 from test_framework.util import (
     assert_greater_than_or_equal,
     assert_equal,
+    get_fee,
 )
 from test_framework.wallet import (
     DEFAULT_FEE,
@@ -246,8 +247,7 @@ class PackageRBFTest(BitcoinTestFramework):
         pkg_results = node.submitpackage([package_parent["hex"], package_child["hex"]], maxfeerate=0)
         assert_equal(f"package RBF failed: too many potential replacements, rejecting replacement {package_child['txid']}; too many conflicting clusters ({num_coins} > {MAX_REPLACEMENT_CANDIDATES})", pkg_results["package_msg"])
         # The parent's own result shows it was rejected on feerate, not by the single-transaction RBF checks
-        min_relay_sat_per_kvb = int(node.getnetworkinfo()["relayfee"] * COIN)
-        parent_min_relay_fee = -(-min_relay_sat_per_kvb * package_parent["tx"].get_vsize() // 1000)
+        parent_min_relay_fee = int(get_fee(package_parent["tx"].get_vsize(), node.getnetworkinfo()["relayfee"]) * COIN)
         assert_equal(f"min relay fee not met, 0 < {parent_min_relay_fee}", pkg_results["tx-results"][package_parent["wtxid"]]["error"])
         self.assert_mempool_contents(expected=expected_txns)
 
