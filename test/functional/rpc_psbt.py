@@ -41,6 +41,7 @@ from test_framework.psbt import (
     PSBT_IN_MUSIG2_PUB_NONCE,
     PSBT_IN_NON_WITNESS_UTXO,
     PSBT_IN_PROPRIETARY,
+    PSBT_IN_REQUIRED_HEIGHT_LOCKTIME,
     PSBT_IN_TAP_BIP32_DERIVATION,
     PSBT_IN_TAP_INTERNAL_KEY,
     PSBT_IN_TAP_LEAF_SCRIPT,
@@ -889,6 +890,51 @@ class PSBTTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "The PSBT version can only be 2 or 0", self.nodes[0].walletcreatefundedpsbt, inputs=[utxo], outputs=outputs, psbt_version=1)
         assert_raises_rpc_error(-8, "The PSBT version can only be 2 or 0", self.nodes[0].converttopsbt, hexstring=rawtx, psbt_version=1)
         assert_raises_rpc_error(-8, "The PSBT version can only be 2 or 0", self.nodes[0].psbtbumpfee, txid=tobump, psbt_version=1)
+
+    def test_psbtv2_required_height_locktime(self):
+        self.log.info("Check that PSBTv2 required heights survive signing and finalization")
+        node = self.nodes[0]
+        wallet = node.get_wallet_rpc(self.default_wallet_name)
+        inputs = self.create_outpoints(node, outputs=[
+            {wallet.getnewaddress(address_type="bech32"): 1},
+            {wallet.getnewaddress(address_type="bech32"): 1},
+        ])
+        self.generate(node, 1)
+
+        for txin in inputs:
+            txin["sequence"] = MAX_BIP125_RBF_SEQUENCE
+
+        psbt = PSBT.from_base64(node.createpsbt(
+            inputs=inputs,
+            outputs=[{wallet.getnewaddress(): Decimal("1.9999")}],
+            locktime=10,
+            psbt_version=2,
+        ))
+        required_heights = [20, 30]
+        for txin, height in zip(psbt.i, required_heights, strict=True):
+            txin.map[PSBT_IN_REQUIRED_HEIGHT_LOCKTIME] = height.to_bytes(4, "little")
+
+        def check_heights(psbt_b64):
+            parsed = PSBT.from_base64(psbt_b64)
+            assert_equal(
+                [int.from_bytes(txin.map[PSBT_IN_REQUIRED_HEIGHT_LOCKTIME], "little")
+                 for txin in parsed.i],
+                required_heights,
+            )
+            return parsed
+
+        signed = wallet.walletprocesspsbt(psbt.to_base64(), finalize=False)["psbt"]
+        assert all(PSBT_IN_FINAL_SCRIPTWITNESS not in txin.map for txin in check_heights(signed).i)
+
+        finalized = node.finalizepsbt(signed, extract=False)
+        assert finalized["complete"]
+        assert all(PSBT_IN_FINAL_SCRIPTWITNESS in txin.map for txin in check_heights(finalized["psbt"]).i)
+
+        raw = node.finalizepsbt(finalized["psbt"])["hex"]
+        assert_equal(node.decoderawtransaction(raw)["locktime"], max(required_heights))
+        txid = node.sendrawtransaction(raw)
+        self.generate(node, 1)
+        assert_equal(node.gettxout(txid, 0)["confirmations"], 1)
 
     def test_psbt_with_invalid_signature(self):
         self.log.info("Test descriptorprocesspsbt with invalid signature in signed PSBT")
@@ -1849,6 +1895,7 @@ class PSBTTest(BitcoinTestFramework):
         self.test_psbt_version()
         self.test_psbt_with_invalid_signature()
         self.test_musig2_untrusted_derivation()
+        self.test_psbtv2_required_height_locktime()
 
 if __name__ == '__main__':
     PSBTTest(__file__).main()
