@@ -1070,8 +1070,27 @@ BOOST_AUTO_TEST_CASE(http_request_deadline_io_loop_tests)
     }
     BOOST_CHECK(received.starts_with("HTTP/1.1 200 OK\r\n"));
 
-    // With the reply out, nothing restarts the deadline or the idle timer any
-    // more, so the client holding an unfinished request is dropped.
+    // Check that once the reply is fully sent, the client is disconnected if it
+    // doesn't finish its next request in time.
+    //
+    // Avoid a race with the I/O thread before moving the clock. The last reply
+    // bytes become visible inside Send(), before the I/O thread updates the
+    // timers. Moving the clock in that gap starts them over, and the client is
+    // not dropped. A header line for the next request cannot be read until the
+    // final send pass finishes, so waiting for it to be read means the timers
+    // are already updated before the clock moves.
+    auto trickle_header = [&](std::string_view line) {
+        pipes->recv.PushBytes(line.data(), line.size());
+        attempts = 6000;
+        char peek{};
+        while (pipes->recv.GetBytes(&peek, 1, MSG_PEEK) > 0 && server.GetConnectionsCount() == 1) {
+            std::this_thread::sleep_for(10ms);
+            BOOST_REQUIRE(--attempts > 0);
+        }
+        BOOST_REQUIRE_EQUAL(server.GetConnectionsCount(), 1);
+    };
+    trickle_header("X-Trickle: 1\r\n");
+
     clock += timeout + 1s;
     attempts = 6000;
     while (server.GetConnectionsCount() != 0) {
