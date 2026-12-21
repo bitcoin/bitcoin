@@ -91,6 +91,12 @@ static void WalletShowInfo(CWallet* wallet_instance)
     tfm::format(std::cout, "Address Book: %zu\n", wallet_instance->m_address_book.size());
 }
 
+static bool IsDeprecatedCommandEnabled(const std::string& command)
+{
+    const std::vector<std::string> enabled_commands = gArgs.GetArgs("-deprecated");
+    return find(enabled_commands.begin(), enabled_commands.end(), command) != enabled_commands.end();
+}
+
 bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
 {
     {
@@ -136,6 +142,11 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
         WalletShowInfo(wallet_instance.get());
         wallet_instance->Close();
     } else if (command == "dump") {
+        if (!IsDeprecatedCommandEnabled(command)) {
+            tfm::format(std::cerr, "The 'dump' command is deprecated and will be removed in a future version. Use -deprecated=dump to use this command\n");
+            return false;
+        }
+
         DatabaseOptions options;
         ReadDatabaseArgs(args, options);
         options.require_existing = true;
@@ -160,6 +171,11 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
         tfm::format(std::cout, "The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n");
         return ret;
     } else if (command == "createfromdump") {
+        if (!IsDeprecatedCommandEnabled(command)) {
+            tfm::format(std::cerr, "The 'createfromdump' command is deprecated and will be removed in a future version. Use -deprecated=createfromdump to use this command\n");
+            return false;
+        }
+
         bilingual_str error;
         bool ret = CreateFromDump(args, name, path, error);
         if (!ret && !error.empty()) {
