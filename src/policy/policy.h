@@ -63,6 +63,10 @@ inline constexpr unsigned int MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE{80};
 inline constexpr unsigned int MAX_STANDARD_P2WSH_SCRIPT_SIZE{3600};
 /** The maximum size of a standard ScriptSig */
 inline constexpr unsigned int MAX_STANDARD_SCRIPTSIG_SIZE{1650};
+/** Maximum size of one ANCHOA anchor scriptPubKey considered standard. */
+inline constexpr unsigned int MAX_ANCHOA_ANCHOR_SCRIPT_SIZE{4096};
+/** Maximum number of ANCHOA anchor outputs in one standard transaction. */
+inline constexpr unsigned int MAX_ANCHOA_ANCHORS_PER_TX{8};
 /** Min feerate for defining dust.
  * Changing the dust limit changes which transactions are
  * standard and should be done with care and ideally rarely. It makes sense to

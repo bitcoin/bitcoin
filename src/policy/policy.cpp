@@ -138,6 +138,7 @@ bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_dat
     }
 
     unsigned int datacarrier_bytes_left = max_datacarrier_bytes.value_or(0);
+    unsigned int anchoa_anchors = 0;
     TxoutType whichType;
     for (const CTxOut& txout : tx.vout) {
         if (!::IsStandard(txout.scriptPubKey, whichType)) {
@@ -152,6 +153,18 @@ bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_dat
                 return false;
             }
             datacarrier_bytes_left -= size;
+        } else if (whichType == TxoutType::ANCHOA_ANCHOR) {
+            // ANCHOA anchors: ~3.7 KB bare scripts, 0 sigops, spent by pushing
+            // (wid, r, s, z).  Their own budget - MAX_OP_RETURN_RELAY stays for
+            // NULL_DATA.
+            if (txout.scriptPubKey.size() > MAX_ANCHOA_ANCHOR_SCRIPT_SIZE) {
+                reason = "anchoa-anchor-size";
+                return false;
+            }
+            if (++anchoa_anchors > MAX_ANCHOA_ANCHORS_PER_TX) {
+                reason = "anchoa-anchor-count";
+                return false;
+            }
         } else if ((whichType == TxoutType::MULTISIG) && (!permit_bare_multisig)) {
             reason = "bare-multisig";
             return false;
@@ -234,6 +247,9 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
         if (whichType == TxoutType::NONSTANDARD) {
             state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", strprintf("input %u script unknown", i));
             return state;
+        } else if (whichType == TxoutType::ANCHOA_ANCHOR) {
+            // ANCHOA anchors are spent by four pushes; nothing left to check here
+            // (VerifyScript already enforces "exactly one item" and CSV/BIP68).
         } else if (whichType == TxoutType::WITNESS_UNKNOWN) {
             // WITNESS_UNKNOWN failures are typically also caught with a policy
             // flag in the script interpreter, but it can be helpful to catch

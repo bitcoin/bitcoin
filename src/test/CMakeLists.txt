@@ -7,6 +7,7 @@
 add_executable(test_bitcoin
   main.cpp
   addrman_tests.cpp
+  anchoa_tests.cpp
   allocator_tests.cpp
   amount_tests.cpp
   argsman_tests.cpp
@@ -147,6 +148,7 @@ add_executable(test_bitcoin
 
 include(TargetDataSources)
 target_json_data_sources(test_bitcoin
+  data/anchor_vectors.json
   data/base58_encode_decode.json
   data/bip341_wallet_vectors.json
   data/bip352_send_and_receive_vectors.json
