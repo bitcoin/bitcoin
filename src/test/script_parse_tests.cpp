@@ -5,7 +5,6 @@
 #include <core_io.h>
 #include <script/script.h>
 #include <util/strencodings.h>
-
 #include <test/util/common.h>
 
 #include <boost/test/unit_test.hpp>
@@ -13,7 +12,7 @@
 BOOST_AUTO_TEST_SUITE(script_parse_tests)
 BOOST_AUTO_TEST_CASE(parse_script)
 {
-    const std::vector<std::pair<std::string, std::string>> IN_OUT{
+    const std::vector<std::pair<std::string,std::string>> IN_OUT{
         // {IN: script string , OUT: hex string }
         {"", ""},
         {"0", "00"},
@@ -35,19 +34,23 @@ BOOST_AUTO_TEST_CASE(parse_script)
         {"16", "60"},
         {"17", "0111"},
         {"-9", "0189"},
-        {"0x0", "00"},
-        {"0x00", "0100"},
-        {"0x000", "020000"},
-        {"0x0000", "020000"},
-        {"'a'", "0161"},
-        {"'a' 'b'", "01610162"},
-        {"0xab OP_CHECKSIG", "01abac"},
-        {"0x00010203040506070809", "0a00010203040506070809"},
+        {"0x17", "17"},
+        {"'17'", "023137"},
+        {"ELSE", "67"},
+        {"NOP10", "b9"},
     };
+    std::string all_in;
+    std::string all_out;
     for (const auto& [in, out] : IN_OUT) {
-        CScript script{ParseScript(in)};
-        BOOST_CHECK_EQUAL(HexStr(script), out);
+        BOOST_CHECK_EQUAL(HexStr(ParseScript(in)), out);
+        all_in += " " + in + " ";
+        all_out += out;
     }
+    BOOST_CHECK_EQUAL(HexStr(ParseScript(all_in)), all_out);
+
+    BOOST_CHECK_EXCEPTION(ParseScript("11111111111111111111"), std::runtime_error, HasReason("script parse error: decimal numeric value only allowed in the range -0xFFFFFFFF...0xFFFFFFFF"));
+    BOOST_CHECK_EXCEPTION(ParseScript("11111111111"), std::runtime_error, HasReason("script parse error: decimal numeric value only allowed in the range -0xFFFFFFFF...0xFFFFFFFF"));
+    BOOST_CHECK_EXCEPTION(ParseScript("OP_CHECKSIGADD"), std::runtime_error, HasReason("script parse error: unknown opcode"));
 }
 BOOST_AUTO_TEST_CASE(script_to_asm_str_short_push)
 {
