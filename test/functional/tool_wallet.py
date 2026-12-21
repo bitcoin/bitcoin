@@ -40,10 +40,12 @@ class ToolWalletTest(BitcoinTestFramework):
         assert_equal(stdout, '')
         if isinstance(error, tuple):
             assert_equal(p.poll(), error[0])
-            assert error[1] in stderr.strip()
+            if error[1] not in stderr.strip():
+                raise AssertionError(f"'{error[1]}' not in '{stderr.strip()}'")
         else:
             assert_equal(p.poll(), 1)
-            assert error in stderr.strip()
+            if error not in stderr.strip():
+                raise AssertionError(f"'{error}' not in '{stderr.strip()}'")
 
     def assert_tool_output(self, output, *args):
         p = self.bitcoin_wallet_process(*args)
@@ -453,6 +455,11 @@ class ToolWalletTest(BitcoinTestFramework):
         self.assert_raises_tool_error("Wallet name cannot be empty", "-wallet=", "-dumpfile=wallet.dump", "-deprecated=createfromdump", "createfromdump")
         assert not (self.nodes[0].wallets_path / "wallet.dat").exists()
 
+    def test_dump_createfromdump_deprecation(self):
+        self.log.info("Test that dump and createfromdump emit deprecation errors")
+        self.assert_raises_tool_error("The 'dump' command is deprecated and will be removed in a future version. Use -deprecated=dump to use this command", "dump")
+        self.assert_raises_tool_error("The 'createfromdump' command is deprecated and will be removed in a future version. Use -deprecated=createfromdump to use this command", "-wallet=deprecated", "createfromdump")
+
     def run_test(self):
         self.wallet_path = self.nodes[0].wallets_path / self.default_wallet_name / self.wallet_data_filename
         self.test_invalid_tool_commands_and_args()
@@ -466,6 +473,7 @@ class ToolWalletTest(BitcoinTestFramework):
         self.test_dump_very_large_records()
         self.test_no_create_legacy()
         self.test_no_create_unnamed()
+        self.test_dump_createfromdump_deprecation()
 
 
 if __name__ == '__main__':
