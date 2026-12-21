@@ -5,7 +5,6 @@
 export LC_ALL=C.UTF-8
 set -o errexit -o pipefail
 
-source contrib/shell/realpath.bash
 source contrib/shell/git-utils.bash
 
 ################
@@ -41,20 +40,13 @@ EOF
     fi
 }
 
-check_tools cat env readlink dirname basename git
+check_tools cat env dirname git
 
 ################
 # We should be at the top directory of the repository
 ################
 
-same_dir() {
-    local resolved1 resolved2
-    resolved1="$(bash_realpath "${1}")"
-    resolved2="$(bash_realpath "${2}")"
-    [ "$resolved1" = "$resolved2" ]
-}
-
-if ! same_dir "${PWD}" "$(git_root)"; then
+if ! [ "${PWD}" -ef "$(git_root)" ]; then
 cat << EOF
 ERR: This script must be invoked from the top level of the git repository
 
