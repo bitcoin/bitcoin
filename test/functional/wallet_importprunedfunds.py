@@ -16,6 +16,7 @@ from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error,
     find_vout_for_address,
+    set_node_times,
     wallet_importprivkey,
 )
 from test_framework.wallet_util import generate_keypair
@@ -123,10 +124,15 @@ class ImportPrunedFundsTest(BitcoinTestFramework):
         spend_raw = w1.gettransaction(spend_txid)['hex']
         spend_proof = self.nodes[0].gettxoutproof([spend_txid])
 
+        # Keep both transactions outside the two-hour descriptor rescan window.
+        set_node_times(self.nodes, self.nodes[0].getblockchaininfo()["time"] + 3 * 60 * 60)
+        self.generate(self.nodes[0], 6)
+
         self.nodes[0].createwallet("fresh_wallet", disable_private_keys=True)
         fresh_wallet = self.nodes[0].get_wallet_rpc("fresh_wallet")
         desc = w1.getaddressinfo(address3)["desc"]
         fresh_wallet.importdescriptors([{"desc": desc, "timestamp": "now"}])
+        assert_equal(fresh_wallet.listtransactions(), [])
         fresh_wallet.importprunedfunds(funding_raw, funding_proof)
         fresh_wallet.importprunedfunds(spend_raw, spend_proof)
         assert [tx for tx in fresh_wallet.listtransactions() if tx['txid'] == spend_txid]
