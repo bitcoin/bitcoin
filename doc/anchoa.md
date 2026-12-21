@@ -61,3 +61,15 @@ script's `OP_CHECKSEQUENCEVERIFY 8` requires.
 * Vectors: `pull/vectors/` (scripts, scriptSigs, raw txs, Core-mined block record).
 * Reference implementation, desktop (Python/bitcoinlib) and Android (Kotlin) wallets,
   and the CI: the standalone ANCHOA repository (`pull/repo/`).
+
+## Recognition rule (as implemented)
+
+`MatchAnchoaAnchor()` in `src/script/solver.cpp`:
+
+1. last byte is `OP_1` (0x51) — the emitter's "leave true on top";
+2. first element is a direct 19-byte push: `ANCHOA1` + `m`, `DELTA`, `TARGET` as
+   little-endian 32-bit words, compared against the current protocol constants;
+3. walking the remaining opcodes: `OP_CHECKSEQUENCEVERIFY` occurs, and the opcode
+   count stays within `MAX_OPS_PER_SCRIPT` (the emitter uses 199 of 201).
+
+`vSolutions` stays empty: an anchor has no pubkey, hash or redeem script.
