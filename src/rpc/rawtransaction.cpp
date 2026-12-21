@@ -483,7 +483,7 @@ static RPCMethod decodescript()
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::STR, "asm", "Disassembly of the script"},
+                {RPCResult::Type::STR, "asm", "Disassembly of the script. Data pushes of up to 4 bytes are shown as decimal numbers, longer pushes as hex; use the hex field to disambiguate short pushes."},
                 {RPCResult::Type::STR, "desc", "Inferred descriptor for the script"},
                 {RPCResult::Type::STR, "type", "The output type (e.g. " + GetAllOutputTypes() + ")"},
                 {RPCResult::Type::STR, "address", /*optional=*/true, "The Bitcoin address (only if a well-defined address exists)"},
