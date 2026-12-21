@@ -616,6 +616,28 @@ FUZZ_TARGET(txgraph)
                 }
                 break;
             } else if (!sel_sim.IsOversized() && command-- == 0) {
+                // GetClusterChunks.
+                auto ref = pick_fn();
+                auto chunks = real->GetClusterChunks(*ref, level_select);
+                // The chunks must consist of the transactions of the cluster, in the same order,
+                // with non-increasing feerates that match the transactions they contain.
+                std::vector<TxGraph::Ref*> chunked;
+                for (size_t chunk_idx{0}; chunk_idx < chunks.size(); ++chunk_idx) {
+                    const auto& [chunk_refs, chunk_feerate] = chunks[chunk_idx];
+                    assert(!chunk_refs.empty());
+                    FeeFrac chunk_sum;
+                    for (TxGraph::Ref* chunk_ref : chunk_refs) {
+                        auto simpos = sel_sim.Find(chunk_ref);
+                        assert(simpos != SimTxGraph::MISSING);
+                        chunk_sum += sel_sim.graph.FeeRate(simpos);
+                        chunked.push_back(chunk_ref);
+                    }
+                    assert(chunk_feerate == chunk_sum);
+                    if (chunk_idx > 0) assert(ByRatio{chunk_feerate} <= ByRatio{chunks[chunk_idx - 1].second});
+                }
+                assert(chunked == real->GetCluster(*ref, level_select));
+                break;
+            } else if (!sel_sim.IsOversized() && command-- == 0) {
                 // GetAncestors/GetDescendants.
                 auto ref = pick_fn();
                 auto result = alt ? real->GetDescendants(*ref, level_select)
@@ -1365,20 +1387,31 @@ FUZZ_TARGET(txgraph)
                     assert(total_size <= max_cluster_size);
                     // Construct a chunking object for the simulated graph, using the reported cluster
                     // linearization as ordering, and compare it against the reported chunk feerates.
-                    if (sims.size() == 1 || level == TxGraph::Level::MAIN) {
-                        auto simlinchunk = ChunkLinearizationInfo(sim.graph, simlin);
-                        DepGraphIndex idx{0};
-                        for (auto& chunk : simlinchunk) {
-                            // Require that the chunks of cluster linearizations are connected (this must
-                            // be the case as all linearizations inside are PostLinearized).
-                            assert(sim.graph.IsConnected(chunk.transactions));
-                            // Check the chunk feerates of all transactions in the cluster.
-                            while (chunk.transactions.Any()) {
-                                assert(chunk.transactions[simlin[idx]]);
-                                chunk.transactions.Reset(simlin[idx]);
+                    auto simlinchunk = ChunkLinearizationInfo(sim.graph, simlin);
+                    // Compare the reported chunks of the cluster against the simulated chunking.
+                    auto cluster_chunks = real->GetClusterChunks(*sim.GetRef(i), level);
+                    assert(cluster_chunks.size() == simlinchunk.size());
+                    std::vector<TxGraph::Ref*> chunked;
+                    for (size_t chunk_idx{0}; chunk_idx < cluster_chunks.size(); ++chunk_idx) {
+                        const auto& [chunk_refs, chunk_feerate] = cluster_chunks[chunk_idx];
+                        assert(chunk_feerate == simlinchunk[chunk_idx].feerate);
+                        assert(sim.MakeSet(chunk_refs) == simlinchunk[chunk_idx].transactions);
+                        chunked.insert(chunked.end(), chunk_refs.begin(), chunk_refs.end());
+                    }
+                    assert(chunked == cluster);
+                    DepGraphIndex idx{0};
+                    for (auto& chunk : simlinchunk) {
+                        // Require that the chunks of cluster linearizations are connected (this must
+                        // be the case as all linearizations inside are PostLinearized).
+                        assert(sim.graph.IsConnected(chunk.transactions));
+                        // Check the chunk feerates of all transactions in the cluster.
+                        while (chunk.transactions.Any()) {
+                            assert(chunk.transactions[simlin[idx]]);
+                            chunk.transactions.Reset(simlin[idx]);
+                            if (sims.size() == 1 || level == TxGraph::Level::MAIN) {
                                 assert(chunk.feerate == real->GetMainChunkFeerate(*cluster[idx]));
-                                ++idx;
                             }
+                            ++idx;
                         }
                     }
                 }
