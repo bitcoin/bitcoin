@@ -23,6 +23,7 @@ enum class TxoutType {
     NONSTANDARD,
     // 'standard' transaction types:
     ANCHOR, //!< anyone can spend script
+    ANCHOA_ANCHOR, //!< ANCHOA beacon anchor: bare script, signature-free spend
     PUBKEY,
     PUBKEYHASH,
     SCRIPTHASH,

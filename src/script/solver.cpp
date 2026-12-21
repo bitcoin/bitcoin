@@ -5,6 +5,8 @@
 
 #include <script/solver.h>
 
+#include <crypto/common.h>
+
 #include <prevector.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
@@ -25,6 +27,7 @@ std::string GetTxnOutputType(TxoutType t)
     case TxoutType::MULTISIG: return "multisig";
     case TxoutType::NULL_DATA: return "nulldata";
     case TxoutType::ANCHOR: return "anchor";
+    case TxoutType::ANCHOA_ANCHOR: return "anchoa_anchor";
     case TxoutType::WITNESS_V0_KEYHASH: return "witness_v0_keyhash";
     case TxoutType::WITNESS_V0_SCRIPTHASH: return "witness_v0_scripthash";
     case TxoutType::WITNESS_V1_TAPROOT: return "witness_v1_taproot";
@@ -138,6 +141,52 @@ std::optional<std::pair<int, std::vector<std::span<const unsigned char>>>> Match
     return std::pair{*threshold, std::move(keyspans)};
 }
 
+/**
+ * ANCHOA anchor (see doc/anchoa.md): a bare legacy script that publishes a public
+ * item table, sums a wallet-selected subset three ways and verifies
+ *
+ *     r = sum a_j,  s = sum j*a_j,  z = sum a_j^2,  r + s + z = DELTA + 30*m
+ *
+ * against (wid, r, s, z) pushed in the scriptSig.  Spending needs no signature.
+ *
+ * Recognition is syntactic and cheap: one 19-byte meta push (beacon "ANCHOA1"
+ * followed by m, DELTA and TARGET as little-endian 32-bit words), an
+ * OP_CHECKSEQUENCEVERIFY opcode, and OP_1 as the final opcode.  A future change of m simply stops matching
+ * old anchors.  vSolutions stays empty - there is nothing to solve for.
+ */
+bool MatchAnchoaAnchor(const CScript& scriptPubKey)
+{
+    if (scriptPubKey.size() < 4 || scriptPubKey[scriptPubKey.size() - 1] != OP_1) {
+        return false;                                   // must end with OP_1
+    }
+    constexpr uint32_t ANCHOA_M{35'791'291};         // 1 + 2*3^2*5*17*149*157
+    constexpr uint32_t ANCHOA_DELTA{11'958'875};     // n_secp256k1 mod m
+    constexpr uint32_t ANCHOA_TARGET{1'085'697'605}; // DELTA + 30*m
+    static constexpr char ANCHOA_BEACON[7]{ 'A', 'N', 'C', 'H', 'O', 'A', '1' };
+
+    CScript::const_iterator pc = scriptPubKey.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> data;
+    // one meta push: beacon (7) || m || DELTA || TARGET (3 x 4-byte LE) = 19 bytes
+    if (!scriptPubKey.GetOp(pc, opcode, data) || data.size() != 19) return false;
+    if (!std::equal(data.begin(), data.begin() + 7, ANCHOA_BEACON)) return false;
+    if (ReadLE32(data.data() + 7) != ANCHOA_M ||
+        ReadLE32(data.data() + 11) != ANCHOA_DELTA ||
+        ReadLE32(data.data() + 15) != ANCHOA_TARGET) {
+        return false;
+    }
+    // walk the rest: the anchor must carry OP_CHECKSEQUENCEVERIFY (its ordering
+    // lock) and must fit the opcode budget (the emitter leaves 2 of headroom)
+    int n_op = 0;
+    bool csv = false;
+    while (pc != scriptPubKey.end()) {
+        if (!scriptPubKey.GetOp(pc, opcode, data)) break;
+        if (opcode == OP_CHECKSEQUENCEVERIFY) csv = true;
+        if (opcode > OP_16 && ++n_op > MAX_OPS_PER_SCRIPT) return false;
+    }
+    return csv;
+}
+
 TxoutType Solver(const CScript& scriptPubKey, std::vector<std::vector<unsigned char>>& vSolutionsRet)
 {
     vSolutionsRet.clear();
@@ -204,6 +253,10 @@ TxoutType Solver(const CScript& scriptPubKey, std::vector<std::vector<unsigned c
         vSolutionsRet.insert(vSolutionsRet.end(), keys.begin(), keys.end());
         vSolutionsRet.push_back({static_cast<unsigned char>(keys.size())}); // safe as size is in range 1..20
         return TxoutType::MULTISIG;
+    }
+
+    if (MatchAnchoaAnchor(scriptPubKey)) {
+        return TxoutType::ANCHOA_ANCHOR;
     }
 
     vSolutionsRet.clear();
