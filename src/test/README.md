@@ -78,9 +78,7 @@ The `-printtoconsole=1` after the two dashes sends debug logging, which
 normally goes only to `debug.log` within the data directory, to the
 standard terminal output as well.
 
-Running `test_bitcoin` creates a temporary working (data) directory with a randomly
-generated pathname within `test_common bitcoin/`, which in turn is within
-the system's temporary directory (see
+`test_bitcoin` uses a randomly named directory in the system temp directory (see
 [`temp_directory_path`](https://en.cppreference.com/w/cpp/filesystem/temp_directory_path)).
 This data directory looks like a simplified form of the standard `bitcoind` data
 directory. Its content will vary depending on the test, but it will always
