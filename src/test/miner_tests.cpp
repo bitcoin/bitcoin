@@ -993,7 +993,7 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
 
     // Advancing the tip makes the template stale: its parent is no longer the tip
     MineBlockInfoChain(*mining);
-    check_result([](CBlock&) {}, BlockValidationResult::BLOCK_RESULT_UNSET, "inconclusive-not-best-prevblk");
+    check_result([](CBlock&) {}, BlockValidationResult::BLOCK_PREV_NOT_TIP, "inconclusive-not-best-prevblk");
 }
 
 BOOST_AUTO_TEST_CASE(block_template_manager)
