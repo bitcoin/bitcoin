@@ -1127,18 +1127,27 @@ public:
 
 namespace interfaces {
 std::unique_ptr<Node> MakeNode(node::NodeContext& context) { return std::make_unique<node::NodeImpl>(context); }
-std::unique_ptr<Chain> MakeChain(node::NodeContext& context) { return std::make_unique<node::ChainImpl>(context); }
+//! Wait for chainstate data to be loaded and a chain tip to be connected.
+//! Return false if the node is shutting down instead.
+static bool WaitLoaded(const node::NodeContext& context)
+{
+    node::KernelNotifications& kernel_notifications(*Assert(context.notifications));
+    util::SignalInterrupt& interrupt(*Assert(context.shutdown_signal));
+    WAIT_LOCK(kernel_notifications.m_tip_block_mutex, lock);
+    kernel_notifications.m_tip_block_cv.wait(lock, [&]() EXCLUSIVE_LOCKS_REQUIRED(kernel_notifications.m_tip_block_mutex) {
+        return (kernel_notifications.m_state.chainstate_loaded && kernel_notifications.TipBlock()) || interrupt;
+    });
+    return !interrupt;
+}
+
+std::unique_ptr<Chain> MakeChain(node::NodeContext& context, bool wait_loaded)
+{
+    if (wait_loaded && !WaitLoaded(context)) return nullptr;
+    return std::make_unique<node::ChainImpl>(context);
+}
 std::unique_ptr<Mining> MakeMining(const node::NodeContext& context, bool wait_loaded)
 {
-    if (wait_loaded) {
-        node::KernelNotifications& kernel_notifications(*Assert(context.notifications));
-        util::SignalInterrupt& interrupt(*Assert(context.shutdown_signal));
-        WAIT_LOCK(kernel_notifications.m_tip_block_mutex, lock);
-        kernel_notifications.m_tip_block_cv.wait(lock, [&]() EXCLUSIVE_LOCKS_REQUIRED(kernel_notifications.m_tip_block_mutex) {
-            return (kernel_notifications.m_state.chainstate_loaded && kernel_notifications.TipBlock()) || interrupt;
-        });
-        if (interrupt) return nullptr;
-    }
+    if (wait_loaded && !WaitLoaded(context)) return nullptr;
     return std::make_unique<node::MinerImpl>(context);
 }
 std::unique_ptr<Rpc> MakeRpc(node::NodeContext& context) { return std::make_unique<node::RpcImpl>(context); }
