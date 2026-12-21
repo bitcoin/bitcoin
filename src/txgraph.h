@@ -137,7 +137,7 @@ public:
      *  oversized. */
     virtual FeePerWeight GetMainChunkFeerate(const Ref& arg) noexcept = 0;
     /** Get pointers to all transactions in the cluster which arg is in. The transactions are
-     *  returned in graph order. The queried graph must not be oversized. Returns {} if
+     *  returned in linearization order. The queried graph must not be oversized. Returns {} if
      *  arg does not exist in the queried graph. */
     virtual std::vector<Ref*> GetCluster(const Ref& arg, Level level) noexcept = 0;
     /** Get pointers to all ancestors of the specified transaction (including the transaction

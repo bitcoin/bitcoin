@@ -407,8 +407,8 @@ FUZZ_TARGET(txgraph)
         return &empty_ref;
     };
 
-    /** Function to construct the correct fee-size diagram a real graph has based on its graph
-     *  order (as reported by GetCluster(), so it works for both main and staging). */
+    /** Function to construct the correct fee-size diagram a real graph has based on its
+     *  linearization order (as reported by GetCluster(), so it works for both main and staging). */
     auto get_diagram_fn = [&](TxGraph::Level level_select) -> std::vector<FeeFrac> {
         int level = level_select == TxGraph::Level::MAIN ? 0 : sims.size() - 1;
         auto& sim = sims[level];
