@@ -669,6 +669,34 @@ BOOST_FIXTURE_TEST_CASE(miniminer_diamond_cluster_chunk, TestChain100Setup)
     }
 }
 
+BOOST_FIXTURE_TEST_CASE(miniminer_equal_feerate_chunks, TestChain100Setup)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    // A parent and child with the same fee and size form two chunks with the same feerate.
+    const auto parent{make_tx({COutPoint{m_coinbase_txns[0]->GetHash(), 0}}, /*num_outputs=*/1)};
+    const auto child{make_tx({COutPoint{parent->GetHash(), 0}}, /*num_outputs=*/1)};
+    TryAddToMempool(pool, entry.Fee(med_fee).FromTx(parent));
+    TryAddToMempool(pool, entry.Fee(med_fee).FromTx(child));
+    const int64_t tx_vsize{Assert(pool.GetEntry(parent->GetHash()))->GetTxSize()};
+    BOOST_CHECK_EQUAL(Assert(pool.GetEntry(child->GetHash()))->GetTxSize(), tx_vsize);
+
+    const node::MiniMiner miniminer_pool(pool, {COutPoint{child->GetHash(), 0}});
+    BOOST_CHECK(miniminer_pool.IsValid());
+    const auto manual_chunks{node::GetChunks({MakeEntry(parent, med_fee), MakeEntry(child, med_fee)}, pool.m_opts.limits)};
+    BOOST_REQUIRE(manual_chunks.has_value());
+    const FeePerWeight tx_feerate(med_fee, GetTransactionWeight(*parent));
+    for (const auto& chunks : {miniminer_pool.GetChunks(), *manual_chunks}) {
+        BOOST_REQUIRE_EQUAL(chunks.size(), 2);
+        BOOST_CHECK(chunks[0].txids == std::vector<Txid>{parent->GetHash()});
+        BOOST_CHECK(chunks[1].txids == std::vector<Txid>{child->GetHash()});
+        BOOST_CHECK(chunks[0].feerate == tx_feerate);
+        BOOST_CHECK(chunks[1].feerate == tx_feerate);
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(calculate_cluster, TestChain100Setup)
 {
     CTxMemPool& pool = *Assert(m_node.mempool);
