@@ -40,7 +40,7 @@ EOF
     fi
 }
 
-check_tools cat env dirname basename git
+check_tools cat env dirname git
 
 ################
 # We should be at the top directory of the repository
