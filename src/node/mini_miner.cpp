@@ -5,26 +5,30 @@
 #include <node/mini_miner.h>
 
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <sync.h>
+#include <txgraph.h>
 #include <txmempool.h>
 #include <util/check.h>
 #include <util/feefrac.h>
 
 #include <algorithm>
 #include <compare>
-#include <numeric>
+#include <memory>
 #include <ranges>
-#include <tuple>
+#include <span>
 #include <utility>
 #include <vector>
 
 namespace node {
 
-MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& outpoints)
+MiniMiner::MiniMiner(CTxMemPool& mempool, const std::vector<COutPoint>& outpoints)
 {
     LOCK(mempool.cs);
+    // txids of to-be-replaced transactions
+    std::set<Txid> to_be_replaced;
     // Find which outpoints to calculate bump fees for.
     // Anything that's spent by the mempool is to-be-replaced
     // Anything otherwise unavailable just has a bump fee of 0
@@ -34,7 +38,7 @@ MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& ou
             // assume that the caller wants to replace this transaction and its descendants. It
             // would be unusual for the transaction to have descendants as the wallet won’t normally
             // attempt to replace transactions with descendants. If the outpoint is from a mempool
-            // transaction, we still need to calculate its ancestors bump fees (added to
+            // transaction, we still need to calculate its bump fee (added to
             // m_requested_outpoints_by_txid below), but after removing the to-be-replaced entries.
             //
             // Note that the descendants of a transaction include the transaction itself. Also note,
@@ -42,7 +46,7 @@ MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& ou
             CTxMemPool::setEntries descendants;
             mempool.CalculateDescendants(mempool.GetIter(ptx->GetHash()).value(), descendants);
             for (const auto& desc_txiter : descendants) {
-                m_to_be_replaced.insert(desc_txiter->GetTx().GetHash());
+                to_be_replaced.insert(desc_txiter->GetTx().GetHash());
             }
         }
 
@@ -50,7 +54,7 @@ MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& ou
             // This UTXO is either confirmed or not yet submitted to mempool.
             // If it's confirmed, no bump fee is required.
             // If it's not yet submitted, we have no information, so return 0.
-            m_bump_fees.emplace(outpoint, 0);
+            m_zero_bump_fee_outpoints.push_back(outpoint);
             continue;
         }
 
@@ -68,282 +72,181 @@ MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& ou
     if (cluster.empty()) {
         // An empty cluster means that at least one of the transactions is missing from the mempool
         // (should not be possible given processing above) or DoS limit was hit.
-        m_ready_to_calculate = false;
+        m_valid = false;
         return;
     }
 
-    // Add every entry to m_entries_by_txid and m_entries, except the ones that will be replaced.
-    for (const auto& txiter : cluster) {
-        if (!m_to_be_replaced.contains(txiter->GetTx().GetHash())) {
-            auto [ancestor_count, ancestor_size, ancestor_fee] = mempool.CalculateAncestorData(*txiter);
-            auto [mapiter, success] = m_entries_by_txid.emplace(txiter->GetTx().GetHash(),
-                MiniMinerMempoolEntry{/*tx_in=*/txiter->GetSharedTx(),
-                                      /*vsize_self=*/txiter->GetTxSize(),
-                                      /*vsize_ancestor=*/int64_t(ancestor_size),
-                                      /*fee_self=*/txiter->GetModifiedFee(),
-                                      /*fee_ancestor=*/ancestor_fee});
-            m_entries.push_back(mapiter);
+    // Outputs of to-be-replaced transactions have a bump fee of 0; spending them is impossible as
+    // they will no longer exist after the replacement.
+    for (auto it{m_requested_outpoints_by_txid.begin()}; it != m_requested_outpoints_by_txid.end();) {
+        if (to_be_replaced.contains(it->first)) {
+            m_zero_bump_fee_outpoints.insert(m_zero_bump_fee_outpoints.end(), it->second.begin(), it->second.end());
+            it = m_requested_outpoints_by_txid.erase(it);
         } else {
-            auto outpoints_it = m_requested_outpoints_by_txid.find(txiter->GetTx().GetHash());
-            if (outpoints_it != m_requested_outpoints_by_txid.end()) {
-                // This UTXO is the output of a to-be-replaced transaction. Bump fee is 0; spending
-                // this UTXO is impossible as it will no longer exist after the replacement.
-                for (const auto& outpoint : outpoints_it->second) {
-                    m_bump_fees.emplace(outpoint, 0);
-                }
-                m_requested_outpoints_by_txid.erase(outpoints_it);
-            }
+            ++it;
         }
     }
 
-    // Build the m_descendant_set_by_txid cache.
-    for (const auto& txiter : cluster) {
-        const auto& txid = txiter->GetTx().GetHash();
-        // Cache descendants for future use. Unlike the real mempool, a descendant MiniMinerMempoolEntry
-        // will not exist without its ancestor MiniMinerMempoolEntry, so these sets won't be invalidated.
-        std::vector<MockEntryMap::iterator> cached_descendants;
-        const bool remove{m_to_be_replaced.contains(txid)};
-        CTxMemPool::setEntries descendants;
-        mempool.CalculateDescendants(txiter, descendants);
-        Assume(descendants.contains(txiter));
-        for (const auto& desc_txiter : descendants) {
-            const auto txid_desc = desc_txiter->GetTx().GetHash();
-            const bool remove_desc{m_to_be_replaced.contains(txid_desc)};
-            auto desc_it{m_entries_by_txid.find(txid_desc)};
-            Assume((desc_it == m_entries_by_txid.end()) == remove_desc);
-            if (remove) Assume(remove_desc);
-            // It's possible that remove=false but remove_desc=true.
-            if (!remove && !remove_desc) {
-                cached_descendants.push_back(desc_it);
-            }
-        }
-        if (remove) {
-            Assume(cached_descendants.empty());
-        } else {
-            m_descendant_set_by_txid.emplace(txid, cached_descendants);
+    // Stage the removal of the to-be-replaced transactions, so that the chunks are those of the
+    // mempool after the replacement.
+    std::unique_ptr<CTxMemPool::ChangeSet> changeset;
+    if (!to_be_replaced.empty()) {
+        changeset = mempool.GetChangeSet();
+        for (const auto& txiter : cluster) {
+            if (to_be_replaced.contains(txiter->GetTx().GetHash())) changeset->StageRemoval(txiter);
         }
     }
 
-    // Release the mempool lock; we now have all the information we need for a subset of the entries
-    // we care about. We will solely operate on the MiniMinerMempoolEntry map from now on.
-    Assume(m_in_block.empty());
+    struct ClusterChunk {
+        MiniMinerChunk chunk;
+        // Total size of this chunk and the chunks before it in its cluster with the same feerate.
+        int64_t equal_feerate_prefix_size;
+        Txid max_txid;
+    };
+    std::vector<ClusterChunk> cluster_chunks;
+    for (const auto& txiter : cluster) {
+        const auto& txid{txiter->GetTx().GetHash()};
+        // Skip to-be-replaced transactions, and transactions whose cluster has already been added.
+        if (to_be_replaced.contains(txid) || m_entries_by_txid.contains(txid)) continue;
+
+        std::vector<CTxMemPool::Chunk> chunks;
+        if (changeset) {
+            chunks = changeset->GetClusterChunks(*txiter);
+        } else {
+            chunks = mempool.GetClusterChunks(*txiter);
+        }
+        for (size_t i{0}; i < chunks.size(); ++i) {
+            const auto& [chunk_entries, chunk_feerate]{chunks[i]};
+            ClusterChunk cluster_chunk{.chunk = {.feerate = chunk_feerate, .txids = {}},
+                                       .equal_feerate_prefix_size = chunk_feerate.size,
+                                       .max_txid = {}};
+            if (i > 0 && ByRatio{chunk_feerate} == ByRatio{cluster_chunks.back().chunk.feerate}) {
+                cluster_chunk.equal_feerate_prefix_size += cluster_chunks.back().equal_feerate_prefix_size;
+            }
+            for (const CTxMemPoolEntry* entry : chunk_entries) {
+                const Txid& entry_txid{entry->GetTx().GetHash()};
+                cluster_chunk.chunk.txids.push_back(entry_txid);
+                cluster_chunk.max_txid = std::max(cluster_chunk.max_txid, entry_txid);
+                m_entries_by_txid.emplace(entry_txid,
+                    Entry{.tx = entry->GetSharedTx(),
+                          .vsize = entry->GetTxSize(),
+                          .fee = entry->GetModifiedFee()});
+            }
+            cluster_chunks.push_back(std::move(cluster_chunk));
+        }
+    }
+
+    // Order the chunks of all clusters as TxGraph does: by feerate, then by equal-feerate prefix
+    // size, then by highest txid.
+    std::ranges::sort(cluster_chunks, [](const ClusterChunk& a, const ClusterChunk& b) {
+        const auto feerate_cmp{ByRatio{a.chunk.feerate} <=> ByRatio{b.chunk.feerate}};
+        if (feerate_cmp != 0) return feerate_cmp > 0;
+        if (a.equal_feerate_prefix_size != b.equal_feerate_prefix_size) {
+            return a.equal_feerate_prefix_size < b.equal_feerate_prefix_size;
+        }
+        return a.max_txid < b.max_txid;
+    });
+    m_chunks.reserve(cluster_chunks.size());
+    for (size_t i{0}; i < cluster_chunks.size(); ++i) {
+        for (const auto& txid : cluster_chunks[i].chunk.txids) {
+            m_entries_by_txid.at(txid).chunk_index = i;
+        }
+        m_chunks.push_back(std::move(cluster_chunks[i].chunk));
+    }
+
     Assume(m_requested_outpoints_by_txid.size() <= outpoints.size());
-    SanityCheck();
 }
 
-MiniMiner::MiniMiner(const std::vector<MiniMinerMempoolEntry>& manual_entries,
-                     const std::map<Txid, std::set<Txid>>& descendant_caches)
-{
-    for (const auto& entry : manual_entries) {
-        const auto& txid = entry.GetTx().GetHash();
-        // We need to know the descendant set of every transaction.
-        if (!Assume(descendant_caches.contains(txid))) {
-            m_ready_to_calculate = false;
-            return;
-        }
-        // Just forward these args onto MiniMinerMempoolEntry
-        auto [mapiter, success] = m_entries_by_txid.emplace(txid, entry);
-        // Txids must be unique; this txid shouldn't already be an entry in m_entries_by_txid
-        if (Assume(success)) m_entries.push_back(mapiter);
-    }
-    // Descendant cache is already built, but we need to translate them to m_entries_by_txid iters.
-    for (const auto& [txid, desc_txids] : descendant_caches) {
-        // Descendant cache should include at least the tx itself.
-        if (!Assume(!desc_txids.empty())) {
-            m_ready_to_calculate = false;
-            return;
-        }
-        std::vector<MockEntryMap::iterator> descendants;
-        for (const auto& desc_txid : desc_txids) {
-            auto desc_it{m_entries_by_txid.find(desc_txid)};
-            // Descendants should only include transactions with corresponding entries.
-            if (!Assume(desc_it != m_entries_by_txid.end())) {
-                m_ready_to_calculate = false;
-                return;
-            } else {
-                descendants.emplace_back(desc_it);
-            }
-        }
-        m_descendant_set_by_txid.emplace(txid, descendants);
-    }
-    Assume(m_to_be_replaced.empty());
-    Assume(m_requested_outpoints_by_txid.empty());
-    Assume(m_bump_fees.empty());
-    Assume(m_inclusion_order.empty());
-    SanityCheck();
-}
-
-// Compare by min(ancestor feerate, individual feerate), then txid
-//
-// Under the ancestor-based mining approach, high-feerate children can pay for parents, but high-feerate
-// parents do not incentive inclusion of their children. Therefore the mining algorithm only considers
-// transactions for inclusion on basis of the minimum of their own feerate or their ancestor feerate.
-struct AncestorFeerateComparator
-{
-    template<typename I>
-    bool operator()(const I& a, const I& b) const {
-        auto min_feerate = [](const MiniMinerMempoolEntry& e) -> FeeFrac {
-            FeeFrac self_feerate(e.GetModifiedFee(), e.GetTxSize());
-            FeeFrac ancestor_feerate(e.GetModFeesWithAncestors(), e.GetSizeWithAncestors());
-            return std::min<ByRatioNegSize<FeeFrac>>(ancestor_feerate, self_feerate);
-        };
-        FeeFrac a_feerate{min_feerate(a->second)};
-        FeeFrac b_feerate{min_feerate(b->second)};
-        if (a_feerate != b_feerate) {
-            return ByRatioNegSize{a_feerate} > ByRatioNegSize{b_feerate};
-        }
-        // Use txid as tiebreaker for stable sorting
-        return a->first < b->first;
-    }
+namespace {
+struct TxidRef : public TxGraph::Ref {
+    Txid txid;
 };
 
-void MiniMiner::DeleteAncestorPackage(const std::set<MockEntryMap::iterator, IteratorComparator>& ancestors)
+std::strong_ordering CompareTxids(const TxGraph::Ref& a, const TxGraph::Ref& b) noexcept
 {
-    Assume(ancestors.size() >= 1);
-    // "Mine" all transactions in this ancestor set.
-    for (auto& anc : ancestors) {
-        Assume(!m_in_block.contains(anc->first));
-        m_in_block.insert(anc->first);
-        m_total_fees += anc->second.GetModifiedFee();
-        m_total_vsize += anc->second.GetTxSize();
-        auto it = m_descendant_set_by_txid.find(anc->first);
-        // Each entry’s descendant set includes itself
-        Assume(it != m_descendant_set_by_txid.end());
-        for (auto& descendant : it->second) {
-            // If this fails, we must be double-deducting. Don't check fees because negative is possible.
-            Assume(descendant->second.GetSizeWithAncestors() >= anc->second.GetTxSize());
-            descendant->second.UpdateAncestorState(-anc->second.GetTxSize(), -anc->second.GetModifiedFee());
-        }
-    }
-    // Delete these entries.
-    for (const auto& anc : ancestors) {
-        m_descendant_set_by_txid.erase(anc->first);
-        // The above loop should have deducted each ancestor's size and fees from each of their
-        // respective descendants exactly once.
-        Assume(anc->second.GetModFeesWithAncestors() == 0);
-        Assume(anc->second.GetSizeWithAncestors() == 0);
-        Assume(std::erase(m_entries, anc) == 1);
-        m_entries_by_txid.erase(anc);
-    }
+    return static_cast<const TxidRef&>(a).txid <=> static_cast<const TxidRef&>(b).txid;
 }
+} // namespace
 
-void MiniMiner::SanityCheck() const
+std::optional<std::vector<MiniMinerChunk>> GetChunks(const std::vector<MiniMinerMempoolEntry>& entries, const kernel::MemPoolLimits& limits)
 {
-    // m_entries, m_entries_by_txid, and m_descendant_set_by_txid all same size
-    Assume(m_entries.size() == m_entries_by_txid.size());
-    Assume(m_entries.size() == m_descendant_set_by_txid.size());
-    // Cached ancestor values should be at least as large as the transaction's own size
-    Assume(std::all_of(m_entries.begin(), m_entries.end(), [](const auto& entry) {
-        return entry->second.GetSizeWithAncestors() >= entry->second.GetTxSize();}));
-    // None of the entries should be to-be-replaced transactions
-    Assume(std::all_of(m_to_be_replaced.begin(), m_to_be_replaced.end(),
-        [&](const auto& txid){ return !m_entries_by_txid.contains(txid); }));
-}
-
-void MiniMiner::BuildMockTemplate(std::optional<CFeeRate> target_feerate)
-{
-    const auto num_txns{m_entries_by_txid.size()};
-    uint32_t sequence_num{0};
-    while (!m_entries_by_txid.empty()) {
-        // Sort again, since transaction removal may change some m_entries' ancestor feerates.
-        std::sort(m_entries.begin(), m_entries.end(), AncestorFeerateComparator());
-
-        // Pick highest ancestor feerate entry.
-        auto best_iter = m_entries.begin();
-        Assume(best_iter != m_entries.end());
-        const auto ancestor_package_size = (*best_iter)->second.GetSizeWithAncestors();
-        const auto ancestor_package_fee = (*best_iter)->second.GetModFeesWithAncestors();
-        // Stop here. Everything that didn't "make it into the block" has bumpfee.
-        if (target_feerate.has_value() &&
-            ancestor_package_fee < target_feerate->GetFee(ancestor_package_size)) {
-            break;
-        }
-
-        // Calculate ancestors on the fly. This lookup should be fairly cheap, and ancestor sets
-        // change at every iteration, so this is more efficient than maintaining a cache.
-        std::set<MockEntryMap::iterator, IteratorComparator> ancestors;
-        {
-            std::set<MockEntryMap::iterator, IteratorComparator> to_process;
-            to_process.insert(*best_iter);
-            while (!to_process.empty()) {
-                auto iter = to_process.begin();
-                Assume(iter != to_process.end());
-                ancestors.insert(*iter);
-                for (const auto& input : (*iter)->second.GetTx().vin) {
-                    if (auto parent_it{m_entries_by_txid.find(input.prevout.hash)}; parent_it != m_entries_by_txid.end()) {
-                        if (!ancestors.contains(parent_it)) {
-                            to_process.insert(parent_it);
-                        }
-                    }
-                }
-                to_process.erase(iter);
+    // Add the entries and their dependencies to a TxGraph to linearize them.
+    std::map<Txid, TxidRef> refs;
+    const auto graph{MakeTxGraph(
+        /*max_cluster_count=*/limits.cluster_count,
+        /*max_cluster_size=*/limits.cluster_size_vbytes * WITNESS_SCALE_FACTOR,
+        /*acceptable_cost=*/ACCEPTABLE_COST,
+        /*fallback_order=*/CompareTxids)};
+    for (const auto& entry : entries) {
+        // Weights must be positive.
+        if (!Assume(entry.feerate.size > 0)) return std::nullopt;
+        TxidRef& ref{refs[entry.tx->GetHash()]};
+        ref.txid = entry.tx->GetHash();
+        graph->AddTransaction(ref, entry.feerate);
+    }
+    for (const auto& entry : entries) {
+        const TxidRef& child{refs.at(entry.tx->GetHash())};
+        for (const auto& input : entry.tx->vin) {
+            if (auto parent{refs.find(input.prevout.hash)}; parent != refs.end()) {
+                graph->AddDependency(/*parent=*/parent->second, /*child=*/child);
             }
         }
-        // Track the order in which transactions were selected.
-        for (const auto& ancestor : ancestors) {
-            m_inclusion_order.emplace(ancestor->first, sequence_num);
-        }
-        DeleteAncestorPackage(ancestors);
-        SanityCheck();
-        ++sequence_num;
     }
-    if (!target_feerate.has_value()) {
-        Assume(m_in_block.size() == num_txns);
-    } else {
-        Assume(m_in_block.empty() || m_total_fees >= target_feerate->GetFee(m_total_vsize));
+    if (graph->IsOversized(TxGraph::Level::MAIN)) {
+        return std::nullopt;
     }
-    Assume(m_in_block.empty() || sequence_num > 0);
-    Assume(m_in_block.size() == m_inclusion_order.size());
-    // Do not try to continue building the block template with a different feerate.
-    m_ready_to_calculate = false;
+    // Draw the chunks in the order a block would include them.
+    std::vector<MiniMinerChunk> chunks;
+    const auto builder{graph->GetBlockBuilder()};
+    while (const auto chunk{builder->GetCurrentChunk()}) {
+        const auto& [chunk_refs, chunk_feerate]{*chunk};
+        MiniMinerChunk& mini_miner_chunk{chunks.emplace_back(MiniMinerChunk{.feerate = chunk_feerate, .txids = {}})};
+        for (const auto* ref : chunk_refs) mini_miner_chunk.txids.push_back(static_cast<const TxidRef*>(ref)->txid);
+        builder->Include();
+    }
+    return chunks;
 }
 
-
-std::map<Txid, uint32_t> MiniMiner::Linearize()
+size_t MiniMiner::CountChunksInBlock(const CFeeRate& target_feerate) const
 {
-    BuildMockTemplate(std::nullopt);
-    return m_inclusion_order;
-}
-
-std::map<COutPoint, CAmount> MiniMiner::CalculateBumpFees(const CFeeRate& target_feerate)
-{
-    if (!m_ready_to_calculate) return {};
-    // Build a block template until the target feerate is hit.
-    BuildMockTemplate(target_feerate);
-
-    // Each transaction that "made it into the block" has a bumpfee of 0, i.e. they are part of an
-    // ancestor package with at least the target feerate and don't need to be bumped.
-    for (const auto& txid : m_in_block) {
-        // Not all of the block transactions were necessarily requested.
-        auto it = m_requested_outpoints_by_txid.find(txid);
-        if (it != m_requested_outpoints_by_txid.end()) {
-            for (const auto& outpoint : it->second) {
-                m_bump_fees.emplace(outpoint, 0);
-            }
-            m_requested_outpoints_by_txid.erase(it);
-        }
-    }
-
-    // A transactions and its ancestors will only be picked into a block when
-    // both the ancestor set feerate and the individual feerate meet the target
+    // Chunks make it into the block in order, until one is below the target feerate. Unlike
+    // BlockAssembler, chunk weights are not rounded up to whole vbytes, so that chunks are compared
+    // in the order they are sorted, and a chunk makes it into the block iff it meets the target
     // feerate.
-    //
-    // We had to convince ourselves that after running the mini miner and
-    // picking all eligible transactions into our MockBlockTemplate, there
-    // could still be transactions remaining that have a lower individual
-    // feerate than their ancestor feerate. So here is an example:
+    const FeePerVSize target{target_feerate.GetFeePerVSize()};
+    const FeePerWeight target_per_weight{target.fee, target.size * WITNESS_SCALE_FACTOR};
+    const auto it{std::ranges::find_if(m_chunks, [&](const MiniMinerChunk& chunk) {
+        return ByRatio{chunk.feerate} < ByRatio{target_per_weight};
+    })};
+    return it - m_chunks.begin();
+}
+
+std::set<Txid> MiniMiner::GetBlockTxids(const CFeeRate& target_feerate) const
+{
+    std::set<Txid> txids;
+    for (const auto& chunk : std::span{m_chunks}.first(CountChunksInBlock(target_feerate))) {
+        txids.insert(chunk.txids.begin(), chunk.txids.end());
+    }
+    return txids;
+}
+
+CAmount MiniMiner::CalculatePackageBumpFee(std::vector<const Entry*> entries, size_t chunks_in_block, const CFeeRate& target_feerate) const
+{
+    // A transaction will only be picked into a block when its chunk meets the target feerate.
+    // Ancestors may form a chunk without the transaction, in which case they are picked into the
+    // block, while the transaction has to be bumped on its own. So here is an example:
     //
     //               ┌─────────────────┐
     //               │                 │
     //               │   Grandparent   │
     //               │    1700 vB      │
     //               │    1700 sats    │                    Target feerate: 10    s/vB
-    //               │       1 s/vB    │    GP Ancestor Set Feerate (ASFR):  1    s/vB
-    //               │                 │                           P1_ASFR:  9.84 s/vB
-    //               └──────▲───▲──────┘                           P2_ASFR:  2.47 s/vB
-    //                      │   │                                   C_ASFR: 10.27 s/vB
+    //               │       1 s/vB    │                      GP, P1, P2 chunk: 10.33 s/vB
+    //               │                 │                               C chunk:  9    s/vB
+    //               └──────▲───▲──────┘
+    //                      │   │
     // ┌───────────────┐    │   │    ┌──────────────┐
-    // │               ├────┘   └────┤              │             ⇒ C_FR < TFR < C_ASFR
+    // │               ├────┘   └────┤              │
     // │   Parent 1    │             │   Parent 2   │
     // │    200 vB     │             │    200 vB    │
     // │  17000 sats   │             │   3000 sats  │
@@ -360,69 +263,55 @@ std::map<COutPoint, CAmount> MiniMiner::CalculateBumpFees(const CFeeRate& target
     //                  │           │
     //                  └───────────┘
     //
-    // We therefore calculate both the bump fee that is necessary to elevate
-    // the individual transaction to the target feerate:
-    //         target_feerate × tx_size - tx_fees
-    // and the bump fee that is necessary to bump the entire ancestor set to
-    // the target feerate:
-    //         target_feerate × ancestor_set_size - ancestor_set_fees
-    // By picking the maximum from the two, we ensure that a transaction meets
-    // both criteria.
-    for (const auto& [txid, outpoints] : m_requested_outpoints_by_txid) {
-        auto it = m_entries_by_txid.find(txid);
-        Assume(it != m_entries_by_txid.end());
-        if (it != m_entries_by_txid.end()) {
-            Assume(target_feerate.GetFee(it->second.GetSizeWithAncestors()) > std::min(it->second.GetModifiedFee(), it->second.GetModFeesWithAncestors()));
-            CAmount bump_fee_with_ancestors = target_feerate.GetFee(it->second.GetSizeWithAncestors()) - it->second.GetModFeesWithAncestors();
-            CAmount bump_fee_individual = target_feerate.GetFee(it->second.GetTxSize()) - it->second.GetModifiedFee();
-            const CAmount bump_fee{std::max(bump_fee_with_ancestors, bump_fee_individual)};
-            Assume(bump_fee >= 0);
-            for (const auto& outpoint : outpoints) {
-                m_bump_fees.emplace(outpoint, bump_fee);
+    // The chunk of the grandparent and parents is picked into the block, the chunk of the child
+    // is not. We therefore calculate the bump fee that is necessary to elevate the transaction and
+    // its ancestors that are not in the block, i.e. that are in chunks below the target feerate,
+    // to the target feerate:
+    //         target_feerate × package_size - package_fees
+    // For the child, that is 10 s/vB × 100 vB - 900 sats = 100 sats.
+    std::set<const Entry*> to_bump;
+    CAmount fee{0};
+    int64_t vsize{0};
+    while (!entries.empty()) {
+        const Entry* entry{entries.back()};
+        entries.pop_back();
+        // Transactions in the block don't need to be bumped.
+        if (entry->chunk_index < chunks_in_block || !to_bump.insert(entry).second) continue;
+        fee += entry->fee;
+        vsize += entry->vsize;
+        for (const auto& input : entry->tx->vin) {
+            if (const auto it{m_entries_by_txid.find(input.prevout.hash)}; it != m_entries_by_txid.end()) {
+                entries.push_back(&it->second);
             }
         }
     }
-    return m_bump_fees;
+    // Summing the sizes of individual transactions may round up compared to the weight of their
+    // chunk, which can only overestimate the bump fee. The deficit can only be negative if the
+    // linearization is not optimal.
+    return std::max<CAmount>(0, target_feerate.GetFee(vsize) - fee);
 }
 
-std::optional<CAmount> MiniMiner::CalculateTotalBumpFees(const CFeeRate& target_feerate)
+std::map<COutPoint, CAmount> MiniMiner::CalculateBumpFees(const CFeeRate& target_feerate) const
 {
-    if (!m_ready_to_calculate) return std::nullopt;
-    // Build a block template until the target feerate is hit.
-    BuildMockTemplate(target_feerate);
-
-    // All remaining ancestors that are not part of m_in_block must be bumped, but no other relatives
-    std::set<MockEntryMap::iterator, IteratorComparator> ancestors;
-    std::set<MockEntryMap::iterator, IteratorComparator> to_process;
+    if (!m_valid) return {};
+    std::map<COutPoint, CAmount> bump_fees;
+    for (const auto& outpoint : m_zero_bump_fee_outpoints) bump_fees.emplace(outpoint, 0);
+    const size_t chunks_in_block{CountChunksInBlock(target_feerate)};
     for (const auto& [txid, outpoints] : m_requested_outpoints_by_txid) {
-        // Skip any ancestors that already have a miner score higher than the target feerate
-        // (already "made it" into the block)
-        if (m_in_block.contains(txid)) continue;
-        auto iter = m_entries_by_txid.find(txid);
-        if (iter == m_entries_by_txid.end()) continue;
-        to_process.insert(iter);
-        ancestors.insert(iter);
+        const CAmount bump_fee{CalculatePackageBumpFee({&m_entries_by_txid.at(txid)}, chunks_in_block, target_feerate)};
+        for (const auto& outpoint : outpoints) bump_fees.emplace(outpoint, bump_fee);
     }
+    return bump_fees;
+}
 
-    std::set<Txid> has_been_processed;
-    while (!to_process.empty()) {
-        auto iter = to_process.begin();
-        const CTransaction& tx = (*iter)->second.GetTx();
-        for (const auto& input : tx.vin) {
-            if (auto parent_it{m_entries_by_txid.find(input.prevout.hash)}; parent_it != m_entries_by_txid.end()) {
-                if (!has_been_processed.contains(input.prevout.hash)) {
-                    to_process.insert(parent_it);
-                }
-                ancestors.insert(parent_it);
-            }
-        }
-        has_been_processed.insert(tx.GetHash());
-        to_process.erase(iter);
+std::optional<CAmount> MiniMiner::CalculateTotalBumpFees(const CFeeRate& target_feerate) const
+{
+    if (!m_valid) return std::nullopt;
+    std::vector<const Entry*> entries;
+    entries.reserve(m_requested_outpoints_by_txid.size());
+    for (const auto& [txid, _] : m_requested_outpoints_by_txid) {
+        entries.push_back(&m_entries_by_txid.at(txid));
     }
-    const auto ancestor_package_size = std::accumulate(ancestors.cbegin(), ancestors.cend(), int64_t{0},
-        [](int64_t sum, const auto it) {return sum + it->second.GetTxSize();});
-    const auto ancestor_package_fee = std::accumulate(ancestors.cbegin(), ancestors.cend(), CAmount{0},
-        [](CAmount sum, const auto it) {return sum + it->second.GetModifiedFee();});
-    return target_feerate.GetFee(ancestor_package_size) - ancestor_package_fee;
+    return CalculatePackageBumpFee(std::move(entries), CountChunksInBlock(target_feerate), target_feerate);
 }
 } // namespace node
