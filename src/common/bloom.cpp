@@ -71,7 +71,7 @@ void CBloomFilter::insert(const COutPoint& outpoint)
 {
     DataStream stream{};
     stream << outpoint;
-    insert(MakeUCharSpan(stream));
+    insert(UCharCast(MakeByteSpan(stream)));
 }
 
 bool CBloomFilter::contains(std::span<const unsigned char> vKey) const
@@ -92,7 +92,7 @@ bool CBloomFilter::contains(const COutPoint& outpoint) const
 {
     DataStream stream{};
     stream << outpoint;
-    return contains(MakeUCharSpan(stream));
+    return contains(UCharCast(MakeByteSpan(stream)));
 }
 
 bool CBloomFilter::IsWithinSizeConstraints() const

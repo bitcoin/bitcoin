@@ -83,7 +83,7 @@ template<typename T>
 inline uint256 Hash(const T& in1)
 {
     uint256 result;
-    CHash256().Write(MakeUCharSpan(in1)).Finalize(result);
+    CHash256().Write(UCharCast(MakeByteSpan(in1))).Finalize(result);
     return result;
 }
 
@@ -91,7 +91,7 @@ inline uint256 Hash(const T& in1)
 template<typename T1, typename T2>
 inline uint256 Hash(const T1& in1, const T2& in2) {
     uint256 result;
-    CHash256().Write(MakeUCharSpan(in1)).Write(MakeUCharSpan(in2)).Finalize(result);
+    CHash256().Write(UCharCast(MakeByteSpan(in1))).Write(UCharCast(MakeByteSpan(in2))).Finalize(result);
     return result;
 }
 
@@ -100,7 +100,7 @@ template<typename T1>
 inline uint160 Hash160(const T1& in1)
 {
     uint160 result;
-    CHash160().Write(MakeUCharSpan(in1)).Finalize(result);
+    CHash160().Write(UCharCast(MakeByteSpan(in1))).Finalize(result);
     return result;
 }
 

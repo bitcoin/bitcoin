@@ -16,8 +16,8 @@
  * Convert a span of bytes to a lower-case hexadecimal string.
  */
 std::string HexStr(std::span<const uint8_t> s);
-inline std::string HexStr(std::span<const char> s) { return HexStr(MakeUCharSpan(s)); }
-inline std::string HexStr(std::span<const std::byte> s) { return HexStr(MakeUCharSpan(s)); }
+inline std::string HexStr(std::span<const char> s) { return HexStr(UCharCast(MakeByteSpan(s))); }
+inline std::string HexStr(std::span<const std::byte> s) { return HexStr(UCharCast(MakeByteSpan(s))); }
 
 signed char HexDigit(char c);
 

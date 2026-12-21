@@ -1206,7 +1206,7 @@ public:
     }
 
     /** Schedule bytes to be sent to the transport. */
-    void Send(std::span<const std::byte> data) { Send(MakeUCharSpan(data)); }
+    void Send(std::span<const std::byte> data) { Send(UCharCast(MakeByteSpan(data))); }
 
     /** Schedule our ellswift key to be sent to the transport. */
     void SendKey() { Send(m_cipher.GetOurPubKey()); }
@@ -1407,7 +1407,7 @@ public:
     {
         auto info = m_transport.GetInfo();
         BOOST_CHECK(info.session_id);
-        BOOST_CHECK(uint256(MakeUCharSpan(m_cipher.GetSessionID())) == *info.session_id);
+        BOOST_CHECK(uint256(UCharCast(MakeByteSpan(m_cipher.GetSessionID()))) == *info.session_id);
     }
 
     /** Introduce a bit error in the data scheduled to be sent. */
@@ -1631,7 +1631,7 @@ BOOST_AUTO_TEST_CASE(v2transport_test)
         // Construct len_before + 16 + len_after random bytes.
         auto garbage = m_rng.randbytes<uint8_t>(len_before + 16 + len_after);
         // Replace the designed 16 bytes in the middle with the to-be-sent garbage terminator.
-        auto garb_term = MakeUCharSpan(tester.GetCipher().GetSendGarbageTerminator());
+        auto garb_term = UCharCast(MakeByteSpan(tester.GetCipher().GetSendGarbageTerminator()));
         std::copy(garb_term.begin(), garb_term.begin() + 16, garbage.begin() + len_before);
         // Introduce a bit error in the last byte of that copied garbage terminator, making only
         // the first 15 of them match.

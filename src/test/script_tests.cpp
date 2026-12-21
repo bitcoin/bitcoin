@@ -1504,7 +1504,7 @@ BOOST_AUTO_TEST_CASE(script_GetScriptAsm)
 template <typename T>
 CScript ToScript(const T& byte_container)
 {
-    auto span{MakeUCharSpan(byte_container)};
+    auto span{UCharCast(MakeByteSpan(byte_container))};
     return {span.begin(), span.end()};
 }
 

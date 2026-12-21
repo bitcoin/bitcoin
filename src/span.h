@@ -91,24 +91,6 @@ constexpr bool SameSpan(std::span<T> a, std::span<T> b) noexcept
     return a.data() == b.data() && a.size() == b.size();
 }
 
-template <typename V>
-    requires std::ranges::borrowed_range<V>
-auto MakeByteSpan(const V& v) noexcept
-{
-    return std::as_bytes(std::span{v});
-}
-template <typename V>
-    requires(!std::ranges::borrowed_range<V>)
-auto MakeByteSpan(const V& v LIFETIMEBOUND) noexcept
-{
-    return std::as_bytes(std::span{v});
-}
-template <typename V>
-auto MakeWritableByteSpan(V&& v) noexcept
-{
-    return std::as_writable_bytes(std::span{std::forward<V>(v)});
-}
-
 // Helper functions to safely cast basic byte pointers to unsigned char pointers.
 inline unsigned char* UCharCast(char* c) { return reinterpret_cast<unsigned char*>(c); }
 inline unsigned char* UCharCast(unsigned char* c) { return c; }
@@ -125,12 +107,28 @@ concept BasicByte = requires { UCharCast(std::span<B>{}.data()); };
 // Helper function to safely convert a span to a span<[const] unsigned char>.
 template <typename T, size_t N> constexpr auto UCharCast(std::span<T, N> s LIFETIMEBOUND) { return std::span<std::remove_pointer_t<decltype(UCharCast(s.data()))>, N>{UCharCast(s.data()), s.size()}; }
 
-/** Like the std::span constructor, but for (const) unsigned char member types only. Only works for (un)signed char containers. */
+// Helper concept for contiguous ranges of basic byte types.
 template <typename V>
-    requires std::ranges::borrowed_range<V>
-constexpr auto MakeUCharSpan(const V& v) -> decltype(UCharCast(std::span{v})) { return UCharCast(std::span{v}); }
+concept ByteRange = std::ranges::contiguous_range<V> && BasicByte<std::remove_reference_t<std::ranges::range_reference_t<V>>>;
+
+// Helper functions to view a contiguous range of basic bytes as a span of std::byte.
 template <typename V>
-    requires(!std::ranges::borrowed_range<V>)
-constexpr auto MakeUCharSpan(const V& v LIFETIMEBOUND) -> decltype(UCharCast(std::span{v})) { return UCharCast(std::span{v}); }
+    requires ByteRange<const V&> && std::ranges::borrowed_range<V>
+auto MakeByteSpan(const V& v) noexcept
+{
+    return std::as_bytes(std::span{v});
+}
+template <typename V>
+    requires ByteRange<const V&> && (!std::ranges::borrowed_range<V>)
+auto MakeByteSpan(const V& v LIFETIMEBOUND) noexcept
+{
+    return std::as_bytes(std::span{v});
+}
+template <typename V>
+    requires ByteRange<V>
+auto MakeWritableByteSpan(V&& v) noexcept
+{
+    return std::as_writable_bytes(std::span{std::forward<V>(v)});
+}
 
 #endif // BITCOIN_SPAN_H

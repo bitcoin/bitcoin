@@ -75,8 +75,8 @@ std::vector<Byte> ParseHex(std::string_view hex_str)
 bool IsHex(std::string_view str);
 std::optional<std::vector<unsigned char>> DecodeBase64(std::string_view str);
 std::string EncodeBase64(std::span<const unsigned char> input);
-inline std::string EncodeBase64(std::span<const std::byte> input) { return EncodeBase64(MakeUCharSpan(input)); }
-inline std::string EncodeBase64(std::string_view str) { return EncodeBase64(MakeUCharSpan(str)); }
+inline std::string EncodeBase64(std::span<const std::byte> input) { return EncodeBase64(UCharCast(MakeByteSpan(input))); }
+inline std::string EncodeBase64(std::string_view str) { return EncodeBase64(UCharCast(MakeByteSpan(str))); }
 std::optional<std::vector<unsigned char>> DecodeBase32(std::string_view str);
 
 /**

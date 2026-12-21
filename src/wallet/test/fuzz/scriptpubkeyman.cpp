@@ -63,7 +63,7 @@ static std::optional<std::pair<WalletDescriptor, FlatSigningProvider>> CreateWal
     const std::string mocked_descriptor{fuzzed_data_provider.ConsumeRandomLengthString()};
     const auto desc_str{MOCKED_DESC_CONVERTER.GetDescriptor(mocked_descriptor)};
     if (!desc_str.has_value()) return std::nullopt;
-    if (IsTooExpensive(MakeUCharSpan(*desc_str))) return {};
+    if (IsTooExpensive(UCharCast(MakeByteSpan(*desc_str)))) return {};
 
     FlatSigningProvider keys;
     std::string error;
