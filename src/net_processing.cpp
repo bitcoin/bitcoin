@@ -141,6 +141,12 @@ static constexpr auto BLOCK_STALLING_TIMEOUT_DEFAULT{2s};
 static constexpr auto BLOCK_STALLING_TIMEOUT_MAX{64s};
 /** Time to avoid requesting blocks from a manual peer after it stalls block download. */
 static constexpr auto MANUAL_PEER_BLOCK_DOWNLOAD_COOLDOWN{2min};
+/** Time without requesting or receiving a block, after which we may request a block that is
+ *  stalling close to the tip from an additional peer. */
+static constexpr auto ADDITIONAL_BLOCK_REQUEST_INTERVAL{30s};
+/** Maximum number of peers a block may be requested from in full (not counting compact block
+ *  downloads), if the download is stalling close to the tip. */
+static constexpr size_t MAX_FULL_BLOCKS_INFLIGHT_PER_BLOCK{3};
 /** Maximum depth of blocks we're willing to serve as compact blocks to peers
  *  when requested. For older blocks, a regular BLOCK response will be sent. */
 static const int MAX_CMPCTBLOCK_DEPTH = 5;
@@ -875,6 +881,15 @@ private:
     /** The time of the best chain tip block */
     std::atomic<std::chrono::seconds> m_best_block_time{0s};
 
+    /** The last time we requested a block that was not in flight yet, or requested a block
+     *  from an additional peer because of stalling close to the tip.
+     *  Further requests for a block that is already in flight (e.g. compact block
+     *  announcements) don't count, so that a peer can't update this by announcing the block.
+     *  It is still updated if a block is requested again after the only peer it was in flight
+     *  from disconnected. */
+    std::chrono::seconds m_last_block_requested GUARDED_BY(cs_main){0s};
+    /** The last time we received a new block from any peer */
+    std::atomic<std::chrono::seconds> m_last_block_received{0s};
     /** Next time to check for stale tip */
     std::chrono::seconds m_stale_tip_check_time GUARDED_BY(cs_main){0s};
 
@@ -999,7 +1014,8 @@ private:
     bool TipMayBeStale() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /** Update pindexLastCommonBlock and add not-in-flight missing successors to vBlocks, until it has
-     *  at most count entries.
+     *  at most count entries. Close to the tip, the first in-flight block may be added as well, see
+     *  ShouldRequestFromAdditionalPeer().
      */
     void FindNextBlocksToDownload(const Peer& peer, unsigned int count, std::vector<const CBlockIndex*>& vBlocks, NodeId& nodeStaller) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
@@ -1034,6 +1050,23 @@ private:
     *                     trying to download the next block).
     */
     void FindNextBlocks(std::vector<const CBlockIndex*>& vBlocks, const Peer& peer, CNodeState *state, const CBlockIndex *pindexWalk, unsigned int count, int nWindowEnd, const CChain* activeChain=nullptr, NodeId* nodeStaller=nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /** Whether a block that is already in flight should additionally be requested from this peer.
+     *
+     *  This is meant for situations close to or at the tip, outside of the stalling logic regime.
+     *  To limit the waste of bandwidth, this is only done
+     *  - if no block was requested or received from any peer for ADDITIONAL_BLOCK_REQUEST_INTERVAL. This
+     *    also means that additional peers are added one at a time, and that nothing is done while
+     *    other blocks are still being downloaded,
+     *  - while fewer than MAX_FULL_BLOCKS_INFLIGHT_PER_BLOCK requests without a compact block are
+     *    in flight. Requests with a compact block don't count towards this limit, so that peers
+     *    announcing the block via compact block can't use up all of the slots. The block is never
+     *    in flight from more than
+     *    MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK + MAX_FULL_BLOCKS_INFLIGHT_PER_BLOCK peers in total,
+     *  - never when running with -lowbandwidth.
+     *  Only outbound peers are picked.
+     */
+    bool ShouldRequestFromAdditionalPeer(const Peer& peer, const CBlockIndex& block) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /* Multimap used to preserve insertion order */
     typedef std::multimap<uint256, std::pair<NodeId, std::list<QueuedBlock>::iterator>> BlockDownloadMap;
@@ -1305,7 +1338,7 @@ void PeerManagerImpl::RemoveBlockRequest(const uint256& hash, std::optional<Node
     }
 
     // We should not have requested too many of this block
-    Assume(mapBlocksInFlight.count(hash) <= MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK);
+    Assume(mapBlocksInFlight.count(hash) <= MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK + MAX_FULL_BLOCKS_INFLIGHT_PER_BLOCK);
 
     while (range.first != range.second) {
         const auto& [node_id, list_it]{range.first->second};
@@ -1340,7 +1373,7 @@ bool PeerManagerImpl::BlockRequested(NodeId nodeid, const CBlockIndex& block, st
     CNodeState *state = State(nodeid);
     assert(state != nullptr);
 
-    Assume(mapBlocksInFlight.count(hash) <= MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK);
+    Assume(mapBlocksInFlight.count(hash) <= MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK + MAX_FULL_BLOCKS_INFLIGHT_PER_BLOCK);
 
     // Short-circuit most stuff in case it is from the same node
     for (auto range = mapBlocksInFlight.equal_range(hash); range.first != range.second; range.first++) {
@@ -1361,6 +1394,9 @@ bool PeerManagerImpl::BlockRequested(NodeId nodeid, const CBlockIndex& block, st
         // We're starting a block download (batch) from this peer.
         state->m_downloading_since = GetTime<std::chrono::microseconds>();
         m_peers_downloading_from++;
+    }
+    if (!mapBlocksInFlight.contains(hash)) {
+        m_last_block_requested = GetTime<std::chrono::seconds>();
     }
     auto itInFlight = mapBlocksInFlight.insert(std::make_pair(hash, std::make_pair(nodeid, it)));
     if (pit) {
@@ -1570,11 +1606,37 @@ void PeerManagerImpl::TryDownloadingHistoricalBlocks(const Peer& peer, unsigned 
     FindNextBlocks(vBlocks, peer, state, from_tip, count, std::min<int>(from_tip->nHeight + BLOCK_DOWNLOAD_WINDOW, target_block->nHeight));
 }
 
+bool PeerManagerImpl::ShouldRequestFromAdditionalPeer(const Peer& peer, const CBlockIndex& block)
+{
+    if (m_opts.low_bandwidth || peer.m_is_inbound) return false;
+
+    const auto now{GetTime<std::chrono::seconds>()};
+    if (now <= m_last_block_requested + ADDITIONAL_BLOCK_REQUEST_INTERVAL) return false;
+    if (now <= m_last_block_received.load() + ADDITIONAL_BLOCK_REQUEST_INTERVAL) return false;
+
+    size_t requests{0};
+    size_t full_block_requests{0};
+    for (auto range{mapBlocksInFlight.equal_range(block.GetBlockHash())}; range.first != range.second; range.first++) {
+        const auto& [node_id, queued_block]{range.first->second};
+        if (node_id == peer.m_id) return false;
+        ++requests;
+        if (!queued_block->partialBlock) ++full_block_requests;
+    }
+    // A full block request can turn into a compact block download if the peer announces the block
+    // via compact block afterwards, so also limit the total number of requests.
+    return full_block_requests < MAX_FULL_BLOCKS_INFLIGHT_PER_BLOCK &&
+           requests < MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK + MAX_FULL_BLOCKS_INFLIGHT_PER_BLOCK;
+}
+
 void PeerManagerImpl::FindNextBlocks(std::vector<const CBlockIndex*>& vBlocks, const Peer& peer, CNodeState *state, const CBlockIndex *pindexWalk, unsigned int count, int nWindowEnd, const CChain* activeChain, NodeId* nodeStaller)
 {
     std::vector<const CBlockIndex*> vToFetch;
     int nMaxHeight = std::min<int>(state->pindexBestKnownBlock->nHeight, nWindowEnd + 1);
     bool is_limited_peer = IsLimitedPeer(peer);
+    // Don't request blocks that go further than what limited peers can provide
+    const auto too_deep_for_limited_peer{[&](const CBlockIndex* pindex) {
+        return is_limited_peer && (state->pindexBestKnownBlock->nHeight - pindex->nHeight >= static_cast<int>(NODE_NETWORK_LIMITED_MIN_BLOCKS) - 2 /* two blocks buffer for possible races */);
+    }};
     NodeId waitingfor = -1;
     while (pindexWalk->nHeight < nMaxHeight) {
         // Read up to 128 (or more, if more blocks than that are needed) successors of pindexWalk (towards
@@ -1589,7 +1651,8 @@ void PeerManagerImpl::FindNextBlocks(std::vector<const CBlockIndex*>& vBlocks, c
         }
 
         // Iterate over those blocks in vToFetch (in forward direction), adding the ones that
-        // are not yet downloaded and not in flight to vBlocks. In the meantime, update
+        // are not yet downloaded and not in flight to vBlocks (and possibly the first one that
+        // is in flight, if it is stalling close to the tip). In the meantime, update
         // pindexLastCommonBlock as long as all ancestors are already downloaded, or if it's
         // already part of our chain (and therefore don't need it even if pruned).
         for (const CBlockIndex* pindex : vToFetch) {
@@ -1615,6 +1678,17 @@ void PeerManagerImpl::FindNextBlocks(std::vector<const CBlockIndex*>& vBlocks, c
                 if (waitingfor == -1) {
                     // This is the first already-in-flight block.
                     waitingfor = mapBlocksInFlight.lower_bound(pindex->GetBlockHash())->second.first;
+
+                    // If we are close to the tip (1024 or less blocks left to download), the stalling
+                    // detection below can't work, so possibly request the block from an additional peer.
+                    if (nMaxHeight <= nWindowEnd && !too_deep_for_limited_peer(pindex) && ShouldRequestFromAdditionalPeer(peer, *pindex)) {
+                        LogDebug(BCLog::NET, "Possible stalling close to tip: Requesting block %s additionally from peer %d", pindex->GetBlockHash().ToString(), peer.m_id);
+                        m_last_block_requested = GetTime<std::chrono::seconds>();
+                        vBlocks.push_back(pindex);
+                        if (vBlocks.size() == count) {
+                            return;
+                        }
+                    }
                 }
                 continue;
             }
@@ -1629,8 +1703,7 @@ void PeerManagerImpl::FindNextBlocks(std::vector<const CBlockIndex*>& vBlocks, c
                 return;
             }
 
-            // Don't request blocks that go further than what limited peers can provide
-            if (is_limited_peer && (state->pindexBestKnownBlock->nHeight - pindex->nHeight >= static_cast<int>(NODE_NETWORK_LIMITED_MIN_BLOCKS) - 2 /* two blocks buffer for possible races */)) {
+            if (too_deep_for_limited_peer(pindex)) {
                 continue;
             }
 
@@ -3701,6 +3774,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
     m_chainman.ProcessNewBlock(block, force_processing, min_pow_checked, &new_block);
     if (new_block) {
         node.m_last_block_time = GetTime<std::chrono::seconds>();
+        m_last_block_received = GetTime<std::chrono::seconds>();
         // In case this block came from a different peer than we requested
         // from, we can erase the block request now anyway (as we just stored
         // this block to disk).
