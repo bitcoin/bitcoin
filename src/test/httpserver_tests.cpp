@@ -1070,8 +1070,22 @@ BOOST_AUTO_TEST_CASE(http_request_deadline_io_loop_tests)
     }
     BOOST_CHECK(received.starts_with("HTTP/1.1 200 OK\r\n"));
 
-    // With the reply out, nothing restarts the deadline or the idle timer any
-    // more, so the client holding an unfinished request is dropped.
+    // Avoid a race with the I/O thread. The last reply bytes become visible
+    // inside Send(), before the I/O thread stores the send time. Moving the
+    // clock in that gap starts the timers over, and the client is not dropped.
+    //
+    // The header line below cannot be read until the final send pass finishes.
+    // Waiting for that read means the send time is already stored. The clock
+    // can then pass the timeout, and the unfinished request is dropped.
+    constexpr std::string_view header{"X-Barrier: 1\r\n"};
+    pipes->recv.PushBytes(header.data(), header.size());
+    attempts = 6000;
+    char peek{};
+    while (pipes->recv.GetBytes(&peek, 1, MSG_PEEK) > 0 && server.GetConnectionsCount() == 1) {
+        std::this_thread::sleep_for(10ms);
+        BOOST_REQUIRE(--attempts > 0);
+    }
+    BOOST_REQUIRE_EQUAL(server.GetConnectionsCount(), 1);
     clock += timeout + 1s;
     attempts = 6000;
     while (server.GetConnectionsCount() != 0) {
