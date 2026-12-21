@@ -33,6 +33,16 @@ enum class TxVerbosity {
 };
 
 CScript ParseScript(const std::string& s);
+/**
+ * Create the assembly string representation of a CScript object.
+ *
+ * Data pushes of up to 4 bytes are rendered as decimal numbers
+ * (their CScriptNum value), while longer pushes are rendered as
+ * hex strings. Note that this makes short pushes ambiguous to a
+ * reader: e.g. a 4-byte push of 01 02 03 04 is shown as
+ * "67305985", which cannot be distinguished from a numeric push
+ * of that value without consulting the raw script hex.
+ */
 std::string ScriptToAsmStr(const CScript& script, bool fAttemptSighashDecode = false);
 [[nodiscard]] bool DecodeHexTx(CMutableTransaction& tx, const std::string& hex_tx, bool try_no_witness = false, bool try_witness = true);
 [[nodiscard]] bool DecodeHexBlk(CBlock&, const std::string& strHexBlk);
