@@ -58,6 +58,8 @@ $(package)_extra_sources += $($(package)_top_cmake_qttoplevelhelpers_file_name)-
 define $(package)_set_vars
 $(package)_config_opts_release := -release
 $(package)_config_opts_debug := -debug
+# Use the hardening mode from the host debug CPPFLAGS instead.
+$(package)_config_opts_debug += -no-feature-libcpp_hardening
 $(package)_config_opts := -no-egl
 $(package)_config_opts += -no-eglfs
 $(package)_config_opts += -no-evdev
