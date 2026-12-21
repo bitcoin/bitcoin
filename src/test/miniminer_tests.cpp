@@ -8,6 +8,7 @@
 #include <util/time.h>
 
 #include <test/util/setup_common.h>
+#include <test/util/transaction_utils.h>
 #include <test/util/txmempool.h>
 
 #include <boost/test/unit_test.hpp>
@@ -613,6 +614,58 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
 
         // tx6 at medium feerate
         BOOST_CHECK_EQUAL(Find(sequences, tx6->GetHash()), 4);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(miniminer_diamond_cluster_chunk, TestChain100Setup)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    /*      tx0
+     *     /   \
+     *   tx1   tx2
+     *    | \   /
+     *    |  tx3
+     *    |  /
+     *    tx4
+     *
+     * tx1 and tx2 together lift tx0 into the first chunk, but neither ancestor set
+     * {tx0, tx1} nor {tx0, tx2} reaches that chunk's feerate on its own. */
+    constexpr int32_t tx0_vsize{1601}, tx1_vsize{182}, tx2_vsize{311}, tx3_vsize{180}, tx4_vsize{137};
+    constexpr CAmount tx0_fee{53}, tx1_fee{14'985}, tx2_fee{68'720}, tx3_fee{79}, tx4_fee{55};
+
+    const auto add_tx = [&](const std::vector<COutPoint>& inputs, size_t num_outputs, int32_t vsize, CAmount fee) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+        CMutableTransaction mtx{*make_tx(inputs, num_outputs)};
+        BulkTransaction(mtx, vsize * WITNESS_SCALE_FACTOR);
+        const auto tx{MakeTransactionRef(mtx)};
+        TryAddToMempool(pool, entry.Fee(fee).FromTx(tx));
+        const auto& tx_entry{*Assert(pool.GetEntry(tx->GetHash()))};
+        BOOST_CHECK_EQUAL(tx_entry.GetTxSize(), vsize);
+        BOOST_CHECK_EQUAL(tx_entry.GetModifiedFee(), fee);
+        return tx;
+    };
+    const auto tx0 = add_tx({COutPoint{m_coinbase_txns[0]->GetHash(), 0}}, /*num_outputs=*/2, tx0_vsize, tx0_fee);
+    const auto tx1 = add_tx({COutPoint{tx0->GetHash(), 0}}, /*num_outputs=*/2, tx1_vsize, tx1_fee);
+    const auto tx2 = add_tx({COutPoint{tx0->GetHash(), 1}}, /*num_outputs=*/1, tx2_vsize, tx2_fee);
+    const auto tx3 = add_tx({COutPoint{tx1->GetHash(), 0}, COutPoint{tx2->GetHash(), 0}}, /*num_outputs=*/1, tx3_vsize, tx3_fee);
+    const auto tx4 = add_tx({COutPoint{tx1->GetHash(), 1}, COutPoint{tx3->GetHash(), 0}}, /*num_outputs=*/1, tx4_vsize, tx4_fee);
+
+    const FeePerWeight top_chunk{tx0_fee + tx1_fee + tx2_fee, (tx0_vsize + tx1_vsize + tx2_vsize) * WITNESS_SCALE_FACTOR};
+    for (const auto& tx : {tx0, tx1, tx2}) {
+        BOOST_CHECK(pool.GetMainChunkFeerate(*Assert(pool.GetEntry(tx->GetHash()))) == top_chunk);
+    }
+
+    const COutPoint outpoint{tx4->GetHash(), 0};
+    const CFeeRate tx0_tx2_feerate{tx0_fee + tx2_fee, tx0_vsize + tx2_vsize};
+    const CFeeRate above_tx0_tx2_feerate{tx0_fee + tx2_fee + 1, tx0_vsize + tx2_vsize};
+    node::MiniMiner mini_miner(pool, {outpoint});
+    BOOST_CHECK(mini_miner.IsValid());
+    for (const CFeeRate& target_feerate : {tx0_tx2_feerate, above_tx0_tx2_feerate}) {
+        const CAmount expected_bump_fee{target_feerate.GetFee(tx3_vsize + tx4_vsize) - (tx3_fee + tx4_fee)};
+        BOOST_CHECK_EQUAL(Find(mini_miner.CalculateBumpFees(target_feerate), outpoint), expected_bump_fee);
+        BOOST_CHECK_EQUAL(mini_miner.CalculateTotalBumpFees(target_feerate).value(), expected_bump_fee);
     }
 }
 
