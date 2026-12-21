@@ -1148,3 +1148,16 @@ std::vector<FeePerWeight> CTxMemPool::GetFeerateDiagram() const
     StopBlockBuilding();
     return ret;
 }
+
+std::vector<CTxMemPool::Chunk> CTxMemPool::ToChunks(const std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>>& graph_chunks)
+{
+    std::vector<Chunk> chunks;
+    chunks.reserve(graph_chunks.size());
+    for (const auto& [refs, feerate] : graph_chunks) {
+        auto& [entries, chunk_feerate]{chunks.emplace_back()};
+        entries.reserve(refs.size());
+        for (const auto* ref : refs) entries.push_back(static_cast<const CTxMemPoolEntry*>(ref));
+        chunk_feerate = feerate;
+    }
+    return chunks;
+}
