@@ -565,6 +565,9 @@ CoinsResult AvailableCoins(const CWallet& wallet,
         // Because CalculateMaximumSignedInputSize infers a solvable descriptor to get the satisfaction size,
         // it is safe to assume that this input is solvable if input_bytes is greater than -1.
         bool solvable = input_bytes > -1;
+        if (params.skip_uneconomic && Assert(feerate)->GetFee(input_bytes) > output.nValue) {
+            continue;
+        }
 
         // Obtain script type
         std::vector<std::vector<uint8_t>> script_solutions;

@@ -88,6 +88,8 @@ struct CoinFilterParams {
     // When true, filter unconfirmed coins by whether their
     // version's TRUCness matches what is set by CCoinControl.
     bool check_version_trucness{true};
+    // When true, skip outputs worth less than the fee to spend them at the given feerate
+    bool skip_uneconomic{false};
 };
 
 /**
