@@ -136,7 +136,7 @@ struct CoinSelectionParams {
     int change_output_size = 0;
     /** Size of the input to spend a change output in virtual bytes. */
     int change_spend_size = 0;
-    /** Mininmum change to target in Knapsack solver and CoinGrinder:
+    /** Minimum change to target in Knapsack solver and CoinGrinder:
      * select coins to cover the payment and at least this value of change. */
     CAmount m_min_change_target{0};
     /** Minimum amount for creating a change output.
