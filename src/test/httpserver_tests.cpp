@@ -1091,11 +1091,20 @@ BOOST_AUTO_TEST_CASE(http_request_deadline_io_loop_tests)
     };
     trickle_header("X-Trickle: 1\r\n");
 
-    clock += timeout + 1s;
-    attempts = 6000;
-    while (server.GetConnectionsCount() != 0) {
-        std::this_thread::sleep_for(10ms);
-        BOOST_REQUIRE(--attempts > 0);
+    // Advance halfway, then send another line. That line resets the idle timer,
+    // while the request deadline stays at the final send. Without this gap both
+    // timers expire together, and the idle timeout wins.
+    clock += timeout / 2;
+    trickle_header("X-Trickle: 2\r\n");
+
+    {
+        ASSERT_DEBUG_LOG("HTTP client took too long to send a complete request");
+        clock += timeout / 2 + 1s;
+        attempts = 6000;
+        while (server.GetConnectionsCount() != 0) {
+            std::this_thread::sleep_for(10ms);
+            BOOST_REQUIRE(--attempts > 0);
+        }
     }
 
     // Stop the I/O loop and shutdown
