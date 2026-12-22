@@ -1059,6 +1059,10 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
         }
     }
 
+    if (wtx.isConfirmed()) {
+        m_max_tx_time = std::max(m_max_tx_time, static_cast<int64_t>(wtx.nTimeSmart));
+    }
+
     // Mark inactive coinbase transactions and their descendants as abandoned
     if (wtx.IsCoinBase() && wtx.isInactive()) {
         std::vector<CWalletTx*> txs{&wtx};
@@ -1145,6 +1149,10 @@ bool CWallet::LoadToWallet(CWalletTx&& wtx_in)
     if (HaveChain()) {
       wtx.updateState(chain());
     }
+    if (wtx.isConfirmed()) {
+        m_max_tx_time = std::max(m_max_tx_time, static_cast<int64_t>(wtx.nTimeSmart));
+    }
+
     wtx.m_it_wtxOrdered = wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
     AddToSpends(wtx);
     for (const CTxIn& txin : wtx.GetTx()->vin) {
