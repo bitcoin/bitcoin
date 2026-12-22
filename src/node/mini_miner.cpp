@@ -29,18 +29,6 @@ MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& ou
     // Anything that's spent by the mempool is to-be-replaced
     // Anything otherwise unavailable just has a bump fee of 0
     for (const auto& outpoint : outpoints) {
-        if (!mempool.exists(outpoint.hash)) {
-            // This UTXO is either confirmed or not yet submitted to mempool.
-            // If it's confirmed, no bump fee is required.
-            // If it's not yet submitted, we have no information, so return 0.
-            m_bump_fees.emplace(outpoint, 0);
-            continue;
-        }
-
-        // UXTO is created by transaction in mempool, add to map.
-        // Note: This will either create a missing entry or add the outpoint to an existing entry
-        m_requested_outpoints_by_txid[outpoint.hash].push_back(outpoint);
-
         if (const auto ptx{mempool.GetConflictTx(outpoint)}) {
             // This outpoint is already being spent by another transaction in the mempool. We
             // assume that the caller wants to replace this transaction and its descendants. It
@@ -57,6 +45,18 @@ MiniMiner::MiniMiner(const CTxMemPool& mempool, const std::vector<COutPoint>& ou
                 m_to_be_replaced.insert(desc_txiter->GetTx().GetHash());
             }
         }
+
+        if (!mempool.exists(outpoint.hash)) {
+            // This UTXO is either confirmed or not yet submitted to mempool.
+            // If it's confirmed, no bump fee is required.
+            // If it's not yet submitted, we have no information, so return 0.
+            m_bump_fees.emplace(outpoint, 0);
+            continue;
+        }
+
+        // UXTO is created by transaction in mempool, add to map.
+        // Note: This will either create a missing entry or add the outpoint to an existing entry
+        m_requested_outpoints_by_txid[outpoint.hash].push_back(outpoint);
     }
 
     // No unconfirmed UTXOs, so nothing mempool-related needs to be calculated.

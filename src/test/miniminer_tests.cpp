@@ -101,6 +101,29 @@ BOOST_FIXTURE_TEST_CASE(miniminer_negative, TestChain100Setup)
     BOOST_CHECK(template_txids.contains(tx_mod_negative->GetHash()));
 }
 
+BOOST_FIXTURE_TEST_CASE(miniminer_confirmed_outpoint_conflict, TestChain100Setup)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    // The child spends the parent and a confirmed output. Spending the confirmed output replaces
+    // the child, so the child's fee does not bump the parent.
+    const COutPoint confirmed_outpoint{m_coinbase_txns[1]->GetHash(), 0};
+    const auto parent{make_tx({COutPoint{m_coinbase_txns[0]->GetHash(), 0}}, /*num_outputs=*/2)};
+    const auto child{make_tx({COutPoint{parent->GetHash(), 0}, confirmed_outpoint}, /*num_outputs=*/1)};
+    TryAddToMempool(pool, entry.Fee(low_fee).FromTx(parent));
+    TryAddToMempool(pool, entry.Fee(high_fee).FromTx(child));
+    const int64_t parent_vsize{Assert(pool.GetEntry(parent->GetHash()))->GetTxSize()};
+    const CFeeRate target_feerate{10 * low_fee, static_cast<int32_t>(parent_vsize)};
+
+    const COutPoint parent_outpoint{parent->GetHash(), 1};
+    node::MiniMiner mini_miner(pool, {confirmed_outpoint, parent_outpoint});
+    const auto bump_fees{mini_miner.CalculateBumpFees(target_feerate)};
+    BOOST_CHECK_EQUAL(bump_fees.at(confirmed_outpoint), 0);
+    BOOST_CHECK_EQUAL(bump_fees.at(parent_outpoint), 9 * low_fee);
+}
+
 BOOST_FIXTURE_TEST_CASE(miniminer_1p1c, TestChain100Setup)
 {
     CTxMemPool& pool = *Assert(m_node.mempool);
