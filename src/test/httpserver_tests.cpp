@@ -1070,27 +1070,41 @@ BOOST_AUTO_TEST_CASE(http_request_deadline_io_loop_tests)
     }
     BOOST_CHECK(received.starts_with("HTTP/1.1 200 OK\r\n"));
 
-    // Avoid a race with the I/O thread. The last reply bytes become visible
-    // inside Send(), before the I/O thread stores the send time. Moving the
-    // clock in that gap starts the timers over, and the client is not dropped.
+    // Check that a client that keeps sending its next request slowly after the
+    // reply, without ever finishing it, is disconnected by the request deadline.
     //
-    // The header line below cannot be read until the final send pass finishes.
-    // Waiting for that read means the send time is already stored. The clock
-    // can then pass the timeout, and the unfinished request is dropped.
-    constexpr std::string_view header{"X-Barrier: 1\r\n"};
-    pipes->recv.PushBytes(header.data(), header.size());
-    attempts = 6000;
-    char peek{};
-    while (pipes->recv.GetBytes(&peek, 1, MSG_PEEK) > 0 && server.GetConnectionsCount() == 1) {
-        std::this_thread::sleep_for(10ms);
-        BOOST_REQUIRE(--attempts > 0);
-    }
-    BOOST_REQUIRE_EQUAL(server.GetConnectionsCount(), 1);
-    clock += timeout + 1s;
-    attempts = 6000;
-    while (server.GetConnectionsCount() != 0) {
-        std::this_thread::sleep_for(10ms);
-        BOOST_REQUIRE(--attempts > 0);
+    // Avoid a race with the I/O thread before moving the clock. The last reply
+    // bytes become visible inside Send(), before the I/O thread updates the
+    // timers. Moving the clock in that gap starts them over, and the client is
+    // not dropped. The first header line cannot be read until the final send
+    // pass finishes, so waiting for it means the timers are already updated
+    // before the clock moves.
+    auto trickle_header = [&](std::string_view line) {
+        pipes->recv.PushBytes(line.data(), line.size());
+        attempts = 6000;
+        char peek{};
+        while (pipes->recv.GetBytes(&peek, 1, MSG_PEEK) > 0 && server.GetConnectionsCount() == 1) {
+            std::this_thread::sleep_for(10ms);
+            BOOST_REQUIRE(--attempts > 0);
+        }
+        BOOST_REQUIRE_EQUAL(server.GetConnectionsCount(), 1);
+    };
+    trickle_header("X-Trickle: 1\r\n");
+
+    // Advance halfway, then send another line. That line resets the idle timer,
+    // while the request deadline stays at the final send. Without this gap both
+    // timers expire together, and the idle timeout wins.
+    clock += timeout / 2;
+    trickle_header("X-Trickle: 2\r\n");
+
+    {
+        ASSERT_DEBUG_LOG("HTTP client took too long to send a complete request");
+        clock += timeout / 2 + 1s;
+        attempts = 6000;
+        while (server.GetConnectionsCount() != 0) {
+            std::this_thread::sleep_for(10ms);
+            BOOST_REQUIRE(--attempts > 0);
+        }
     }
 
     // Stop the I/O loop and shutdown
