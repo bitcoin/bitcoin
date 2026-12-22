@@ -193,8 +193,11 @@ std::optional<std::string> RpcWalletName(const ArgsManager& args)
 // when to wait if -rpcwait is given.
 //
 struct CConnectionFailed : std::runtime_error {
-    explicit inline CConnectionFailed(const std::string& msg) :
-        std::runtime_error(msg)
+    // False once the request may have reached the server, so -rpcwait must
+    // not resend it: the command could otherwise execute more than once.
+    const bool m_retryable;
+    explicit inline CConnectionFailed(const std::string& msg, bool retryable = true) :
+        std::runtime_error(msg), m_retryable{retryable}
     {}
 };
 
@@ -897,12 +900,12 @@ HTTPResponse HTTPClient::Post(const std::string& endpoint,
         request += body;
 
         if (!SendRequest(request)) {
-            throw CConnectionFailed("Failed to send HTTP request");
+            throw CConnectionFailed("Failed to send HTTP request", /*retryable=*/false);
         }
 
         return ReadResponse();
     } catch (const HTTPError& e) {
-        throw CConnectionFailed(strprintf("HTTP error: %s", e.what()));
+        throw CConnectionFailed(strprintf("HTTP error: %s", e.what()), /*retryable=*/false);
     }
 }
 
@@ -1126,7 +1129,7 @@ std::optional<std::string> HTTPClient::Recv()
     }};
 
     if (!wait_for_readable(m_timeout)) {
-        throw CConnectionFailed{"timeout"};
+        throw CConnectionFailed{"timeout", /*retryable=*/false};
     }
 
     char recv_buf[4096];
@@ -1137,11 +1140,11 @@ std::optional<std::string> HTTPClient::Recv()
         if (!IOErrorIsPermanent(err)) {
             return std::nullopt;
         }
-        throw CConnectionFailed{strprintf("Read error: %s", NetworkErrorString(err))};
+        throw CConnectionFailed{strprintf("Read error: %s", NetworkErrorString(err)), /*retryable=*/false};
     }
 
     if (nrecv == 0) {
-        throw RecvEOF{"EOF"};
+        throw RecvEOF{"EOF", /*retryable=*/false};
     }
 
     return std::string{recv_buf, static_cast<size_t>(nrecv)};
@@ -1226,7 +1229,7 @@ static UniValue CallRPC(BaseRequestHandler* rh, const std::string& strMethod, co
         throw CConnectionFailed(strprintf("Error while attempting to communicate with server %s:%d%s\n\n"
                     "Make sure the bitcoind server is running and that you are connecting to the correct RPC port.\n"
                     "Use \"bitcoin-cli -help\" for more info.",
-                    host, port, formatted_error));
+                    host, port, formatted_error), e.m_retryable);
     }
 
     if (response.status == HTTP_UNAUTHORIZED) {
@@ -1310,9 +1313,9 @@ static UniValue ConnectAndCallRPC(BaseRequestHandler* rh, const std::string& str
             }
             break; // Connection succeeded, no need to retry.
         } catch (const CConnectionFailed& e) {
-            if (fWait && (timeout <= 0 || std::chrono::steady_clock::now() < deadline)) {
+            if (fWait && e.m_retryable && (timeout <= 0 || std::chrono::steady_clock::now() < deadline)) {
                 UninterruptibleSleep(1s);
-            } else if (fWait) {
+            } else if (fWait && e.m_retryable) {
                 throw CConnectionFailed(strprintf("timeout on transient error: %s", e.what()));
             } else {
                 throw;

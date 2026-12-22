@@ -479,6 +479,48 @@ class TestBitcoinCli(BitcoinTestFramework):
         assert_raises_process_error(1, "Could not connect to the server", self.nodes[0].cli('-rpcwait', '-rpcwaittimeout=1').echo)
         assert_greater_than_or_equal(time.monotonic() - start_time, 1)
 
+
+        self.log.info("Test -rpcwait does not resend a request after the connection drops")
+        # A server that accepts the request and then closes without replying
+        # may already have executed it, so -rpcwait must not send it again.
+        requests = []
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            server.settimeout(10)
+            port = server.getsockname()[1]
+
+            def serve():
+                try:
+                    while True:
+                        conn, _ = server.accept()
+                        with conn:
+                            data = b""
+                            while b"\r\n\r\n" not in data:
+                                data += conn.recv(4096)
+                            headers, _, body = data.partition(b"\r\n\r\n")
+                            length = int(re.search(rb"Content-Length: (\d+)", headers).group(1))
+                            while len(body) < length:
+                                body += conn.recv(4096)
+                            requests.append(body)
+                except (TimeoutError, OSError):
+                    pass
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            args = self.nodes[0].binaries.valgrind_cmd + [
+                self.nodes[0].binaries.paths.bitcoincli,
+                f"-rpcconnect=127.0.0.1:{port}",
+                "-rpcuser=user", "-rpcpassword=password",
+                "-rpcwait", "-rpcwaittimeout=5", "getblockcount",
+            ]
+            result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
+            assert_equal(result.returncode, 1)
+            assert "EOF" in result.stdout, result.stdout
+            server.close()
+            thread.join(timeout=10)
+        assert_equal(len(requests), 1)
+
         self.log.info("Test that only one of -addrinfo, -generate, -getinfo, -netinfo may be specified at a time")
         assert_raises_process_error(1, "Only one of -getinfo, -netinfo may be specified", self.nodes[0].cli('-getinfo', '-netinfo').send_cli)
 
