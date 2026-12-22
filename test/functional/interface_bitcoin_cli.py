@@ -141,6 +141,53 @@ class TestBitcoinCli(BitcoinTestFramework):
                 1, 'Authorization failed',
                 self.nodes[0].cli(f'-rpcport={listener.getsockname()[1]}', '-rpcclienttimeout=10').echo)
 
+    def test_rpcwait_no_retry_after_connect(self):
+        self.log.info("Test -rpcwait does not resend a request after timeout or EOF")
+
+        for label, close_immediately, client_timeout, expected_error in [
+            ("timeout", False, 1, "timeout"),
+            ("EOF", True, 5, "EOF"),
+        ]:
+            self.log.info(f"Test -rpcwait does not retry on {label} after request is sent")
+            stop_event = threading.Event()
+            connections = 0
+            listener = socket.socket()
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(5)
+            listener.settimeout(0.1)
+            port = listener.getsockname()[1]
+
+            def serve():
+                nonlocal connections
+                held_conns = []
+                while not stop_event.is_set():
+                    try:
+                        conn, _ = listener.accept()
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        break
+                    connections += 1
+                    conn.recv(4096)
+                    if close_immediately:
+                        conn.close()
+                    else:
+                        held_conns.append(conn)
+                for conn in held_conns:
+                    conn.close()
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            try:
+                assert_raises_process_error(
+                    1, expected_error,
+                    self.nodes[0].cli(f'-rpcport={port}', '-rpcwait', '-rpcwaittimeout=10', f'-rpcclienttimeout={client_timeout}').echo)
+                assert_equal(connections, 1)
+            finally:
+                stop_event.set()
+                listener.close()
+                thread.join()
+
     def run_test(self):
         """Main test logic"""
         self.test_echojson_positional_equals()
@@ -178,6 +225,7 @@ class TestBitcoinCli(BitcoinTestFramework):
         assert_raises_process_error(1, "Could not connect to the server", self.nodes[0].cli('-rpcport=1').echo)
 
         self.test_empty_response_body()
+        self.test_rpcwait_no_retry_after_connect()
 
         self.log.info("Test handling of invalid ports in rpcconnect")
         assert_raises_process_error(1, "Invalid port provided in -rpcconnect: 127.0.0.1:notaport", self.nodes[0].cli("-rpcconnect=127.0.0.1:notaport").echo)
