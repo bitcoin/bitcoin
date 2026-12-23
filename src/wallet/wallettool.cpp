@@ -8,7 +8,6 @@
 #include <util/check.h>
 #include <util/fs.h>
 #include <util/translation.h>
-#include <wallet/dump.h>
 #include <wallet/wallet.h>
 #include <wallet/walletutil.h>
 
@@ -21,7 +20,6 @@ namespace WalletTool {
 static void WalletToolReleaseWallet(CWallet* wallet)
 {
     wallet->WalletLogPrintf("Releasing wallet");
-    wallet->Close();
     delete wallet;
 }
 
@@ -82,7 +80,7 @@ static void WalletShowInfo(CWallet* wallet_instance)
 
     tfm::format(std::cout, "Wallet info\n===========\n");
     tfm::format(std::cout, "Name: %s\n", wallet_instance->GetName());
-    tfm::format(std::cout, "Format: %s\n", wallet_instance->GetDatabase().Format());
+    tfm::format(std::cout, "Format: %s\n", wallet_instance->GetDatastore().Format());
     tfm::format(std::cout, "Descriptors: %s\n", wallet_instance->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) ? "yes" : "no");
     tfm::format(std::cout, "Encrypted: %s\n", wallet_instance->HasEncryptionKeys() ? "yes" : "no");
     tfm::format(std::cout, "HD (hd seed available): %s\n", wallet_instance->IsHDEnabled() ? "yes" : "no");
@@ -100,7 +98,7 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
             return false;
         }
     }
-    if ((command == "create" || command == "createfromdump") && !args.IsArgSet("-wallet")) {
+    if (command == "create" && !args.IsArgSet("-wallet")) {
         tfm::format(std::cerr, "Wallet name must be provided when creating a new wallet.\n");
         return false;
     }
@@ -126,7 +124,6 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
         const std::shared_ptr<CWallet> wallet_instance = MakeWallet(name, path, options);
         if (!wallet_instance) return false;
         WalletShowInfo(wallet_instance.get());
-        wallet_instance->Close();
     } else if (command == "info") {
         DatabaseOptions options;
         ReadDatabaseArgs(args, options);
@@ -134,38 +131,6 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
         const std::shared_ptr<CWallet> wallet_instance = MakeWallet(name, path, options);
         if (!wallet_instance) return false;
         WalletShowInfo(wallet_instance.get());
-        wallet_instance->Close();
-    } else if (command == "dump") {
-        DatabaseOptions options;
-        ReadDatabaseArgs(args, options);
-        options.require_existing = true;
-        DatabaseStatus status;
-
-        if (IsBDBFile(BDBDataFile(path))) {
-            options.require_format = DatabaseFormat::BERKELEY_RO;
-        }
-
-        bilingual_str error;
-        std::unique_ptr<WalletDatabase> database = MakeDatabase(path, options, status, error);
-        if (!database) {
-            tfm::format(std::cerr, "%s\n", error.original);
-            return false;
-        }
-
-        bool ret = DumpWallet(args, *database, error);
-        if (!ret && !error.empty()) {
-            tfm::format(std::cerr, "%s\n", error.original);
-            return ret;
-        }
-        tfm::format(std::cout, "The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n");
-        return ret;
-    } else if (command == "createfromdump") {
-        bilingual_str error;
-        bool ret = CreateFromDump(args, name, path, error);
-        if (!ret && !error.empty()) {
-            tfm::format(std::cerr, "%s\n", error.original);
-        }
-        return ret;
     } else {
         tfm::format(std::cerr, "Invalid command: %s\n", command);
         return false;

@@ -87,26 +87,6 @@ fs::path BDBDataFile(const fs::path& wallet_path)
     }
 }
 
-static bilingual_str FileError(const fs::path& path, const std::error_code& ec)
-{
-    bilingual_str error{strprintf(_("Error: Wallet db file cannot be modified. Path: %s, Error: %s."), fs::PathToString(path), ec.message())};
-    if (ec == std::errc::permission_denied || ec == std::errc::operation_not_permitted || ec == std::errc::read_only_file_system) {
-        error += Untranslated(" ") + _("Adjust directory or file permissions and try again.");
-    }
-    return error;
-}
-
-util::Result<void> WalletDatabase::Erase()
-{
-    Close();
-    for (const fs::path& file : Files()) {
-        std::error_code ec;
-        fs::remove(file, ec);
-        if (ec) return util::Error{FileError(file, ec)};
-    }
-    return {};
-}
-
 fs::path SQLiteDataFile(const fs::path& path)
 {
     return path / "wallet.dat";
@@ -177,43 +157,36 @@ void ReadDatabaseArgs(const ArgsManager& args, DatabaseOptions& options)
     options.use_unsafe_sync = args.GetBoolArg("-unsafesqlitesync", options.use_unsafe_sync);
 }
 
-util::Result<void> MoveDatabase(std::unique_ptr<WalletDatabase>& db, const fs::path& dst_path, DatabaseOptions& opts)
+std::unique_ptr<SQLStatement> GetKVPrefixStatement(WalletDatabase& db, std::span<const std::byte> prefix)
 {
-    const fs::path wallet_file{fs::PathFromString(db->Filename())};
-    const std::vector<fs::path> files{db->Files()};
-    db->Close();
-
-    const fs::path dst_file{dst_path / fs::path{wallet_file.filename()}};
-
-    // Other files of this db should never be present at the destination, but an interrupted earlier migration or an
-    // outside process may leave them there. A leftover journal, for example, would be rolled back into the moved db
-    // by SQLite, corrupting it. Return an error rather than guessing whether a file is safe to delete.
-    std::error_code ec;
-    for (const fs::path& file : files) {
-        const fs::path leftover{dst_path / fs::path{file.filename()}};
-        if (leftover == dst_file) continue; // Replaced atomically by the rename below
-        if (fs::symlink_status(leftover, ec).type() != fs::file_type::not_found) {
-            return util::Error{strprintf(_("Error: Unable to move the wallet db, unexpected file %s found at the destination. Move it elsewhere and try again."), fs::PathToString(leftover))};
+    // To get just the records we want, the SQL statement does a comparison of the binary data
+    // where the data must be greater than or equal to the prefix, and less than
+    // the prefix incremented by one (when interpreted as an integer)
+    std::vector<std::byte> start_range(prefix.begin(), prefix.end());
+    std::vector<std::byte> end_range(prefix.begin(), prefix.end());
+    auto it = end_range.rbegin();
+    for (; it != end_range.rend(); ++it) {
+        if (*it == std::byte(std::numeric_limits<unsigned char>::max())) {
+            *it = std::byte(0);
+            continue;
         }
+        *it = std::byte(std::to_integer<unsigned char>(*it) + 1);
+        break;
     }
-
-    fs::create_directories(dst_path, ec);
-    if (ec) return util::Error{strprintf(_("Error: Unable to create wallet directory %s: %s."), fs::PathToString(dst_path), ec.message())};
-    fs::rename(wallet_file, dst_file, ec);
-    if (ec) return util::Error{strprintf(_("Error: Unable to move the new wallet db from %s to %s: %s."), fs::PathToString(wallet_file), fs::PathToString(dst_file), ec.message())};
-
-    // Reload db connection
-    DatabaseStatus db_status;
-    opts.require_create = false;
-    opts.require_existing = true;
-    bilingual_str error;
-    std::unique_ptr<WalletDatabase> moved_db{MakeDatabase(dst_path, opts, db_status, error)};
-    if (!moved_db) {
-        fs::remove(dst_file, ec); // Don't leave a db that can't be opened at the destination
-        return util::Error{error};
+    if (it == end_range.rend()) {
+        // If the prefix is all 0xff bytes, clear end_range as we won't need it
+        end_range.clear();
     }
-    db = std::move(moved_db);
-    return {};
+    const char* stmt_text = end_range.empty() ? "SELECT key, value FROM main WHERE key >= ?" :
+                            "SELECT key, value FROM main WHERE key >= ? AND key < ?";
+
+    std::unique_ptr<SQLStatement> stmt = db.MakeStatement(stmt_text);
+    if (!stmt->Bind(1, start_range, "prefix_start")) {
+        throw std::runtime_error("Unable to bind prefix start to prefix cursor");
+    }
+    if (!end_range.empty() && !stmt->Bind(2, end_range, "prefix_end")) {
+        throw std::runtime_error("Unable to bind prefix end to prefix cursor");
+    }
+    return stmt;
 }
-
 } // namespace wallet

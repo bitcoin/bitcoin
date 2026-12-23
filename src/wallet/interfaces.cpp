@@ -26,7 +26,8 @@
 #include <wallet/fees.h>
 #include <wallet/imports.h>
 #include <wallet/load.h>
-#include <wallet/migration.h>
+#include <wallet/legacy/load.h>
+#include <wallet/legacy/migration.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/wallet.h>
 #include <wallet/spend.h>
@@ -241,9 +242,8 @@ public:
         // - Multiple requests can be stored for the same address, but it might
         //   be better to only allow one request or only keep the current one.
         LOCK(m_wallet->cs_wallet);
-        WalletBatch batch{m_wallet->GetDatabase()};
-        return value.empty() ? m_wallet->EraseAddressReceiveRequest(batch, dest, id)
-                             : m_wallet->SetAddressReceiveRequest(batch, dest, id, value);
+        return value.empty() ? m_wallet->EraseAddressReceiveRequest(dest, id)
+                             : m_wallet->SetAddressReceiveRequest(dest, id, value);
     }
     util::Result<void> displayAddress(const CTxDestination& dest) override
     {
@@ -622,7 +622,7 @@ public:
     }
     util::Result<WalletMigrationResult> migrateWallet(const std::string& name, const SecureString& passphrase, bool load_wallet) override
     {
-        auto res = wallet::MigrateLegacyToDescriptor(name, passphrase, m_context, load_wallet);
+        auto res = wallet::legacy_migration::MigrateLegacyToDescriptor(name, passphrase, m_context, load_wallet);
         if (!res) return util::Error{util::ErrorString(res)};
         WalletMigrationResult out{
             .wallet = MakeWallet(m_context, res->wallet),
@@ -643,13 +643,14 @@ public:
         options.require_existing = true;
         DatabaseStatus status;
         bilingual_str error;
-        auto db = MakeWalletDatabase(wallet_name, options, status, error);
+        auto db = MakeWalletDatastore(wallet_name, options, status, error);
         if (!db && status == wallet::DatabaseStatus::FAILED_LEGACY_DISABLED) {
-            options.require_format = wallet::DatabaseFormat::BERKELEY_RO;
-            db = MakeWalletDatabase(wallet_name, options, status, error);
+            auto legacy_db = wallet::legacy_migration::MakeMigrationDatabase(wallet_name, status, error);
+            if (!legacy_db) return false;
+            return legacy_db->IsEncrypted();
         }
         if (!db) return false;
-        return WalletBatch(*db).IsEncrypted();
+        return db->IsEncrypted();
     }
     std::string getWalletDir() override
     {
