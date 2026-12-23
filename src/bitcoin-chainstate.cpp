@@ -204,7 +204,7 @@ int main(int argc, char* argv[])
         } else {
             std::cerr << "Block was not accepted" << std::endl;
         }
-        if (!new_block) {
+        if (accepted && !new_block) {
             std::cerr << "Block is a duplicate" << std::endl;
         }
     }

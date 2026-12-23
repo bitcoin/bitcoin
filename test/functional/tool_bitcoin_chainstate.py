@@ -68,6 +68,8 @@ class BitcoinChainstateTest(BitcoinTestFramework):
         if expected_stdout is not None and expected_stdout not in stdout:
             raise AssertionError(f"Expected stdout output '{expected_stdout}' does not partially match stdout:\n{stdout}")
 
+        return stderr
+
     def basic_test(self):
         n0 = self.nodes[0]
         n1 = self.nodes[1]
@@ -75,6 +77,10 @@ class BitcoinChainstateTest(BitcoinTestFramework):
         n1.stop_node()
         block = n0.getblock(n0.getblockhash(START_HEIGHT+1), 0)
         self.log.info(f"Test bitcoin-chainstate {self.get_binaries().chainstate_argv()} with datadir: {datadir}")
+        # Submit the child before its parent so processing fails for a block we haven't seen
+        child = n0.getblock(n0.getblockhash(START_HEIGHT+2), 0)
+        stderr = self.add_block(datadir, child, expected_stderr="Block was not accepted")
+        assert "Block is a duplicate" not in stderr
         self.add_block(datadir, block, expected_stderr="Block has not yet been rejected")
         self.add_block(datadir, block, expected_stderr="duplicate")
         self.add_block(datadir, "00", expected_stderr="Block decode failed")
