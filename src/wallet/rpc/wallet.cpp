@@ -521,7 +521,7 @@ RPCMethod simulaterawtransaction()
             }
         },
         RPCExamples{
-            HelpExampleCli("simulaterawtransaction", "[\"myhex\"]")
+            HelpExampleCli("simulaterawtransaction", R"('["myhex"]')")
             + HelpExampleRpc("simulaterawtransaction", "[\"myhex\"]")
         },
     [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
@@ -683,7 +683,7 @@ RPCMethod gethdkeys()
         }},
         RPCExamples{
             HelpExampleCli("gethdkeys", "") + HelpExampleRpc("gethdkeys", "")
-            + HelpExampleCliNamed("gethdkeys", {{"active_only", "true"}, {"private", "true"}}) + HelpExampleRpcNamed("gethdkeys", {{"active_only", "true"}, {"private", "true"}})
+            + HelpExampleCliNamed("gethdkeys", {{"active_only", "true"}, {"private", "true"}}) + HelpExampleRpcNamed("gethdkeys", {{"active_only", true}, {"private", true}})
         },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
         {
@@ -963,7 +963,7 @@ RPCMethod derivehdkey()
         RPCExamples{
             HelpExampleCli("derivehdkey", "m/87h/0h/0h") + HelpExampleRpc("derivehdkey", "\"m/87h/0h/0h\"")
             + HelpExampleCliNamed("derivehdkey", {{"path", "m/87h/0h/0h"}, {"private", "true"}})
-            + HelpExampleRpcNamed("derivehdkey", {{"path", "m/87h/0h/0h"}, {"private", "true"}})
+            + HelpExampleRpcNamed("derivehdkey", {{"path", "m/87h/0h/0h"}, {"private", true}})
         },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
         {
