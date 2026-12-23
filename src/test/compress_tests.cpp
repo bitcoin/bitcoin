@@ -4,10 +4,13 @@
 
 #include <compressor.h>
 #include <script/script.h>
+#include <serialize.h>
+#include <streams.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 
 #include <cstdint>
+#include <ios>
 
 #include <boost/test/unit_test.hpp>
 
@@ -162,6 +165,18 @@ BOOST_AUTO_TEST_CASE(compress_p2pk_scripts_not_on_curve)
         bool success = DecompressScript(uncompressed_script, compression_id, compressed_script);
         BOOST_CHECK_EQUAL(success, false);
     }
+}
+
+BOOST_AUTO_TEST_CASE(compress_oversized_script)
+{
+    CScript max_script, max_restored;
+    max_script.resize(MAX_SCRIPT_SIZE);
+    DataStream{} << Using<ScriptCompression>(max_script) >> Using<ScriptCompression>(max_restored);
+    BOOST_CHECK(max_restored == max_script);
+
+    CScript oversized_script, oversized_restored;
+    oversized_script.resize(MAX_SCRIPT_SIZE + 1);
+    BOOST_CHECK_THROW(DataStream{} << Using<ScriptCompression>(oversized_script) >> Using<ScriptCompression>(oversized_restored), std::ios_base::failure);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
