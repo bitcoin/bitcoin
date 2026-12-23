@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <coins.h>
+#include <coinsspents.h>
 #include <crypto/sha256.h>
 #include <kernel/chainstatemanager_opts.h>
 #include <primitives/block.h>
@@ -224,6 +225,8 @@ FUZZ_TARGET(coinscache_sim, .init = [] { static auto setup{MakeNoLogFileContext<
 
     /** Dummy coinsview instance (base of the hierarchy). */
     CoinsViewBottom bottom;
+    //! The bottom cache may compact spent coins into this layer.
+    CoinsViewSpents spents{&bottom, /*deterministic=*/true};
     /** Real CCoinsViewCache objects. */
     std::vector<std::unique_ptr<CCoinsViewCache>> caches;
     /** Long-lived StartFetching guards, parallel to `caches` (entries are nullptr unless corresponding level is a CoinsViewOverlay). */
@@ -280,8 +283,10 @@ FUZZ_TARGET(coinscache_sim, .init = [] { static auto setup{MakeNoLogFileContext<
         ++current_height;
         // Make sure there is always at least one CCoinsViewCache.
         if (caches.empty()) {
-            caches.emplace_back(new CCoinsViewCache(&bottom, /*deterministic=*/true));
+            caches.emplace_back(new CCoinsViewCache(&spents, /*deterministic=*/true));
             fetch_scopes.emplace_back();
+            // Small thresholds (0 disables) mix compacted and map-resident spents.
+            if (const auto threshold{provider.ConsumeIntegralInRange<size_t>(0, 4)}) caches.back()->ConfigureCompactSpents(&spents, threshold);
             sim_caches[caches.size()].Wipe();
         }
         assert(caches.size() == fetch_scopes.size());
@@ -429,6 +434,8 @@ FUZZ_TARGET(coinscache_sim, .init = [] { static auto setup{MakeNoLogFileContext<
                 caches.back()->SanityCheck();
                 fetch_scopes.pop_back();
                 caches.pop_back();
+                // The removed cache's unflushed changes include its compacted spents.
+                if (caches.empty()) spents.Clear();
             },
 
             [&]() { // Flush.
