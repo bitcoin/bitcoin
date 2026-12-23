@@ -86,6 +86,13 @@ def save_text(output_file, state, fill, overlapping):
     except OSError as err:
         sys.exit(f"Output file '{output_file.name}' cannot be written to: {err.strerror}.")
 
+def open_output(command_parser, path, mode):
+    """Open the output only after loading the input, so invalid input leaves an existing file intact."""
+    try:
+        return argparse.FileType(mode)(path)
+    except argparse.ArgumentTypeError as err:
+        command_parser.error(f"argument outfile: {err}")
+
 def main():
     parser = argparse.ArgumentParser(description="Tool for performing various operations on textual and binary asmap files.")
     subparsers = parser.add_subparsers(title="valid subcommands", dest="subcommand")
@@ -95,17 +102,17 @@ def main():
                                help="permit reassigning undefined network ranges arbitrarily to reduce size")
     parser_encode.add_argument('infile', nargs='?', type=argparse.FileType('rb'), default=sys.stdin.buffer,
                                help="input asmap file (text or binary); default is stdin")
-    parser_encode.add_argument('outfile', nargs='?', type=argparse.FileType('wb'), default=sys.stdout.buffer,
+    parser_encode.add_argument('outfile', nargs='?', default='-',
                                help="output binary asmap file; default is stdout")
 
     parser_decode = subparsers.add_parser("decode", help="convert asmap data to text format")
     parser_decode.add_argument('-f', '--fill', dest="fill", default=False, action="store_true",
                                help="permit reassigning undefined network ranges arbitrarily to reduce length")
     parser_decode.add_argument('-n', '--nonoverlapping', dest="overlapping", default=True, action="store_false",
-                               help="output strictly non-overall ping network ranges (increases output size)")
+                               help="output strictly non-overlapping network ranges (increases output size)")
     parser_decode.add_argument('infile', nargs='?', type=argparse.FileType('rb'), default=sys.stdin.buffer,
                                help="input asmap file (text or binary); default is stdin")
-    parser_decode.add_argument('outfile', nargs='?', type=argparse.FileType('w'), default=sys.stdout,
+    parser_decode.add_argument('outfile', nargs='?', default='-',
                                help="output text file; default is stdout")
 
     parser_diff = subparsers.add_parser("diff", help="compute the difference between two asmap files")
@@ -132,13 +139,17 @@ def main():
     if args.subcommand is None:
         parser.print_help()
     elif args.subcommand == "encode":
-        if args.outfile.isatty():
-            sys.exit("Not much use in writing binary to a TTY. Please specify an output file or pipe output to another process.")
+        tty_error = "Not much use in writing binary to a TTY. Please specify an output file or pipe output to another process."
+        if args.outfile == "-" and sys.stdout.isatty():
+            sys.exit(tty_error)
         state = load_file(args.infile)
-        save_binary(args.outfile, state, fill=args.fill)
+        outfile = open_output(parser_encode, args.outfile, "wb")
+        if outfile.isatty():
+            sys.exit(tty_error)
+        save_binary(outfile, state, fill=args.fill)
     elif args.subcommand == "decode":
         state = load_file(args.infile)
-        save_text(args.outfile, state, fill=args.fill, overlapping=args.overlapping)
+        save_text(open_output(parser_decode, args.outfile, "w"), state, fill=args.fill, overlapping=args.overlapping)
     elif args.subcommand == "diff":
         state1 = load_file(args.infile1)
         state2 = load_file(args.infile2)
