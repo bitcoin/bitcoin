@@ -41,7 +41,7 @@ class SendallTest(BitcoinTestFramework):
 
     def assert_tx_has_output(self, tx, addr, value=None):
         for output in tx["decoded"]["vout"]:
-            if addr == output["scriptPubKey"]["address"] and value is None or value == output["value"]:
+            if addr == output["scriptPubKey"]["address"] and (value is None or value == output["value"]):
                 return
         raise AssertionError("Output to {} not present or wrong amount".format(addr))
 
