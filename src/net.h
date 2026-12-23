@@ -718,6 +718,8 @@ public:
     std::atomic<NodeClock::time_point> m_last_recv{NodeClock::epoch};
     //! Unix epoch time at peer connection
     const NodeClock::time_point m_connected;
+    //! Time the socket handler can start servicing this peer
+    NodeClock::time_point m_registered{m_connected};
 
     //! Proxy to use regardless of global proxy settings if reconnecting to this node.
     const std::optional<Proxy> m_proxy_override;
@@ -1475,6 +1477,8 @@ private:
     void ThreadI2PAcceptIncoming() EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
     void ThreadPrivateBroadcast() EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex, !m_unused_i2p_sessions_mutex);
     void AcceptConnection(const ListenSocket& hListenSocket) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
+
+    void RegisterNode(CNode* pnode, ServiceFlags local_services) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
 
     /**
      * Create a `CNode` object from a socket that has just been accepted and add the node to
