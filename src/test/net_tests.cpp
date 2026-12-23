@@ -14,6 +14,7 @@
 #include <netbase.h>
 #include <netmessagemaker.h>
 #include <node/protocol_version.h>
+#include <primitives/block.h>
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
@@ -1840,6 +1841,39 @@ BOOST_AUTO_TEST_CASE(addlocal_onlynet_externalip)
         g_reachable_nets.Add(net);
     }
     fDiscover = discover_orig;
+}
+
+BOOST_AUTO_TEST_CASE(oversized_locator_handling)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    auto& connman{static_cast<ConnmanTestMsg&>(*m_node.connman)};
+    const CAddress addr{Lookup("1.2.3.4", 8333, /*fAllowLookup=*/false).value(), NODE_NETWORK};
+
+    constexpr struct {
+        uint64_t count;
+        bool disconnect;
+    } cases[]{
+        {1, false},
+        {MAX_SIZE / sizeof(uint256), true},
+        {MAX_SIZE + 1, true},
+    };
+    for (auto& [locator_count, disconnect] : cases) {
+        for (auto msg_type : {NetMsgType::GETBLOCKS, NetMsgType::GETHEADERS}) {
+            CNode node{/*id=*/0, /*sock=*/nullptr, addr, /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0, /*addrBindIn=*/CService{}, /*addrNameIn=*/"", ConnectionType::INBOUND, /*inbound_onion=*/false, /*network_key=*/0};
+
+            connman.Handshake(node, /*successfully_connected=*/true, /*remote_services=*/ServiceFlags(NODE_NETWORK | NODE_WITNESS), /*local_services=*/NODE_NETWORK, PROTOCOL_VERSION, /*relay_txs=*/true);
+            connman.FlushSendBuffer(node);
+
+            auto locator_message{NetMsg::Make(msg_type, CBlockLocator::DUMMY_VERSION, COMPACTSIZE(locator_count))};
+
+            BOOST_REQUIRE(connman.ReceiveMsgFrom(node, std::move(locator_message)));
+            node.fPauseSend = false;
+            BOOST_CHECK(!connman.ProcessMessagesOnce(node));
+            BOOST_CHECK_EQUAL(node.fDisconnect, disconnect);
+
+            m_node.peerman->FinalizeNode(node);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
