@@ -7,6 +7,7 @@
 
 #include <outputtype.h>
 #include <pubkey.h>
+#include <script/descriptor_analysis.h>
 #include <script/keyorigin.h>
 #include <uint256.h>
 #include <util/expected.h>
@@ -24,6 +25,7 @@
 class CScript;
 class SigningProvider;
 struct FlatSigningProvider;
+class DescriptorKeyInfoBuilder;
 
 using ExtPubKeyMap = std::unordered_map<uint32_t, CExtPubKey>;
 
@@ -152,6 +154,11 @@ public:
      */
     virtual std::optional<KeyOriginInfo> GetOriginInfo() const { return std::nullopt; }
 
+    /** Inspect the public key program without derivation, key access, or cache mutation.
+     * Returns an owned result whose size is linear in this key expression.
+     */
+    DescriptorKeyInfo GetKeyInfo() const;
+
     /** Make a deep copy of this PubkeyProvider */
     virtual std::unique_ptr<PubkeyProvider> Clone() const = 0;
 
@@ -163,6 +170,10 @@ public:
 
     /** Whether this PubkeyProvider can always provide a public key without cache or private key arguments */
     virtual bool CanSelfExpand() const = 0;
+
+private:
+    friend class DescriptorKeyInfoBuilder;
+    virtual size_t AppendKeyInfo(DescriptorKeyInfoBuilder& builder) const = 0;
 
 protected:
     static bool DetermineApostropheUse(StringType type, bool normalized, bool public_apostrophe);
@@ -286,6 +297,21 @@ struct Descriptor {
      * @param[out] ext_pubs Any extended public keys
      */
     virtual void GetPubKeys(std::set<CPubKey>& pubkeys, std::set<CExtPubKey>& ext_pubs) const = 0;
+
+    /** Inspect every key occurrence and its role, without expansion or key access.
+     * Returns an owned inventory whose size is linear in this descriptor.
+     * Opaque descriptors such as raw() and addr() have no inspectable key
+     * expressions; an empty inventory does not assert that their scripts
+     * contain no keys.
+     */
+    virtual DescriptorKeyInventory GetKeyInventory() const = 0;
+
+    /** Inspect policy structure and public key occurrences without key derivation.
+     * Returns a complete owned result, including explicit opaque forms, whose
+     * size is linear in this descriptor. Does not consult signing providers or
+     * access caches. Policy node data is local; no node holds a serialized subtree.
+     */
+    virtual DescriptorPolicy GetPolicy() const = 0;
 
     /** Whether this descriptor produces any scripts with the Expand functions */
     virtual bool HasScripts() const = 0;
