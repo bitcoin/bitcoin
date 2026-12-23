@@ -12,7 +12,7 @@ namespace wallet {
 WalletTestingSetup::WalletTestingSetup(const ChainType chainType)
     : TestingSetup(chainType),
       m_wallet_loader{interfaces::MakeWalletLoader(*m_node.chain, *Assert(m_node.args))},
-      m_wallet(m_node.chain.get(), "", CreateMockableWalletDatabase())
+      m_wallet(m_node.chain.get(), "", CreateMockableWalletDatastore())
 {
     m_chain_notifications_handler = m_node.chain->handleNotifications({ &m_wallet, [](CWallet*) {} });
     m_wallet_loader->registerRpcs();

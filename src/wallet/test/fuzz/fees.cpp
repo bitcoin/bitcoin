@@ -96,7 +96,7 @@ FUZZ_TARGET(wallet_fees, .init = initialize_setup)
         target_feerate > node.mempool->m_opts.min_relay_feerate) {
         MockMempoolMinFee(target_feerate, *node.mempool);
     }
-    std::unique_ptr<CWallet> wallet_ptr{std::make_unique<CWallet>(node.chain.get(), "", CreateMockableWalletDatabase())};
+    std::unique_ptr<CWallet> wallet_ptr{std::make_unique<CWallet>(node.chain.get(), "", CreateMockableWalletDatastore())};
     CWallet& wallet{*wallet_ptr};
     {
         LOCK(wallet.cs_wallet);

@@ -40,9 +40,9 @@ std::unique_ptr<CWallet> CreateSyncedWallet(const node::NodeContext& node, const
 void AddKey(CWallet& wallet, const CKey& key);
 
 std::shared_ptr<CWallet> TestCreateWallet(WalletContext& context);
-std::shared_ptr<CWallet> TestCreateWallet(std::unique_ptr<WalletDatabase> database, WalletContext& context, uint64_t create_flags);
+std::shared_ptr<CWallet> TestCreateWallet(std::unique_ptr<WalletDatastore> datastore, WalletContext& context, uint64_t create_flags);
 std::shared_ptr<CWallet> TestLoadWallet(WalletContext& context);
-std::shared_ptr<CWallet> TestLoadWallet(std::unique_ptr<WalletDatabase> database, WalletContext& context);
+std::shared_ptr<CWallet> TestLoadWallet(std::unique_ptr<WalletDatastore> datastore, WalletContext& context);
 void TestUnloadWallet(std::shared_ptr<CWallet>&& wallet);
 
 /** Returns a new encoded destination from the wallet (hardcoded to BECH32) */
@@ -150,7 +150,7 @@ private:
     bool m_fail_commit{false};
 };
 
-std::unique_ptr<WalletDatabase> CreateMockableWalletDatabase();
+std::unique_ptr<WalletDatastore> CreateMockableWalletDatastore();
 
 DescriptorScriptPubKeyMan* CreateDescriptor(CWallet& keystore, const std::string& desc_str, bool success);
 } // namespace wallet
