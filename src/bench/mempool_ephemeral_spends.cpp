@@ -16,9 +16,9 @@
 #include <txmempool.h>
 #include <util/check.h>
 
-#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 
@@ -46,33 +46,37 @@ static void MempoolCheckEphemeralSpends(benchmark::Bench& bench)
     }
 
     // Tx with many outputs
-    CMutableTransaction tx1;
-    tx1.vin = {
-        CTxIn{},
-    };
-    tx1.vout.resize(number_outputs);
-    for (size_t i = 0; i < tx1.vout.size(); i++) {
+    std::vector<CTxOut> outputs;
+    outputs.reserve(number_outputs);
+    for (int i{0}; i < number_outputs; ++i) {
         // Each output progressively larger
-        tx1.vout[i] = CTxOut{CAmount(i) * CENT, CScript()};
+        outputs.emplace_back(CAmount(i) * CENT, CScript{});
     }
+    // Create transaction references outside the "hot loop"
+    const CTransactionRef tx1_r{MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{},
+        },
+        /*outputs=*/std::move(outputs),
+    })};
 
-    const auto& parent_txid = tx1.GetHash();
+    const auto& parent_txid = tx1_r->GetHash();
 
     // Spends all outputs of tx1, other details don't matter
-    CMutableTransaction tx2;
-    tx2.vin.reserve(tx1.vout.size());
-    for (uint32_t i{0}; i < tx1.vout.size(); ++i) {
-        tx2.vin.emplace_back(COutPoint{parent_txid, i});
+    std::vector<CTxIn> inputs;
+    inputs.reserve(tx1_r->vout.size());
+    for (uint32_t i{0}; i < tx1_r->vout.size(); ++i) {
+        inputs.emplace_back(COutPoint{parent_txid, i});
     }
-    tx2.vout = {
-        CTxOut{},
-    };
+    const CTransactionRef tx2_r{MakeTransactionRef(CTransaction{
+        /*inputs=*/std::move(inputs),
+        /*outputs=*/{
+            CTxOut{},
+        },
+    })};
 
     CTxMemPool& pool = *Assert(testing_setup->m_node.mempool);
     LOCK2(cs_main, pool.cs);
-    // Create transaction references outside the "hot loop"
-    const CTransactionRef tx1_r{MakeTransactionRef(tx1)};
-    const CTransactionRef tx2_r{MakeTransactionRef(tx2)};
 
     AddTx(tx1_r, pool);
     assert(tx2_r->vin.back().prevout == COutPoint(parent_txid, tx1_r->vout.size() - 1));

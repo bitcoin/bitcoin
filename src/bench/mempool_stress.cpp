@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 class CCoinsViewCache;
@@ -47,21 +48,27 @@ static std::vector<CTransactionRef> CreateCoinCluster(FastRandomContext& det_ran
     // Create some base transactions
     size_t tx_counter = 1;
     for (auto x = 0; x < 10; ++x) {
-        CMutableTransaction tx = CMutableTransaction();
-        tx.vin.resize(1);
-        tx.vin[0].prevout = COutPoint(Txid::FromUint256(GetRandHash()), 1);
-        tx.vin[0].scriptSig = CScript() << CScriptNum(tx_counter);
-        tx.vin[0].scriptWitness = CScriptWitness{{CScriptNum(x).getvch()}};
-        tx.vout.resize(det_rand.randrange(10)+2);
-        for (auto& out : tx.vout) {
-            out.scriptPubKey = CScript() << CScriptNum(tx_counter) << OP_EQUAL;
-            out.nValue = 10 * COIN;
-        }
-        ordered_coins.emplace_back(MakeTransactionRef(tx));
+        const COutPoint prevout{Txid::FromUint256(GetRandHash()), 1};
+        std::vector<CTxOut> outputs(
+            det_rand.randrange(10) + 2,
+            CTxOut{10 * COIN, CScript() << CScriptNum(tx_counter) << OP_EQUAL}
+        );
+        ordered_coins.emplace_back(MakeTransactionRef(CTransaction{
+            /*inputs=*/{
+                CTxIn{
+                    prevout,
+                    CScript() << CScriptNum(tx_counter),
+                    CTxIn::SEQUENCE_FINAL,
+                    CScriptWitness{{CScriptNum(x).getvch()}},
+                },
+            },
+            /*outputs=*/std::move(outputs),
+        }));
         available_coins.emplace_back(ordered_coins.back(), tx_counter++);
     }
     for (auto x = 0; x < childTxs && !available_coins.empty(); ++x) {
-        CMutableTransaction tx = CMutableTransaction();
+        std::vector<CTxIn> inputs;
+        size_t n_outputs{0};
         size_t n_ancestors = det_rand.randrange(10)+1;
         for (size_t ancestor = 0; ancestor < n_ancestors && !available_coins.empty(); ++ancestor){
             size_t idx = det_rand.randrange(available_coins.size());
@@ -72,22 +79,27 @@ static std::vector<CTransactionRef> CreateCoinCluster(FastRandomContext& det_ran
                                min_ancestors :
                                min_ancestors + det_rand.randrange(coin.ref->vout.size() - coin.vin_left);
             for (size_t i = 0; i < n_to_take; ++i) {
-                tx.vin.emplace_back();
-                tx.vin.back().prevout = COutPoint(hash, coin.vin_left++);
-                tx.vin.back().scriptSig = CScript() << coin.tx_count;
-                tx.vin.back().scriptWitness = CScriptWitness{{CScriptNum(coin.tx_count).getvch()}};
+                inputs.emplace_back(
+                    COutPoint{hash, static_cast<uint32_t>(coin.vin_left++)},
+                    CScript() << coin.tx_count,
+                    CTxIn::SEQUENCE_FINAL,
+                    CScriptWitness{{CScriptNum(coin.tx_count).getvch()}}
+                );
             }
             if (coin.vin_left == coin.ref->vin.size()) {
                 coin = available_coins.back();
                 available_coins.pop_back();
             }
-            tx.vout.resize(det_rand.randrange(10)+2);
-            for (auto& out : tx.vout) {
-                out.scriptPubKey = CScript() << CScriptNum(tx_counter) << OP_EQUAL;
-                out.nValue = 10 * COIN;
-            }
+            n_outputs = det_rand.randrange(10) + 2;
         }
-        ordered_coins.emplace_back(MakeTransactionRef(tx));
+        std::vector<CTxOut> outputs(
+            n_outputs,
+            CTxOut{10 * COIN, CScript() << CScriptNum(tx_counter) << OP_EQUAL}
+        );
+        ordered_coins.emplace_back(MakeTransactionRef(CTransaction{
+            /*inputs=*/std::move(inputs),
+            /*outputs=*/std::move(outputs),
+        }));
         available_coins.emplace_back(ordered_coins.back(), tx_counter++);
     }
     return ordered_coins;
