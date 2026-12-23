@@ -6,10 +6,19 @@
 
 import time
 
-from test_framework.messages import msg_getdata, msg_tx, msg_inv, CInv, MSG_WTX
+from test_framework.blocktools import create_block
+from test_framework.messages import (
+    CBlockHeader,
+    msg_getdata,
+    msg_headers,
+    msg_tx,
+    msg_inv,
+    CInv,
+    MSG_WTX,
+)
 from test_framework.p2p import P2PInterface, P2PTxInvStore
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, ensure_for
 from test_framework.wallet import MiniWallet
 
 
@@ -23,6 +32,7 @@ class P2PBlocksOnly(BitcoinTestFramework):
 
         self.blocksonly_mode_tests()
         self.blocks_relay_conn_tests()
+        self.blockdownload_timeout_scaling_tests()
 
     def blocksonly_mode_tests(self):
         self.log.info("Tests with node running in -blocksonly mode")
@@ -116,6 +126,63 @@ class P2PBlocksOnly(BitcoinTestFramework):
         conn.sync_with_ping()
         assert int(wtxid, 16) in tx_relay_peer.get_invs()
         assert int(wtxid, 16) not in conn.get_invs()
+
+    def blockdownload_timeout_scaling_tests(self):
+        def check_scaling_per_mode(mode, no_scaling, tx_relay, ibd):
+            self.log.info("Testing block download timeout scaling with " + mode + " and ibd=" + str(ibd))
+
+            if ibd:
+                self.restart_node(0, extra_args=[mode, "-minimumchainwork=0xffff"])
+                assert self.nodes[0].getblockchaininfo()["initialblockdownload"]
+            else:
+                self.restart_node(0, extra_args=[mode])
+                assert not self.nodes[0].getblockchaininfo()["initialblockdownload"]
+
+            node = self.nodes[0]
+            assert_equal(node.getnetworkinfo()['localrelay'], tx_relay)
+
+            first_peer = node.add_p2p_connection(P2PInterface())
+            second_peer = node.add_p2p_connection(P2PInterface())
+
+            best_block = node.getbestblockhash()
+            tip = int(best_block, 16)
+            tip_height = node.getblockcount()
+            best_block_time = node.getblock(best_block)['time']
+            block1 = create_block(tip, height=tip_height + 1, ntime=best_block_time + 1)
+            block1.solve()
+            block2 = create_block(block1.hash_int, height=tip_height + 2, ntime=best_block_time + 2)
+            block2.solve()
+
+            with node.assert_debug_log(["Requesting block " + block1.hash_hex]):
+                first_peer.send_and_ping(msg_headers(headers=[CBlockHeader(block1)]))
+
+            with node.assert_debug_log(["Requesting block " + block2.hash_hex]):
+                second_peer.send_and_ping(msg_headers(headers=[CBlockHeader(block2)]))
+
+            # Bump mocktime to just above 10 minutes.
+            node.setmocktime(int(time.time()) + 620)
+
+            def peers_disconnected():
+                self.wait_until(lambda: len(node.getpeerinfo()) == 0)
+
+            # If this mode disables timeout scaling, both peers should be disconnected.
+            if no_scaling:
+                peers_disconnected()
+                return
+
+            ensure_for(duration=5, f=lambda: len(node.getpeerinfo()) == 2)
+
+            # Bumping again to above 15 minutes should cause both nodes to disconnect
+            node.setmocktime(int(time.time()) + 920)
+            peers_disconnected()
+
+        for mode, no_scaling, tx_relay, ibd in [("-noblocksonly", True, True, False),
+                                                ("-noblocksonly", False, True, True),
+                                                ("-blocksonly", True, False, False),
+                                                ("-blocksonly", False, False, True),
+                                                ("-lowbandwidth", False, False, False),
+                                                ("-lowbandwidth", False, False, True)]:
+            check_scaling_per_mode(mode, no_scaling, tx_relay, ibd)
 
     def check_p2p_inv_violation(self, peer):
         self.log.info("Check that tx-invs from P2P are rejected and result in disconnect")

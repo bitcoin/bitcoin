@@ -6471,11 +6471,17 @@ bool PeerManagerImpl::SendMessages(CNode& node)
         // (with N the number of peers from which we're downloading validated blocks), disconnect due to timeout.
         // We compensate for other peers to prevent killing off peers due to our own downstream link
         // being saturated. We only count validated in-flight blocks so peers can't advertise non-existing block hashes
-        // to unreasonably increase our timeout.
+        // to unreasonably increase our timeout. The timeout scaling logic applies to all configurations when in IBD.
+        // The timeout scaling logic does not apply when out of IBD and not in -lowbandwidth mode.
         if (state.vBlocksInFlight.size() > 0) {
+            double timeout_per_peer = BLOCK_DOWNLOAD_TIMEOUT_PER_PEER;
+            if (!m_chainman.IsInitialBlockDownload() && !m_opts.low_bandwidth) {
+                timeout_per_peer = 0;
+            }
+
             QueuedBlock &queuedBlock = state.vBlocksInFlight.front();
             int nOtherPeersWithValidatedDownloads = m_peers_downloading_from - 1;
-            if (current_time > state.m_downloading_since + std::chrono::seconds{consensusParams.nPowTargetSpacing} * (BLOCK_DOWNLOAD_TIMEOUT_BASE + BLOCK_DOWNLOAD_TIMEOUT_PER_PEER * nOtherPeersWithValidatedDownloads)) {
+            if (current_time > state.m_downloading_since + std::chrono::seconds{consensusParams.nPowTargetSpacing} * (BLOCK_DOWNLOAD_TIMEOUT_BASE + timeout_per_peer * nOtherPeersWithValidatedDownloads)) {
                 LogInfo("Timeout downloading block %s, %s", queuedBlock.pindex->GetBlockHash().ToString(), node.DisconnectMsg());
                 node.fDisconnect = true;
                 return true;
