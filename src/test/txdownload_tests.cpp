@@ -455,7 +455,6 @@ BOOST_FIXTURE_TEST_CASE(known_parent_in_package_does_not_poison_after_eviction, 
     auto deliver = [&](CNode& peer, const CTransactionRef& tx) EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
         connman.FlushSendBuffer(peer);
         BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, NetMsg::Make(NetMsgType::TX, TX_WITH_WITNESS(*tx))));
-        peer.fPauseSend = false;
         while (connman.ProcessMessagesOnce(peer)) {}
     };
     auto orphaned = [&](const CTransactionRef& tx) {
