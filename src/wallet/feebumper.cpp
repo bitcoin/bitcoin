@@ -14,6 +14,7 @@
 #include <util/translation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/fees.h>
+#include <wallet/pqsb.h>
 #include <wallet/receive.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
@@ -35,6 +36,15 @@ static util::Expected<void, WalletError> PreconditionChecks(const CWallet& walle
 
     if (wallet.GetTxDepthInMainChain(wtx) != 0) {
         return util::Unexpected{WalletError{WalletErrorCode::GenericError, Untranslated("Transaction has been mined, or is conflicted with a mined transaction")}};
+    }
+
+    // A replacement needs another signature from the key of a PQSB lock, which should sign once.
+    std::vector<COutPoint> prevouts;
+    prevouts.reserve(wtx.GetTx()->vin.size());
+    for (const CTxIn& txin : wtx.GetTx()->vin) prevouts.push_back(txin.prevout);
+    if (const auto pqsb_input{FindPQSBInput(wallet, prevouts)}; !pqsb_input || *pqsb_input) {
+        errors.emplace_back(Untranslated("Transaction spends a PQSB lock, whose key should sign one transaction only"));
+        return feebumper::Result::WALLET_ERROR;
     }
 
     if (wtx.m_replaced_by_txid) {
