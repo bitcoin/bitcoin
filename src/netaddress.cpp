@@ -9,6 +9,7 @@
 #include <crypto/sha3.h>
 #include <hash.h>
 #include <prevector.h>
+#include <streams.h>
 #include <tinyformat.h>
 #include <util/check.h>
 #include <util/strencodings.h>
@@ -897,12 +898,17 @@ bool CService::GetSockAddr(struct sockaddr* paddr, socklen_t *addrlen) const
     return false;
 }
 
-/**
- * @returns An identifier unique to this service's address and port number.
- */
-std::vector<unsigned char> CService::GetKey() const
+std::vector<unsigned char> CService::GetKey(bool include_network) const
 {
-    auto key = GetAddrBytes();
+    std::vector<unsigned char> key;
+
+    if (include_network) {
+        VectorWriter writer(key, /*nPosIn=*/0);
+        writer << CNetAddr::V2(*this);
+    } else {
+        key = GetAddrBytes();
+    }
+
     key.push_back(port / 0x100); // most significant byte of our port
     key.push_back(port & 0x0FF); // least significant byte of our port
     return key;

@@ -735,7 +735,11 @@ BOOST_AUTO_TEST_CASE(caddrinfo_get_tried_bucket)
     uint256 nKey1 = (HashWriter{} << 1).GetHash();
     uint256 nKey2 = (HashWriter{} << 2).GetHash();
 
-    BOOST_CHECK_EQUAL(info1.GetTriedBucket(nKey1, ngm_asmap), 236);
+    // Be aware that changing the bucketing rules would collide away significant
+    // part of the addresses when loading an existent `peers.dat`.
+    const int bucket_with_key1{236};
+    BOOST_CHECK_EQUAL(info1.GetTriedBucket(nKey1, ngm_asmap), bucket_with_key1);
+    BOOST_CHECK_EQUAL(info1.GetBucketPosition(nKey1, /*fNew=*/false, bucket_with_key1), 13);
 
     // Test: Make sure key actually randomizes bucket placement. A fail on
     //  this test could be a security issue.
@@ -787,9 +791,13 @@ BOOST_AUTO_TEST_CASE(caddrinfo_get_new_bucket)
     uint256 nKey1 = (HashWriter{} << 1).GetHash();
     uint256 nKey2 = (HashWriter{} << 2).GetHash();
 
-    // Test: Make sure the buckets are what we expect
-    BOOST_CHECK_EQUAL(info1.GetNewBucket(nKey1, ngm_asmap), 795);
-    BOOST_CHECK_EQUAL(info1.GetNewBucket(nKey1, source1, ngm_asmap), 795);
+    // Test: Make sure the buckets/position are what we expect.
+    // Be aware that changing the bucketing rules would collide away significant
+    // part of the addresses when loading an existent `peers.dat`.
+    const int bucket_with_key1{795};
+    BOOST_CHECK_EQUAL(info1.GetNewBucket(nKey1, ngm_asmap), bucket_with_key1);
+    BOOST_CHECK_EQUAL(info1.GetNewBucket(nKey1, source1, ngm_asmap), bucket_with_key1);
+    BOOST_CHECK_EQUAL(info1.GetBucketPosition(nKey1, /*fNew=*/true, bucket_with_key1), 37);
 
     // Test: Make sure key actually randomizes bucket placement. A fail on
     //  this test could be a security issue.
