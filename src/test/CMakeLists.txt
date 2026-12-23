@@ -119,6 +119,7 @@ add_executable(test_bitcoin
   transaction_standardness_tests.cpp
   transaction_tests.cpp
   translation_tests.cpp
+  tx_collection_tests.cpp
   txdownload_tests.cpp
   txgraph_tests.cpp
   txindex_tests.cpp
