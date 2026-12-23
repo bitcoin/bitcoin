@@ -26,6 +26,8 @@
 #include <util/string.h>
 #include <validation.h>
 #include <wallet/context.h>
+#include <wallet/legacy/migration.h>
+#include <wallet/legacy/wallet.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/test/util.h>
 #include <wallet/types.h>
@@ -220,17 +222,9 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
     SeedRandomStateForTest(SeedRand::ZEROS);
     FuzzedDataProvider fuzzed_data_provider{buffer.data(), buffer.size()};
     FakeNodeClock clock{ConsumeTime(fuzzed_data_provider)};
-    const auto& node{g_setup->m_node};
-    Chainstate& chainstate{node.chainman->ActiveChainstate()};
 
-    std::unique_ptr<CWallet> wallet_ptr{std::make_unique<CWallet>(node.chain.get(), "", CreateMockableWalletDatabase())};
-    CWallet& wallet{*wallet_ptr};
-    wallet.m_keypool_size = 1;
-    {
-        LOCK(wallet.cs_wallet);
-        wallet.UnsetWalletFlag(WALLET_FLAG_DESCRIPTORS);
-        wallet.SetLastBlockProcessed(chainstate.m_chain.Height(), chainstate.m_chain.Tip()->GetBlockHash());
-    }
+    std::unique_ptr<legacy_migration::LegacyWallet> wallet_ptr{std::make_unique<legacy_migration::LegacyWallet>("", CreateMockableWalletDatabase())};
+    legacy_migration::LegacyWallet& wallet{*wallet_ptr};
 
     auto& legacy_data{*wallet.GetOrCreateLegacyDataSPKM()};
 
@@ -245,8 +239,8 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
 
     size_t added_chains = 0;
     bool add_hd_chain{fuzzed_data_provider.ConsumeBool() && !keys.empty()};
-    CHDChain hd_chain;
-    auto version{fuzzed_data_provider.ConsumeBool() ? CHDChain::VERSION_HD_CHAIN_SPLIT : CHDChain::VERSION_HD_BASE};
+    legacy_migration::CHDChain hd_chain;
+    auto version{fuzzed_data_provider.ConsumeBool() ? legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT : legacy_migration::CHDChain::VERSION_HD_BASE};
     CKey hd_key;
     if (add_hd_chain) {
         hd_key = PickValue(fuzzed_data_provider, keys);
@@ -259,7 +253,7 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
     bool add_inactive_hd_chain{fuzzed_data_provider.ConsumeBool() && !keys.empty()};
     if (add_inactive_hd_chain) {
         CKey inactive_hd_key = PickValue(fuzzed_data_provider, keys);
-        hd_chain.nVersion = fuzzed_data_provider.ConsumeBool() ? CHDChain::VERSION_HD_CHAIN_SPLIT : CHDChain::VERSION_HD_BASE;
+        hd_chain.nVersion = fuzzed_data_provider.ConsumeBool() ? legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT : legacy_migration::CHDChain::VERSION_HD_BASE;
         bool dup_chain = hd_key.IsValid() && std::equal(hd_key.begin(), hd_key.end(), inactive_hd_key.begin());
         hd_chain.seed_id = inactive_hd_key.GetPubKey().GetID();
         legacy_data.AddInactiveHDChain(hd_chain);
@@ -341,7 +335,7 @@ FUZZ_TARGET(spkm_migration, .init = initialize_spkm_migration)
 
     auto result{legacy_data.MigrateToDescriptor()};
     assert(result);
-    if ((add_hd_chain && version >= CHDChain::VERSION_HD_CHAIN_SPLIT) || (!add_hd_chain && add_inactive_hd_chain)) {
+    if ((add_hd_chain && version >= legacy_migration::CHDChain::VERSION_HD_CHAIN_SPLIT) || (!add_hd_chain && add_inactive_hd_chain)) {
         added_chains *= 2;
     }
     size_t added_size{keys.size() + added_chains};
