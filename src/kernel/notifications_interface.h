@@ -54,10 +54,13 @@ public:
     //! The fatal error notification is sent to notify the user when an error
     //! occurs in kernel code that can't be recovered from. After this
     //! notification is sent, whatever function triggered the error should also
-    //! return an error code or raise an exception. Applications can choose to
+    //! return an error code, raise an exception, or abort the process. Applications can choose to
     //! handle the fatal error notification by logging the error, or notifying
     //! the user, or triggering an early shutdown as a precaution against
     //! causing more errors.
+    //! Calls can occur concurrently on internal threads with validation locks held.
+    //! Return promptly and avoid waiting for validation or calling kernel APIs
+    //! that take those locks.
     virtual void fatalError(const bilingual_str& message) {}
 };
 } // namespace kernel

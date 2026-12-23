@@ -8,6 +8,7 @@ import contextlib
 import decimal
 import errno
 from enum import Enum
+import http.client
 import json
 import logging
 import os
@@ -565,6 +566,20 @@ class TestNode():
         if "expected_ret_code" not in kwargs:
             kwargs["expected_ret_code"] = 1 if expect_error else 0  # Whether node shutdown return EXIT_FAILURE or EXIT_SUCCESS
         self.wait_until(lambda: self.is_node_stopped(**kwargs), timeout=timeout)
+
+    def wait_until_aborted(self, *, fatal_error):
+        """Wait until the node has exited through std::abort() after reporting a fatal internal error starting with fatal_error."""
+        self.wait_until_stopped(expected_ret_code=[-6, 3, 0xC0000409],  # Unix, Windows native, Windows cross builds
+                                expected_stderr=re.compile(f"A fatal internal error occurred, see .* for details: {re.escape(fatal_error)}"))
+
+    @contextlib.contextmanager
+    def assert_aborts(self, *, fatal_error):
+        """Expect the node to abort during the block, tolerating the dropped connection, then wait_until_aborted()."""
+        try:
+            yield
+        except (subprocess.CalledProcessError, http.client.CannotSendRequest, ConnectionError):
+            pass  # Aborting closes the connection
+        self.wait_until_aborted(fatal_error=fatal_error)
 
     def kill_process(self):
         self.process.kill()
