@@ -25,6 +25,7 @@
 #include <interfaces/rpc.h>
 #include <interfaces/types.h>
 #include <kernel/context.h>
+#include <kernel/mempool_events.h>
 #include <key.h>
 #include <logging.h>
 #include <mapport.h>
