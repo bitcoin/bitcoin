@@ -2013,12 +2013,12 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // ********************************************************* Step 8: start indexers
 
     if (args.GetBoolArg("-txindex", DEFAULT_TXINDEX)) {
-        node.txindex = MakeIndex<TxIndex>(interfaces::MakeChain(node), index_cache_sizes.tx_index, /*f_memory=*/false, do_reindex);
+        node.txindex = MakeIndex<TxIndex>(interfaces::MakeChain(node), chainman.m_blockman, index_cache_sizes.tx_index, /*f_memory=*/false, do_reindex);
         node.indexes.emplace_back(node.txindex.get());
     }
 
     if (args.GetBoolArg("-txospenderindex", DEFAULT_TXOSPENDERINDEX)) {
-        node.txospenderindex = MakeIndex<TxoSpenderIndex>(interfaces::MakeChain(node), index_cache_sizes.txospender_index, /*f_memory=*/false, do_reindex);
+        node.txospenderindex = MakeIndex<TxoSpenderIndex>(interfaces::MakeChain(node), chainman.m_blockman, index_cache_sizes.txospender_index, /*f_memory=*/false, do_reindex);
         node.indexes.emplace_back(node.txospenderindex.get());
     }
 
