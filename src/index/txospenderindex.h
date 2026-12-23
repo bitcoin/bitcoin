@@ -5,67 +5,73 @@
 #ifndef BITCOIN_INDEX_TXOSPENDERINDEX_H
 #define BITCOIN_INDEX_TXOSPENDERINDEX_H
 
+#include <crypto/siphash.h>
 #include <index/base.h>
-#include <interfaces/chain.h>
+#include <node/tx_lookup_result.h>
 #include <primitives/transaction.h>
 #include <uint256.h>
 #include <util/expected.h>
 
 #include <cstddef>
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
-#include <utility>
-#include <vector>
 
 struct CDiskTxPos;
+namespace txospenderindex_tests {
+class TxoSpenderIndexTest;
+} // namespace txospenderindex_tests
+struct FlatFilePos;
+namespace interfaces {
+class Chain;
+} // namespace interfaces
 
 inline constexpr bool DEFAULT_TXOSPENDERINDEX{false};
-
-struct TxoSpender {
-    CTransactionRef tx;
-    uint256 block_hash;
-};
 
 /**
  * TxoSpenderIndex is used to look up which transaction spent a given output.
  * The index is written to a LevelDB database and, for each input of each transaction in a block,
- * records the outpoint that is spent and the hash of the spending transaction.
+ * records a hash prefix of the outpoint that is spent and the block sequence number and offset of the spending transaction.
  */
 class TxoSpenderIndex final : public BaseIndex
 {
 private:
+    friend class txospenderindex_tests::TxoSpenderIndexTest;
+    /// Whether the database contains any legacy (disk position) entries.
+    const bool m_has_legacy;
     std::unique_ptr<BaseIndex::DB> m_db;
-    std::pair<uint64_t, uint64_t> m_siphash_key;
-    bool AllowPrune() const override { return false; }
-    void WriteSpenderInfos(const std::vector<std::pair<COutPoint, CDiskTxPos>>& items);
-    void EraseSpenderInfos(const std::vector<std::pair<COutPoint, CDiskTxPos>>& items);
-    util::Expected<TxoSpender, std::string> ReadTransaction(const CDiskTxPos& pos) const;
+    /// Used to hash the outpoint to compute the key prefix.
+    const SipHasher13UJ m_hasher;
+    /// Hasher of the legacy entries. Only set if the database contains any.
+    std::optional<PresaltedSipHasher> m_legacy_hasher;
+    util::Expected<CTransactionRef, std::string> ReadTransaction(const FlatFilePos& pos) const;
+    util::Expected<TxFound, std::string> ReadLegacyTransaction(const CDiskTxPos& pos) const;
+    /// Look up a spender among the legacy entries.
+    util::Expected<TxLookupResult, std::string> FindLegacySpender(const COutPoint& txo) const;
 
 protected:
-    interfaces::Chain::NotifyOptions CustomOptions() override;
-
     bool CustomAppend(const interfaces::BlockInfo& block) override;
-
-    bool CustomRemove(const interfaces::BlockInfo& block) override;
 
     BaseIndex::DB& GetDB() const override;
 
 public:
     explicit TxoSpenderIndex(std::unique_ptr<interfaces::Chain> chain, size_t n_cache_size, bool f_memory = false, bool f_wipe = false);
 
+    /// Pruning is allowed unless the database still contains legacy entries.
+    bool AllowPrune() const override { return !m_has_legacy; }
+
     /**
      * Search the index for a transaction that spends the given outpoint.
      *
      * @param[in] txo  The outpoint to search for.
      *
-     * @return  std::nullopt               if the outpoint has not been spent on-chain.
-     *          std::optional{TxoSpender}  if the output has been spent on-chain. Contains the spending transaction
-     *                                     and the block it was confirmed in.
-     *          util::Unexpected{error}    if something unexpected happened (i.e. disk or deserialization error).
+     * @return  TxFound                  if the output has been spent in the active chain. Contains the spending
+     *                                   transaction and the block it was confirmed in.
+     *          TxMiss                   if no spend was found in the active chain. Contains the hashes of active
+     *                                   chain blocks that may contain the spend but were pruned, if any.
+     *          util::Unexpected{error}  if something unexpected happened (e.g. disk or deserialization error).
      */
-    util::Expected<std::optional<TxoSpender>, std::string> FindSpender(const COutPoint& txo) const;
+    util::Expected<TxLookupResult, std::string> FindSpender(const COutPoint& txo) const;
 };
 
 #endif // BITCOIN_INDEX_TXOSPENDERINDEX_H
