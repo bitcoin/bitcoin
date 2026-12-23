@@ -94,7 +94,7 @@ static void WalletMigration(benchmark::Bench& bench)
                 // Use distinct dummy prevouts so all txs don't appear to spend the same null outpoint
                 mtx.vin.emplace_back(COutPoint(Txid::FromUint256(uint256{uint8_t(j + 1)}), 0));
                 mtx.vin.emplace_back(COutPoint(Txid::FromUint256(uint256{uint8_t(j + 1)}), 1));
-                wallet->AddToWallet(MakeTransactionRef(mtx), TxStateInactive{}, /*update_wtx=*/nullptr, /*rescanning_old_block=*/true);
+                wallet->AddToWallet(MakeTransactionRef(mtx), TxStateInactive{}, /*update_wtx=*/nullptr);
                 batch.WriteKey(pubkey, key.GetPrivKey(), CKeyMetadata());
             }
         })
