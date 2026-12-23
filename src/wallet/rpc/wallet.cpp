@@ -975,11 +975,11 @@ RPCMethod derivehdkey()
                 throw JSONRPCError(RPC_WALLET_ERROR, "derivehdkey is not available for watch-only wallets");
             }
 
-            std::vector<uint32_t> path = ParsePathBIP32(request.params[0].get_str());
+            KeyPath path = ParsePathBIP32(request.params[0].get_str());
             UniValue options{request.params[1].isNull() ? UniValue::VOBJ : request.params[1]};
             const bool priv{options.exists("private") ? options["private"].get_bool() : false};
             UniValue hdkey{options["hdkey"]};
-            if (!HasHardenedDerivation(path)) {
+            if (!path.HasHardenedDerivation()) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Derivation path requires at least one hardened step");
             }
 
@@ -1047,7 +1047,7 @@ RPCMethod derivehdkey()
 
             const std::string fingerprint{HexStr(child->second.fingerprint)};
 
-            res.pushKV("origin", strprintf("[%s%s]", fingerprint, FormatHDKeypath(child->second.path)));
+            res.pushKV("origin", strprintf("[%s%s]", fingerprint, FormatHDKeypath(child->second.path, BIP32_HARDENED_CHAR)));
             res.pushKV("xpub", EncodeExtPubKey(child->first.Neuter()));
             if (priv) {
                 res.pushKV("xprv", EncodeExtKey(child->first));
