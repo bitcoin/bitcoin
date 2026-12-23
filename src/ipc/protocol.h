@@ -61,7 +61,8 @@ public:
     //! Make stream object from socket id.
     virtual mp::Stream makeStream(mp::SocketId socket) = 0;
 
-    //! Disconnect any incoming connections that are still connected.
+    //! Stop listening for new incoming connections and disconnect any that are
+    //! still connected.
     virtual void disconnectIncoming() = 0;
 
     //! Add cleanup callback to interface that will run when the interface is
