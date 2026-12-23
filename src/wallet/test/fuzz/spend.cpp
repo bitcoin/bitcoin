@@ -20,6 +20,9 @@
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
 
+#include <algorithm>
+#include <set>
+
 using util::ToString;
 
 namespace wallet {
@@ -113,7 +116,107 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
 
     std::optional<unsigned int> change_pos;
     if (fuzzed_data_provider.ConsumeBool()) change_pos = fuzzed_data_provider.ConsumeIntegral<unsigned int>();
-    (void)CreateTransaction(*fuzzed_wallet.wallet, recipients, change_pos, coin_control);
+    // Sometimes leave the locktime unset, so that anti-fee-sniping is reached.
+    if (fuzzed_data_provider.ConsumeBool()) coin_control.m_locktime.reset();
+    if (fuzzed_data_provider.ConsumeBool()) coin_control.m_minimum_locktime = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+    // Wallet outputs in a fixed order, so picks do not depend on hash map order.
+    std::vector<COutPoint> wallet_outpoints;
+    {
+        LOCK(fuzzed_wallet.wallet->cs_wallet);
+        for (const auto& entry : fuzzed_wallet.wallet->GetTXOs()) wallet_outpoints.push_back(entry.first);
+        // Each setup transaction pays one wallet output.
+        assert(wallet_outpoints.size() == static_cast<size_t>(next_locktime));
+    }
+    std::sort(wallet_outpoints.begin(), wallet_outpoints.end());
+    // Sometimes preselect inputs, as a user would with coin control.
+    LIMITED_WHILE (!wallet_outpoints.empty() && fuzzed_data_provider.ConsumeBool(), 10) {
+        const COutPoint& outpoint{PickValue(fuzzed_data_provider, wallet_outpoints)};
+        if (fuzzed_data_provider.ConsumeBool()) {
+            coin_control.Select(outpoint);
+        } else {
+            coin_control.UnSelect(outpoint);
+        }
+    }
+    // Checks on a created transaction. `selected` holds the preselected inputs.
+    const auto check_created{[&](const util::Result<CreatedTransactionResult>& res, const CCoinControl& selected) {
+        if (!res) return;
+        const CTransaction& created{*res->tx};
+        assert(res->fee >= 0);
+        const size_t num_selected{selected.ListSelected().size()};
+        assert(created.vin.size() >= num_selected);
+        if (!selected.m_allow_other_inputs) assert(created.vin.size() == num_selected);
+        std::set<COutPoint> seen;
+        std::optional<unsigned int> last_pos;
+        CAmount in_value{0};
+        LOCK(fuzzed_wallet.wallet->cs_wallet);
+        for (size_t i{0}; i < created.vin.size(); ++i) {
+            const COutPoint& prevout{created.vin[i].prevout};
+            // No input appears twice.
+            assert(seen.insert(prevout).second);
+            // Preselected inputs come first, in the order they were selected.
+            const auto pos{selected.GetSelectionPos(prevout)};
+            assert(pos.has_value() == (i < num_selected));
+            if (pos) {
+                assert(!last_pos || *last_pos < *pos);
+                last_pos = pos;
+            }
+            const CWalletTx* wtx{fuzzed_wallet.wallet->GetWalletTx(prevout.hash)};
+            assert(wtx && prevout.n < wtx->GetTx()->vout.size());
+            in_value += wtx->GetTx()->vout[prevout.n].nValue;
+        }
+        // The inputs pay for the outputs and the reported fee.
+        assert(in_value == created.GetValueOut() + res->fee);
+        if (res->change_pos) {
+            assert(*res->change_pos < created.vout.size());
+            if (change_pos) assert(*res->change_pos == *change_pos);
+        }
+    }};
+    CallOneOf(
+        fuzzed_data_provider,
+        [&] {
+            check_created(CreateTransaction(*fuzzed_wallet.wallet, recipients, change_pos, coin_control), coin_control);
+        },
+        [&] {
+            // Inputs given in the transaction, as fundrawtransaction does. They
+            // may repeat, and may not belong to the wallet.
+            CMutableTransaction tx;
+            tx.version = fuzzed_data_provider.ConsumeIntegralInRange<uint32_t>(1, 3);
+            tx.nLockTime = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+            LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 10) {
+                COutPoint outpoint;
+                if (wallet_outpoints.empty() || fuzzed_data_provider.ConsumeBool()) {
+                    outpoint = COutPoint{Txid::FromUint256(ConsumeUInt256(fuzzed_data_provider)), fuzzed_data_provider.ConsumeIntegral<uint32_t>()};
+                } else {
+                    outpoint = PickValue(fuzzed_data_provider, wallet_outpoints);
+                }
+                tx.vin.emplace_back(outpoint);
+                tx.vin.back().nSequence = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+            }
+            const bool lock_unspents{fuzzed_data_provider.ConsumeBool()};
+            // FundTransaction() selects the given inputs after any already selected.
+            CCoinControl selected{coin_control};
+            for (const CTxIn& txin : tx.vin) selected.Select(txin.prevout);
+            const auto res{FundTransaction(*fuzzed_wallet.wallet, tx, recipients, change_pos, lock_unspents, coin_control)};
+            check_created(res, selected);
+            if (res && lock_unspents) {
+                // lockUnspents locks every input of the funded transaction.
+                LOCK(fuzzed_wallet.wallet->cs_wallet);
+                for (const CTxIn& txin : res->tx->vin) assert(fuzzed_wallet.wallet->IsLockedCoin(txin.prevout));
+            }
+        });
+    // ListCoins() does not skip locked coins, so every locked coin with a value is listed.
+    LOCK(fuzzed_wallet.wallet->cs_wallet);
+    std::set<COutPoint> listed;
+    for (const auto& entry : ListCoins(*fuzzed_wallet.wallet)) {
+        for (const COutput& coin : entry.second) {
+            assert(MoneyRange(coin.txout.nValue));
+            listed.insert(coin.outpoint);
+        }
+    }
+    for (const COutPoint& outpoint : wallet_outpoints) {
+        if (!fuzzed_wallet.wallet->IsLockedCoin(outpoint)) continue;
+        if (fuzzed_wallet.wallet->GetWalletTx(outpoint.hash)->GetTx()->vout[outpoint.n].nValue > 0) assert(listed.contains(outpoint));
+    }
 }
 } // namespace
 } // namespace wallet
