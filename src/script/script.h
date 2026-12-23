@@ -645,7 +645,7 @@ public:
             const auto len = ReadCompactSize(reader, /*range_check=*/false);
             // What the reader has left starts with the element. The serialization is std::byte, but elements are
             // returned as unsigned char, like other script data.
-            return UCharSpanCast(m_rest.last(reader.size()).first(len));
+            return UCharCast(m_rest.last(reader.size()).first(len));
         }
         Iterator& operator++() noexcept LIFETIMEBOUND
         {
@@ -738,7 +738,7 @@ public:
     friend bool operator==(const CScriptWitness& a, const CScriptWitness& b) noexcept
     {
         // Compared as unsigned chars, for which std::ranges::equal uses memcmp (unlike for std::byte).
-        return std::ranges::equal(UCharSpanCast(a.Data()), UCharSpanCast(b.Data()));
+        return std::ranges::equal(UCharCast(a.Data()), UCharCast(b.Data()));
     }
 };
 

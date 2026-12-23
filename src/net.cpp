@@ -1614,7 +1614,7 @@ Transport::Info V2Transport::GetInfo() const noexcept
     if (m_recv_state != RecvState::KEY_MAYBE_V1 && m_recv_state != RecvState::KEY &&
         m_recv_state != RecvState::GARB_GARBTERM && m_recv_state != RecvState::VERSION) {
         info.transport_type = TransportProtocolType::V2;
-        info.session_id = uint256(MakeUCharSpan(m_cipher.GetSessionID()));
+        info.session_id = uint256(UCharCast(MakeByteSpan(m_cipher.GetSessionID())));
     } else {
         info.transport_type = TransportProtocolType::DETECTING;
     }

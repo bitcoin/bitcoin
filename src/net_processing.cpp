@@ -5489,7 +5489,7 @@ bool PeerManagerImpl::ProcessMessages(CNode& node, std::atomic<bool>& interruptM
     );
 
     if (m_opts.capture_messages) {
-        CaptureMessage(node.addr, msg.m_type, MakeUCharSpan(msg.m_recv), /*is_incoming=*/true);
+        CaptureMessage(node.addr, msg.m_type, UCharCast(MakeByteSpan(msg.m_recv)), /*is_incoming=*/true);
     }
 
     try {

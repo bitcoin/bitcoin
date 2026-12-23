@@ -252,11 +252,11 @@ UniValue ConsumeBasicRPCArgument(FuzzedDataProvider& fuzzed_data_provider, bool&
         },
         [&] {
             // base58 argument
-            r = UniValue{EncodeBase58(MakeUCharSpan(fuzzed_data_provider.ConsumeRandomLengthString(max_base58_bytes_length)))};
+            r = UniValue{EncodeBase58(UCharCast(MakeByteSpan(fuzzed_data_provider.ConsumeRandomLengthString(max_base58_bytes_length))))};
         },
         [&] {
             // base58 argument with checksum
-            r = UniValue{EncodeBase58Check(MakeUCharSpan(fuzzed_data_provider.ConsumeRandomLengthString(max_base58_bytes_length)))};
+            r = UniValue{EncodeBase58Check(UCharCast(MakeByteSpan(fuzzed_data_provider.ConsumeRandomLengthString(max_base58_bytes_length))))};
         },
         [&] {
             // hex encoded block

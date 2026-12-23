@@ -22,7 +22,7 @@ FUZZ_TARGET(base58_encode_decode)
     FuzzedDataProvider provider{buffer.data(), buffer.size()};
     const auto random_string{provider.ConsumeRandomLengthString(100)};
 
-    const auto encoded{EncodeBase58(MakeUCharSpan(random_string))};
+    const auto encoded{EncodeBase58(UCharCast(MakeByteSpan(random_string)))};
     const auto decode_input{provider.ConsumeBool() ? random_string : encoded};
     const int max_ret_len{provider.ConsumeIntegralInRange<int>(-1, decode_input.size() + 1)};
     if (std::vector<unsigned char> decoded; DecodeBase58(decode_input, decoded, max_ret_len)) {
@@ -41,7 +41,7 @@ FUZZ_TARGET(base58check_encode_decode)
     FuzzedDataProvider provider{buffer.data(), buffer.size()};
     const auto random_string{provider.ConsumeRandomLengthString(100)};
 
-    const auto encoded{EncodeBase58Check(MakeUCharSpan(random_string))};
+    const auto encoded{EncodeBase58Check(UCharCast(MakeByteSpan(random_string)))};
     const auto decode_input{provider.ConsumeBool() ? random_string : encoded};
     const int max_ret_len{provider.ConsumeIntegralInRange<int>(-1, decode_input.size() + 1)};
     if (std::vector<unsigned char> decoded; DecodeBase58Check(decode_input, decoded, max_ret_len)) {

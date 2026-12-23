@@ -258,7 +258,7 @@ public:
                               CThreadInterrupt& interrupt) const;
 
     /**
-     * Convenience method, equivalent to `SendComplete(MakeUCharSpan(data), timeout, interrupt)`.
+     * Convenience method, equivalent to `SendComplete(UCharCast(MakeByteSpan(data)), timeout, interrupt)`.
      */
     virtual void SendComplete(std::span<const char> data,
                               std::chrono::milliseconds timeout,

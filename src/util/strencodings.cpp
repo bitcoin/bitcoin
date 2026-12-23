@@ -157,7 +157,7 @@ std::string EncodeBase32(std::span<const unsigned char> input, bool pad)
 
 std::string EncodeBase32(std::string_view str, bool pad)
 {
-    return EncodeBase32(MakeUCharSpan(str), pad);
+    return EncodeBase32(UCharCast(MakeByteSpan(str)), pad);
 }
 
 std::optional<std::vector<unsigned char>> DecodeBase32(std::string_view str)
