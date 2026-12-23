@@ -147,7 +147,7 @@ MinerTestingSetup::MinedChain MinerTestingSetup::MineBlockInfoChain(Mining& mini
             BOOST_REQUIRE(block_template);
         }
 
-        CBlock block{block_template->getBlock()};
+        CBlock block{block_template->block()->data()};
         CMutableTransaction txCoinbase(*block.vtx[0]);
         {
             LOCK(cs_main);
@@ -170,19 +170,31 @@ MinerTestingSetup::MinedChain MinerTestingSetup::MineBlockInfoChain(Mining& mini
         std::string reason{"stale reason"};
         std::string debug{"stale debug"};
         if (current_height % 2 == 0) {
-            BOOST_REQUIRE(mining.submitBlock(block, reason, debug));
+            bool accepted{false};
+            const CBlock submitted{mining.submitBlock(block, accepted, reason, debug)->data()};
+            BOOST_REQUIRE(accepted);
+            BOOST_CHECK(submitted.GetHash() == block.GetHash());
+            // Validation flags cached during submission are not copied.
+            BOOST_CHECK(!submitted.fChecked);
+            BOOST_CHECK(!submitted.m_checked_merkle_root);
             BOOST_REQUIRE_EQUAL(reason, "");
             BOOST_REQUIRE_EQUAL(debug, "");
 
             reason = "stale reason";
             debug = "stale debug";
-            BOOST_REQUIRE(!mining.submitBlock(block, reason, debug));
+            mining.submitBlock(block, accepted, reason, debug);
+            BOOST_REQUIRE(!accepted);
             BOOST_REQUIRE_EQUAL(reason, "duplicate");
             BOOST_REQUIRE_EQUAL(debug, "");
         } else {
             reason = "stale reason";
             debug = "stale debug";
-            BOOST_REQUIRE(block_template->submitSolution(block.nVersion, block.nTime, block.nNonce, MakeTransactionRef(txCoinbase), reason, debug));
+            bool accepted{false};
+            const CBlock submitted{block_template->submitSolution(block.nVersion, block.nTime, block.nNonce, MakeTransactionRef(txCoinbase), accepted, reason, debug)->data()};
+            BOOST_REQUIRE(accepted);
+            BOOST_CHECK(submitted.GetHash() == block.GetHash());
+            BOOST_CHECK(!submitted.fChecked);
+            BOOST_CHECK(!submitted.m_checked_merkle_root);
             BOOST_REQUIRE_EQUAL(reason, "");
             BOOST_REQUIRE_EQUAL(debug, "");
             BOOST_CHECK_EXCEPTION(block_template->submitSolutionOld7(block.nVersion, block.nTime, block.nNonce,
@@ -246,7 +258,7 @@ BOOST_AUTO_TEST_CASE(package_selection)
     // Block template should only have a coinbase when there's nothing in the mempool
     std::unique_ptr<BlockTemplate> block_template = mining->createNewBlock(options, /*cooldown=*/false);
     BOOST_REQUIRE(block_template);
-    CBlock block{block_template->getBlock()};
+    CBlock block{block_template->block()->data()};
     BOOST_REQUIRE_EQUAL(block.vtx.size(), 1U);
 
     // waitNext() on an empty mempool should return nullptr because there is no better template
@@ -303,7 +315,7 @@ BOOST_AUTO_TEST_CASE(package_selection)
     BOOST_CHECK(!raw_txs[1]);
     block_template = mining->createNewBlock(options, /*cooldown=*/false);
     BOOST_REQUIRE(block_template);
-    block = block_template->getBlock();
+    block = block_template->block()->data();
     BOOST_REQUIRE_EQUAL(block.vtx.size(), 4U);
     BOOST_CHECK(block.vtx[1]->GetHash() == hashParentTx);
     BOOST_CHECK(block.vtx[2]->GetHash() == hashHighFeeTx);
@@ -343,7 +355,7 @@ BOOST_AUTO_TEST_CASE(package_selection)
     should_be_nullptr = block_template->waitNext({.timeout = MillisecondsDouble{0}, .fee_threshold = 1});
     BOOST_REQUIRE(should_be_nullptr == nullptr);
 
-    block = block_template->getBlock();
+    block = block_template->block()->data();
     // Verify that the free tx and the low fee tx didn't get selected
     for (size_t i=0; i<block.vtx.size(); ++i) {
         BOOST_CHECK(block.vtx[i]->GetHash() != hashFreeTx);
@@ -361,7 +373,7 @@ BOOST_AUTO_TEST_CASE(package_selection)
     // waitNext() should return if fees for the new template are at least 1 sat up
     block_template = block_template->waitNext({.fee_threshold = 1});
     BOOST_REQUIRE(block_template);
-    block = block_template->getBlock();
+    block = block_template->block()->data();
     BOOST_REQUIRE_EQUAL(block.vtx.size(), 6U);
     BOOST_CHECK(block.vtx[4]->GetHash() == hashFreeTx);
     BOOST_CHECK(block.vtx[5]->GetHash() == hashLowFeeTx);
@@ -396,7 +408,7 @@ BOOST_AUTO_TEST_CASE(package_selection)
     TryAddToMempool(tx_mempool, entry.Fee(feeToUse).SpendsCoinbase(false).FromTx(tx));
     block_template = mining->createNewBlock(options, /*cooldown=*/false);
     BOOST_REQUIRE(block_template);
-    block = block_template->getBlock();
+    block = block_template->block()->data();
 
     // Verify that this tx isn't selected.
     for (size_t i=0; i<block.vtx.size(); ++i) {
@@ -410,7 +422,7 @@ BOOST_AUTO_TEST_CASE(package_selection)
     TryAddToMempool(tx_mempool, entry.Fee(10000).FromTx(tx));
     block_template = mining->createNewBlock(options, /*cooldown=*/false);
     BOOST_REQUIRE(block_template);
-    block = block_template->getBlock();
+    block = block_template->block()->data();
     BOOST_REQUIRE_EQUAL(block.vtx.size(), 9U);
     BOOST_CHECK(block.vtx[8]->GetHash() == hashLowFeeTx2);
 }
@@ -474,7 +486,7 @@ BOOST_AUTO_TEST_CASE(sigops_adjusted_weight_chunk_limit)
         .block_max_weight = DEFAULT_BLOCK_RESERVED_WEIGHT + sigop_entry.GetTxWeight() + 1,
         .coinbase_output_script = COINBASE_OUTPUT_SCRIPT,
     };
-    const CBlock block{mining->createNewBlock(options, /*cooldown=*/false)->getBlock()};
+    const CBlock block{mining->createNewBlock(options, /*cooldown=*/false)->block()->data()};
     BOOST_CHECK_EQUAL(block.vtx.size(), 2U);
     BOOST_CHECK(block.vtx[1]->GetHash() == tx.GetHash());
 }
@@ -816,7 +828,7 @@ BOOST_AUTO_TEST_CASE(basic_mining)
     // it into the template because we still check IsFinalTx in CreateNewBlock,
     // but relative locked txs will if inconsistently added to mempool.
     // For now these will still generate a valid template until BIP68 soft fork
-    CBlock block{block_template->getBlock()};
+    CBlock block{block_template->block()->data()};
     BOOST_CHECK_EQUAL(block.vtx.size(), 3U);
     // However if we advance height by 1 and time by SEQUENCE_LOCK_TIME, all of them should be mined
     for (int i = 0; i < CBlockIndex::nMedianTimeSpan; ++i) {
@@ -828,7 +840,7 @@ BOOST_AUTO_TEST_CASE(basic_mining)
 
     block_template = mining->createNewBlock(options, /*cooldown=*/false);
     BOOST_REQUIRE(block_template);
-    block = block_template->getBlock();
+    block = block_template->block()->data();
     BOOST_CHECK_EQUAL(block.vtx.size(), 5U);
 }
 
@@ -894,7 +906,7 @@ BOOST_AUTO_TEST_CASE(prioritised_mining)
 
     auto block_template = mining->createNewBlock(options, /*cooldown=*/false);
     BOOST_REQUIRE(block_template);
-    CBlock block{block_template->getBlock()};
+    CBlock block{block_template->block()->data()};
     BOOST_REQUIRE_EQUAL(block.vtx.size(), 6U);
     BOOST_CHECK(block.vtx[1]->GetHash() == hashFreeParent);
     BOOST_CHECK(block.vtx[2]->GetHash() == hashFreePrioritisedTx);
@@ -931,7 +943,7 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
                           HasReason("block_reserved_weight (8000) exceeds block_max_weight (7999)"));
 
     {
-        CBlock block{block_template->getBlock()};
+        CBlock block{block_template->block()->data()};
         {
             std::string reason;
             std::string debug;
