@@ -158,6 +158,13 @@ std::optional<Txid> PartiallySignedTransaction::GetUniqueID() const
     return mtx->GetHash();
 }
 
+std::optional<Txid> PartiallySignedTransaction::GetUnsignedTxid() const
+{
+    const std::optional<CMutableTransaction> mtx{GetUnsignedTx()};
+    if (!mtx) return std::nullopt;
+    return mtx->GetHash();
+}
+
 bool PartiallySignedTransaction::AddInput(const PSBTInput& psbtin)
 {
     // The input being added must be for this PSBT's version
