@@ -6,6 +6,7 @@
 
 #include <common/messages.h>
 #include <consensus/amount.h>
+#include <policy/feerate.h>
 #include <policy/fees/block_policy_estimator.h>
 #include <random.h>
 #include <test/fuzz/FuzzedDataProvider.h>
@@ -13,9 +14,7 @@
 #include <test/fuzz/util.h>
 #include <util/check.h>
 
-#include <cstdint>
 #include <string>
-#include <vector>
 
 using common::StringForFeeReason;
 
