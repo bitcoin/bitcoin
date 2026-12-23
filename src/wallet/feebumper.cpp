@@ -163,11 +163,11 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
     CCoinControl new_coin_control(coin_control);
 
     LOCK(wallet.cs_wallet);
-    auto it = wallet.mapWallet.find(txid);
-    if (it == wallet.mapWallet.end()) {
+    const CWalletTx* pwtx = wallet.GetWalletTx(txid);
+    if (!pwtx) {
         return util::Unexpected{WalletError{WalletErrorCode::UnknownTransaction, Untranslated("Invalid or non-wallet transaction id")}};
     }
-    const CWalletTx& wtx = it->second;
+    const CWalletTx& wtx = *pwtx;
     const CTransactionRef& tx = wtx.GetTx();
 
     // Make sure that original_change_index is valid
@@ -347,11 +347,11 @@ bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx) {
 util::Expected<BumpCommitResult, WalletError> CommitTransaction(CWallet& wallet, const Txid& txid, CTransactionRef tx)
 {
     LOCK(wallet.cs_wallet);
-    auto it = txid.IsNull() ? wallet.mapWallet.end() : wallet.mapWallet.find(txid);
-    if (it == wallet.mapWallet.end()) {
+    const CWalletTx* old_wtx = txid.IsNull() ? nullptr : wallet.GetWalletTx(txid);
+    if (!old_wtx) {
         return util::Unexpected{WalletError{WalletErrorCode::UnknownTransaction, Untranslated("Invalid or non-wallet transaction id")}};
     }
-    const CWalletTx& oldWtx = it->second;
+    const CWalletTx& oldWtx = *old_wtx;
 
     // make sure the transaction still has no descendants and hasn't been mined in the meantime
     if (auto checked{PreconditionChecks(wallet, oldWtx, /*require_mine=*/false)}; !checked) {
