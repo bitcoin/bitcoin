@@ -54,11 +54,6 @@
 using util::Join;
 using util::ToString;
 
-// The server returns time values from a mockable system clock, but it is not
-// trivial to get the mocked time from the server, nor is it needed for now, so
-// just use a plain system_clock.
-using CliClock = std::chrono::system_clock;
-
 const TranslateFn G_TRANSLATION_FUN{nullptr};
 
 static const char DEFAULT_RPCCONNECT[] = "127.0.0.1";
@@ -520,7 +515,10 @@ public:
         if (networkinfo["version"].getInt<int>() < 209900) {
             throw std::runtime_error("-netinfo requires bitcoind server to be running v0.21.0 and up");
         }
-        const int64_t time_now{TicksSinceEpoch<std::chrono::seconds>(CliClock::now())};
+        // The server returns time values from a mockable system clock, but it is not
+        // trivial to get the mocked time from the server, nor is it needed for now, so
+        // just use a plain system_clock.
+        const int64_t time_now{TicksSinceEpoch<std::chrono::seconds>(SystemClock::now())};
 
         // Count peer connection totals, and if DetailsRequested(), store peer data in a vector of structs.
         for (const UniValue& peer : batch[ID_PEERINFO]["result"].getValues()) {

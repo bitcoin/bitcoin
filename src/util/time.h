@@ -114,7 +114,7 @@ int64_t GetTime();
 
 /** For testing. Set e.g. with the setmocktime rpc, or -mocktime argument */
 void SetMockTime(std::chrono::seconds mock_time_in);
-void SetMockTime(std::chrono::time_point<NodeClock, std::chrono::seconds> mock);
+void SetMockTime(NodeSeconds mock);
 
 /** For testing */
 std::chrono::seconds GetMockTime();
