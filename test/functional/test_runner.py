@@ -311,6 +311,7 @@ BASE_SCRIPTS = [
     'wallet_listsinceblock.py',
     'wallet_listdescriptors.py',
     'p2p_leak.py',
+    'p2p_old_version_peer.py',
     'p2p_bip434_feature.py',
     'p2p_bip434_feature.py --v2transport',
     'wallet_encryption.py',

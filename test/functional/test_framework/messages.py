@@ -1215,6 +1215,27 @@ class msg_verack:
         return "msg_verack()"
 
 
+class msg_alert:
+    """Alert message from the retired alert system. A node sends its hardcoded
+    final alert to peers with version 70012 or lower."""
+    __slots__ = ("payload", "signature")
+    msgtype = b"alert"
+
+    def __init__(self):
+        self.payload = b""
+        self.signature = b""
+
+    def deserialize(self, f):
+        self.payload = deser_string(f)
+        self.signature = deser_string(f)
+
+    def serialize(self):
+        return ser_string(self.payload) + ser_string(self.signature)
+
+    def __repr__(self):
+        return f"msg_alert(payload={self.payload.hex()} signature={self.signature.hex()})"
+
+
 class msg_addr:
     __slots__ = ("addrs",)
     msgtype = b"addr"
