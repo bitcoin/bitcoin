@@ -7,26 +7,40 @@
 
 #include <cerrno>
 #include <cstdio>
-#include <fcntl.h>
 #include <kj/common.h>
 #include <kj/debug.h>
 #include <kj/io.h>
 #include <kj/string-tree.h>
 #include <optional>
-#include <pthread.h>
 #include <csignal>
 #include <sstream>
 #include <string>
-#include <sys/types.h>
+#include <system_error>
+#include <thread> // NOLINT(misc-include-cleaner) // IWYU pragma: keep
+#include <utility>
+#include <vector>
+
+#ifndef WIN32
+#include <fcntl.h>
 #include <spawn.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 #include <sys/wait.h>
-#include <system_error>
-#include <thread> // NOLINT(misc-include-cleaner) // IWYU pragma: keep
 #include <unistd.h>
-#include <utility>
-#include <vector>
+#define _getpid getpid
+#else
+#include <atomic>
+#include <kj/exception.h>
+#include <kj/function.h>
+#include <process.h>
+#include <windows.h>
+#include <winsock2.h>
+#endif
+
+#if !defined(WIN32) || defined(HAVE_PTHREAD_GETNAME_NP) || defined(HAVE_PTHREAD_THREADID_NP) || defined(HAVE_PTHREAD_GETTHREADID_NP)
+#include <pthread.h>
+#endif
 
 #ifdef __linux__
 #include <sys/syscall.h>
@@ -40,11 +54,17 @@
 #include <sys/prctl.h>
 #endif
 
+#ifndef WIN32
 extern "C" char **environ; // NOLINT(readability-redundant-declaration)
+#else
+// Forward-declare internal capnp function.
+namespace kj { namespace _ { int win32Socketpair(SOCKET socks[2]); } }
+#endif
 
 namespace mp {
 namespace {
 
+#ifndef WIN32
 std::vector<char*> MakeArgv(const std::vector<std::string>& args)
 {
     std::vector<char*> argv;
@@ -182,6 +202,41 @@ std::array<kj::AutoCloseFd, 2> OwnedSocketPair()
     const auto fds{SocketPair()};
     return {kj::AutoCloseFd{fds[0]}, kj::AutoCloseFd{fds[1]}};
 }
+#else
+//! Start an overlapped operation on a pipe and wait until it completes or
+//! `process` exits, whichever happens first. Returns false if the process
+//! exited first. `start` issues the operation (ConnectNamedPipe or WriteFile)
+//! with the OVERLAPPED it is given. The OVERLAPPED lives in this function, so
+//! if the process exits first or anything throws, the pending operation is
+//! cancelled and waited for before returning, and the kernel is done with it.
+bool PipeIoOrExit(HANDLE pipe, HANDLE event, HANDLE process, kj::FunctionParam<BOOL(OVERLAPPED&)> start, DWORD& transferred)
+{
+    KJ_WIN32(ResetEvent(event), "ResetEvent");
+    OVERLAPPED ov{};
+    ov.hEvent = event;
+    transferred = 0;
+    if (!start(ov)) {
+        const DWORD err{GetLastError()};
+        // ConnectNamedPipe reports a client that connected before the call
+        // this way. There is no pending operation to wait for.
+        if (err == ERROR_PIPE_CONNECTED) return true;
+        if (err != ERROR_IO_PENDING) KJ_FAIL_WIN32("pipe I/O", err);
+        bool completed{false};
+        KJ_DEFER(if (!completed) {
+            DWORD cancelled;
+            CancelIoEx(pipe, &ov);
+            GetOverlappedResult(pipe, &ov, &cancelled, /*bWait=*/TRUE);
+        });
+        HANDLE objects[2]{event, process};
+        const DWORD result{WaitForMultipleObjects(2, objects, /*bWaitAll=*/FALSE, /*dwMilliseconds=*/INFINITE)};
+        KJ_WIN32(result != WAIT_FAILED, "WaitForMultipleObjects failed");
+        if (result != WAIT_OBJECT_0) return false;
+        completed = true;
+    }
+    KJ_WIN32(GetOverlappedResult(pipe, &ov, &transferred, /*bWait=*/FALSE), "pipe I/O failed");
+    return true;
+}
+#endif
 
 } // namespace
 
@@ -215,7 +270,7 @@ std::string ThreadName(const char* exe_name)
 #endif
 
     std::ostringstream buffer;
-    buffer << (exe_name ? exe_name : "") << "-" << getpid() << "/";
+    buffer << (exe_name ? exe_name : "") << "-" << _getpid() << "/";
 
     if (thread_name[0] != '\0') {
         buffer << thread_name << "-";
@@ -225,6 +280,8 @@ std::string ThreadName(const char* exe_name)
     // the former are shorter and are the same as what gdb prints "LWP ...".
 #ifdef __linux__
     buffer << syscall(SYS_gettid);
+#elif defined(WIN32)
+    buffer << GetCurrentThreadId();
 #elif defined(HAVE_PTHREAD_THREADID_NP)
     uint64_t tid = 0;
     pthread_threadid_np(nullptr, &tid);
@@ -262,8 +319,59 @@ std::string LogEscape(const kj::StringTree& string, size_t max_size)
     return result;
 }
 
-std::tuple<ProcessId, SocketId> SpawnProcess(SpawnConnectInfoToArgsFn&& connect_info_to_args)
+//! Generate command line that the executable being invoked will split up using
+//! the CommandLineToArgvW function, which expects arguments with spaces to be
+//! quoted, quote characters to be backslash-escaped, and backslashes to also be
+//! backslash-escaped, but only if they precede a quote character.
+std::string CommandLineFromArgv(const std::vector<std::string>& argv)
 {
+    std::string out;
+    for (const auto& arg : argv) {
+        if (!out.empty()) out += ' ';
+        if (!arg.empty() && arg.find_first_of(" \t\"") == std::string::npos) {
+            // Argument has no quotes or spaces so escaping not necessary.
+            out += arg;
+        } else {
+            out += '"'; // Start with a quote
+            for (size_t i = 0; i < arg.size(); ++i) {
+                if (arg[i] == '\\') {
+                    // Count consecutive backslashes
+                    size_t backslash_count = 0;
+                    while (i < arg.size() && arg[i] == '\\') {
+                        ++backslash_count;
+                        ++i;
+                    }
+                    if (i < arg.size() && arg[i] == '"') {
+                        // Backslashes before a quote need to be doubled
+                        out.append(backslash_count * 2 + 1, '\\');
+                        out.push_back('"');
+                    } else if (i == arg.size()) {
+                        // Backslashes at the end of the argument precede the
+                        // closing quote added below, so also need to be doubled
+                        out.append(backslash_count * 2, '\\');
+                        --i; // Compensate for the outer loop's increment
+                    } else {
+                        // Otherwise, backslashes remain as-is
+                        out.append(backslash_count, '\\');
+                        --i; // Compensate for the outer loop's increment
+                    }
+                } else if (arg[i] == '"') {
+                    // Escape double quotes with a backslash
+                    out.push_back('\\');
+                    out.push_back('"');
+                } else {
+                    out.push_back(arg[i]);
+                }
+            }
+            out += '"'; // End with a quote
+        }
+    }
+    return out;
+}
+
+std::tuple<ProcessId, SocketId> SpawnProcess(const std::function<std::vector<std::string>(std::string)>& spawn_argv)
+{
+#ifndef WIN32
     auto fds{OwnedSocketPair()};
     // Only used for the child to report errors back to the parent, so a one-way
     // pipe would be sufficient, but reuse the existing SocketPair() helper.
@@ -275,7 +383,7 @@ std::tuple<ProcessId, SocketId> SpawnProcess(SpawnConnectInfoToArgsFn&& connect_
     // locks at fork time. In that case, running code that allocates memory or
     // takes locks in the child between fork() and exec() can deadlock
     // indefinitely. Precomputing arguments in the parent avoids this.
-    const std::vector<std::string> args{connect_info_to_args(std::to_string(fds[0].get()))};
+    const std::vector<std::string> args{spawn_argv(std::to_string(fds[0].get()))};
     const std::vector<char*> argv{MakeArgv(args)};
 
     ProcessId pid = fork();
@@ -343,20 +451,101 @@ std::tuple<ProcessId, SocketId> SpawnProcess(SpawnConnectInfoToArgsFn&& connect_
         throw std::system_error(error->err, std::system_category(), SpawnErrorName(error->which));
     }
     return {pid, fds[1].release()};
+#else
+    auto fds{SocketPair()};
+
+    // Create windows pipe to send socket over to child process.
+    // FILE_FLAG_OVERLAPPED lets ConnectNamedPipe be used with
+    // WaitForMultipleObjects so the parent detects child death instead of
+    // blocking forever if the child exits without opening the pipe.
+    static std::atomic<int> counter{1};
+    std::string pipe_path{R"(\\.\pipe\mp-)" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(counter.fetch_add(1))};
+
+    // Close both socket ends if any step below fails. The parent closes its
+    // copy of the child's end (fds[0]) before returning, so track whether it
+    // is still open.
+    bool child_socket_open{true};
+    KJ_ON_SCOPE_FAILURE({
+        if (child_socket_open) closesocket(fds[0]);
+        closesocket(fds[1]);
+    });
+
+    HANDLE pipe_handle{CreateNamedPipeA(pipe_path.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED, PIPE_TYPE_MESSAGE | PIPE_WAIT, /*nMaxInstances=*/1, /*nOutBufferSize=*/0, /*nInBufferSize=*/0, /*nDefaultTimeOut=*/0, /*lpSecurityAttributes=*/nullptr)};
+    KJ_WIN32(pipe_handle != INVALID_HANDLE_VALUE, "CreateNamedPipe failed");
+    kj::AutoCloseHandle pipe{pipe_handle};
+
+    // Start child process
+    std::string cmd{CommandLineFromArgv(spawn_argv(pipe_path))};
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    KJ_WIN32(CreateProcessA(/*lpApplicationName=*/nullptr, const_cast<char*>(cmd.c_str()), /*lpProcessAttributes=*/nullptr, /*lpThreadAttributes=*/nullptr, /*bInheritHandles=*/FALSE, /*dwCreationFlags=*/0, /*lpEnvironment=*/nullptr, /*lpCurrentDirectory=*/nullptr, &si, &pi), "CreateProcess failed");
+    // If any step below fails, terminate the child and close its handle
+    // instead of leaving it running with no way to wait on it, like
+    // KillAndReapChild does on Unix.
+    KJ_ON_SCOPE_FAILURE({
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hProcess);
+    });
+    KJ_WIN32(CloseHandle(pi.hThread), "CloseHandle(hThread)");
+
+    // Wait for the child to connect to the pipe, then send it a duplicate of
+    // its socket end. Both waits also watch the child process handle, so
+    // SpawnProcess fails instead of hanging if the child exits first.
+    HANDLE event_handle{CreateEvent(/*lpEventAttributes=*/nullptr, /*bManualReset=*/TRUE, /*bInitialState=*/FALSE, /*lpName=*/nullptr)};
+    KJ_WIN32(event_handle != nullptr, "CreateEvent failed");
+    kj::AutoCloseHandle event{event_handle};
+    DWORD transferred;
+    KJ_REQUIRE(PipeIoOrExit(pipe, event, pi.hProcess, [&](OVERLAPPED& ov) { return ConnectNamedPipe(pipe, &ov); }, transferred),
+               "child process exited before connecting to named pipe");
+
+    // Duplicate socket for the child using its PID.
+    WSAPROTOCOL_INFO info{};
+    KJ_WINSOCK(WSADuplicateSocket(fds[0], pi.dwProcessId, &info), "WSADuplicateSocket failed");
+    // Close the parent's copy of the child's socket end. Without this, the
+    // parent holds fds[0] open indefinitely, so the peer socket (fds[1]) never
+    // sees a disconnection when the child exits, resulting in hangs reading or
+    // writing to fds[1].
+    child_socket_open = false;
+    CloseSocket(fds[0]);
+    KJ_REQUIRE(PipeIoOrExit(pipe, event, pi.hProcess, [&](OVERLAPPED& ov) { return WriteFile(pipe, &info, sizeof(info), nullptr, &ov); }, transferred),
+               "child process exited before reading from named pipe");
+    KJ_REQUIRE(transferred == sizeof(info), "WriteFile(pipe): short write");
+
+    return {pi.hProcess, fds[1]};
+#endif
 }
 
-SocketId StartSpawned(const SpawnConnectInfo& connect_info)
+SocketId StartSpawned(const std::string& connect_info)
 {
+#ifndef WIN32
     try {
         return std::stoi(connect_info);
     } catch (const std::exception&) {
         throw std::system_error(EINVAL, std::system_category(),
             std::string("StartSpawned: invalid connect_info '") + connect_info + "'");
     }
+#else
+    HANDLE pipe = CreateFileA(connect_info.c_str(), /*dwDesiredAccess=*/GENERIC_READ, /*dwShareMode=*/0, /*lpSecurityAttributes=*/nullptr, /*dwCreationDisposition=*/OPEN_EXISTING, /*dwFlagsAndAttributes=*/0, /*hTemplateFile=*/nullptr);
+    KJ_WIN32(pipe != INVALID_HANDLE_VALUE, "CreateFile(pipe) failed");
+
+    WSAPROTOCOL_INFO info{};
+    DWORD rd;
+    KJ_WIN32(ReadFile(pipe, &info, sizeof(info), &rd, nullptr) && rd == sizeof(info), "ReadFile(pipe) failed");
+    KJ_WIN32(CloseHandle(pipe), "CloseHandle(pipe)");
+
+    WSADATA dontcare;
+    if (int wsaErr = WSAStartup(MAKEWORD(2, 2), &dontcare)) KJ_FAIL_WIN32("WSAStartup()", wsaErr);
+
+    SOCKET socket{WSASocket(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, /*g=*/0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT)};
+    KJ_WINSOCK(socket, "WSASocket(FROM_PROTOCOL_INFO) failed");
+    return socket;
+#endif
 }
 
 std::array<SocketId, 2> SocketPair()
 {
+#ifndef WIN32
     // Set FD_CLOEXEC atomically when possible. Setting it with fcntl() after
     // socketpair() leaves a window where a fork() in another thread can leak
     // the descriptors into an unrelated child process. SpawnProcess relies on
@@ -373,25 +562,57 @@ std::array<SocketId, 2> SocketPair()
     KJ_SYSCALL(fcntl(fd1.get(), F_SETFD, FD_CLOEXEC));
     return {fd0.release(), fd1.release()};
 #endif
+#else
+    SOCKET pair[2];
+    KJ_WINSOCK(kj::_::win32Socketpair(pair));
+    return {pair[0], pair[1]};
+#endif
+}
+
+void CloseSocket(SocketId socket)
+{
+#ifndef WIN32
+    KJ_SYSCALL(close(socket));
+#else
+    KJ_WINSOCK(closesocket(socket));
+#endif
 }
 
 ProcessId StartProcess(const std::vector<std::string>& args)
 {
+#ifndef WIN32
     const std::vector<char*> argv{MakeArgv(args)};
     ProcessId pid;
     if (int err = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), ::environ)) {
         KJ_FAIL_SYSCALL("posix_spawnp", err, args.front());
     }
     return pid;
+#else
+    std::string cmd{CommandLineFromArgv(args)};
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    KJ_WIN32(CreateProcessA(/*lpApplicationName=*/nullptr, const_cast<char*>(cmd.c_str()), /*lpProcessAttributes=*/nullptr, /*lpThreadAttributes=*/nullptr, /*bInheritHandles=*/FALSE, /*dwCreationFlags=*/0, /*lpEnvironment=*/nullptr, /*lpCurrentDirectory=*/nullptr, &si, &pi), "CreateProcess");
+    KJ_WIN32(CloseHandle(pi.hThread), "CloseHandle(hThread)");
+    return pi.hProcess;
+#endif
 }
 
 int WaitProcess(ProcessId pid)
 {
+#ifndef WIN32
     int status;
     if (::waitpid(pid, &status, /*options=*/0) != pid) {
         throw std::system_error(errno, std::system_category(), "waitpid");
     }
     return status;
+#else
+    DWORD result{WaitForSingleObject(pid, /*dwMilliseconds=*/INFINITE)};
+    if (result != WAIT_OBJECT_0) KJ_FAIL_WIN32("WaitForSingleObject(child)", GetLastError());
+    KJ_WIN32(GetExitCodeProcess(pid, &result), "GetExitCodeProcess");
+    KJ_WIN32(CloseHandle(pid), "CloseHandle(process)");
+    return result;
+#endif
 }
 
 } // namespace mp
