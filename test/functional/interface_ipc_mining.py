@@ -807,6 +807,19 @@ class IPCMiningTest(BitcoinTestFramework):
 
         asyncio.run(capnp.run(async_routine()))
 
+    def run_call_after_destroy_test(self):
+        """Calling a BlockTemplate method after destroy() returns an error instead of crashing the node."""
+        self.log.info("Running call after destroy test")
+
+        async def async_routine():
+            ctx, mining = await make_mining_ctx(self)
+            template = (await mining.createNewBlock(ctx, self.default_block_create_options)).result
+            await template.destroy(ctx)
+            await assert_capnp_raises(lambda: template.getBlock(ctx),
+                                      "remote exception: std::exception: method called after destroy")
+
+        asyncio.run(capnp.run(async_routine()))
+
     def run_unsatisfiable_timestamp_test(self):
         """Test template creation when timestamp constraints conflict.
 
@@ -930,6 +943,7 @@ class IPCMiningTest(BitcoinTestFramework):
         self.run_block_max_weight_test()
         self.run_ipc_option_override_test()
         self.run_transaction_lookup_test()
+        self.run_call_after_destroy_test()
         self.run_unsatisfiable_timestamp_test()
 
         # Needs to run last because it resets the chain.
