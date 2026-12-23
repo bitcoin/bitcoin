@@ -1517,7 +1517,8 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(!m_total_bytes_sent_mutex, !mutexMsgProc);
 
     /**
-     * Accept incoming connections, one from each read-ready listening socket.
+     * Accept incoming connections, one from each read-ready listening socket,
+     * and admit any pending socket handed off from a background accept thread.
      * @param[in] events_per_sock Sockets that are ready for IO.
      */
     void SocketHandlerListening(const Sock::EventsPerSock& events_per_sock)
@@ -1552,6 +1553,9 @@ private:
      * Determine whether we're already connected to a given address.
      */
     bool AlreadyConnectedToAddress(const CNetAddr& addr) const EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
+
+    /** Number of inbound connections, not counting those already marked for disconnection. */
+    int CountInboundPeers(bool tx_relay_only) const EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
 
     /**
      * Try to find an inbound connection to evict.
@@ -1895,6 +1899,56 @@ private:
     private:
         std::vector<CNode*> m_nodes_copy;
     };
+
+    struct AcceptedConnection {
+        std::unique_ptr<Sock> sock;
+        CService addr_bind;
+        CService addr;
+    };
+
+    /**
+     * Single-slot handoff from a background accept thread to ThreadSocketHandler().
+     * Waits while the slot is occupied until drained or interrupted.
+     * On an idle node, ThreadSocketHandler() drains the slot at least every
+     * SELECT_TIMEOUT_MILLISECONDS (50ms), which is negligible for I2P.
+     */
+    class AcceptedConnectionSlot
+    {
+    public:
+        void Push(AcceptedConnection&& conn, CThreadInterrupt& interrupt) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex)
+        {
+            while (!interrupt) {
+                {
+                    LOCK(m_mutex);
+                    if (!m_conn.has_value()) {
+                        m_conn.emplace(std::move(conn));
+                        return;
+                    }
+                }
+                interrupt.sleep_for(std::chrono::milliseconds{10});
+            }
+        }
+
+        std::optional<AcceptedConnection> Pop() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex)
+        {
+            LOCK(m_mutex);
+            std::optional<AcceptedConnection> conn{std::move(m_conn)};
+            m_conn.reset();
+            return conn;
+        }
+
+        void Reset() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex)
+        {
+            LOCK(m_mutex);
+            m_conn.reset();
+        }
+
+    private:
+        Mutex m_mutex;
+        std::optional<AcceptedConnection> m_conn GUARDED_BY(m_mutex);
+    };
+
+    AcceptedConnectionSlot m_accepted_connection;
 
     const CChainParams& m_params;
 

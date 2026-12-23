@@ -83,6 +83,18 @@ struct ConnmanTestMsg : public CConnman {
         CreateNodeFromAcceptedSocket(std::move(sock), permissions, addr_bind, addr_peer);
     }
 
+    void PushAcceptedConnectionPublic(std::unique_ptr<Sock> sock,
+                                      const CAddress& addr_bind,
+                                      const CAddress& addr_peer)
+    {
+        m_accepted_connection.Push({std::move(sock), addr_bind, addr_peer}, *m_interrupt_net);
+    }
+
+    void DisconnectNodesPublic() EXCLUSIVE_LOCKS_REQUIRED(!m_reconnections_mutex, !m_nodes_mutex)
+    {
+        DisconnectNodes();
+    }
+
     bool InitBindsPublic(const CConnman::Options& options)
     {
         return InitBinds(options);
