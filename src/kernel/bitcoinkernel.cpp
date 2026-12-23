@@ -605,6 +605,33 @@ void KernelLogger::Log(const util::log::Entry& entry) const
     }
 }
 
+class WitnessStack
+{
+    std::vector<unsigned char> m_bytes;
+    //! Where each item ends in m_bytes. CScriptWitness serializations fit in 32 bits.
+    std::vector<uint32_t> m_ends;
+
+public:
+    explicit WitnessStack(const CScriptWitness& witness)
+    {
+        // The serialization size is an upper bound for the item bytes.
+        m_bytes.reserve(::GetSerializeSize(witness));
+        m_ends.reserve(witness.size());
+        for (const auto item : witness) {
+            m_bytes.insert(m_bytes.end(), item.begin(), item.end());
+            m_ends.push_back(static_cast<uint32_t>(m_bytes.size()));
+        }
+    }
+
+    size_t Count() const { return m_ends.size(); }
+
+    std::span<const unsigned char> GetItem(size_t index) const
+    {
+        const uint32_t start{index == 0 ? 0 : m_ends[index - 1]};
+        return std::span{m_bytes}.subspan(start, m_ends[index] - start);
+    }
+};
+
 } // namespace
 
 struct btck_Transaction : Handle<btck_Transaction, std::shared_ptr<const CTransaction>> {};
@@ -622,7 +649,7 @@ struct btck_TransactionSpentOutputs : Handle<btck_TransactionSpentOutputs, CTxUn
 struct btck_Coin : Handle<btck_Coin, Coin> {};
 struct btck_BlockHash : Handle<btck_BlockHash, uint256> {};
 struct btck_TransactionInput : Handle<btck_TransactionInput, CTxIn> {};
-struct btck_WitnessStack : Handle<btck_WitnessStack, CScriptWitness> {};
+struct btck_WitnessStack : Handle<btck_WitnessStack, WitnessStack> {};
 struct btck_TransactionOutPoint: Handle<btck_TransactionOutPoint, COutPoint> {};
 struct btck_Txid: Handle<btck_Txid, Txid> {};
 struct btck_Wtxid: Handle<btck_Wtxid, Wtxid> {};
@@ -846,9 +873,9 @@ uint32_t btck_transaction_input_get_sequence(const btck_TransactionInput* input)
     return btck_TransactionInput::get(input).nSequence;
 }
 
-const btck_WitnessStack* btck_transaction_input_get_witness_stack(const btck_TransactionInput* input)
+btck_WitnessStack* btck_transaction_input_get_witness_stack(const btck_TransactionInput* input)
 {
-    return btck_WitnessStack::ref(&btck_TransactionInput::get(input).scriptWitness);
+    return btck_WitnessStack::create(btck_TransactionInput::get(input).scriptWitness);
 }
 
 int btck_transaction_input_get_script_sig(const btck_TransactionInput* input, btck_WriteBytes writer, void* user_data)
@@ -864,16 +891,15 @@ void btck_transaction_input_destroy(btck_TransactionInput* input)
 
 size_t btck_witness_stack_count_items(const btck_WitnessStack* witness_stack)
 {
-    return btck_WitnessStack::get(witness_stack).size();
+    return btck_WitnessStack::get(witness_stack).Count();
 }
 
 int btck_witness_stack_get_item_at(const btck_WitnessStack* witness_stack, size_t index, btck_WriteBytes writer, void* user_data)
 {
     const auto& stack{btck_WitnessStack::get(witness_stack)};
-    assert(index < stack.size());
-    // Look up the element once.
-    const auto element = stack[index];
-    return writer(element.data(), element.size(), user_data);
+    assert(index < stack.Count());
+    const auto item{stack.GetItem(index)};
+    return writer(item.data(), item.size(), user_data);
 }
 
 btck_WitnessStack* btck_witness_stack_copy(const btck_WitnessStack* witness_stack)
