@@ -2,11 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <node/mini_miner.h>
+#include <policy/policy.h>
 #include <random.h>
 #include <txmempool.h>
 #include <util/time.h>
 
 #include <test/util/setup_common.h>
+#include <test/util/transaction_utils.h>
 #include <test/util/txmempool.h>
 
 #include <boost/test/unit_test.hpp>
@@ -30,6 +32,11 @@ static inline CTransactionRef make_tx(const std::vector<COutPoint>& inputs, size
     // matter, since all accounting will use the entries' cached fees.
     tx.vout.assign(num_outputs, CTxOut{COIN, CScript{} << OP_11 << OP_EQUAL});
     return MakeTransactionRef(tx);
+}
+
+static node::MiniMinerMempoolEntry MakeEntry(const CTransactionRef& tx, CAmount fee)
+{
+    return {tx, FeePerWeight{fee, int32_t(GetTransactionWeight(*tx))}};
 }
 
 static inline bool sanity_check(const std::vector<CTransactionRef>& transactions,
@@ -67,6 +74,15 @@ Value Find(const std::map<Key, Value>& map, const Key& key)
     return it->second;
 }
 
+static std::map<Txid, size_t> ChunkIndexes(const std::vector<node::MiniMinerChunk>& chunks)
+{
+    std::map<Txid, size_t> chunk_indexes;
+    for (size_t i{0}; i < chunks.size(); ++i) {
+        for (const auto& txid : chunks[i].txids) chunk_indexes.emplace(txid, i);
+    }
+    return chunk_indexes;
+}
+
 BOOST_FIXTURE_TEST_CASE(miniminer_negative, TestChain100Setup)
 {
     CTxMemPool& pool = *Assert(m_node.mempool);
@@ -84,21 +100,80 @@ BOOST_FIXTURE_TEST_CASE(miniminer_negative, TestChain100Setup)
     const COutPoint only_outpoint{tx_mod_negative->GetHash(), 0};
 
     // When target feerate is 0, transactions with negative fees are not selected.
-    node::MiniMiner mini_miner_target0(pool, {only_outpoint});
-    BOOST_CHECK(mini_miner_target0.IsReadyToCalculate());
+    node::MiniMiner mini_miner(pool, {only_outpoint});
+    BOOST_CHECK(mini_miner.IsValid());
     const CFeeRate feerate_zero(0);
-    mini_miner_target0.BuildMockTemplate(feerate_zero);
     // Check the quit condition:
     BOOST_CHECK(negative_modified_fees < feerate_zero.GetFee(Assert(pool.GetEntry(tx_mod_negative->GetHash()))->GetTxSize()));
-    BOOST_CHECK(mini_miner_target0.GetMockTemplateTxids().empty());
+    BOOST_CHECK(mini_miner.GetBlockTxids(feerate_zero).empty());
 
-    // With no target feerate, the template includes all transactions, even negative feerate ones.
-    node::MiniMiner mini_miner_no_target(pool, {only_outpoint});
-    BOOST_CHECK(mini_miner_no_target.IsReadyToCalculate());
-    mini_miner_no_target.BuildMockTemplate(std::nullopt);
-    const auto template_txids{mini_miner_no_target.GetMockTemplateTxids()};
-    BOOST_CHECK_EQUAL(template_txids.size(), 1);
-    BOOST_CHECK(template_txids.contains(tx_mod_negative->GetHash()));
+    // The chunks include all transactions, even negative feerate ones.
+    const auto& chunks{mini_miner.GetChunks()};
+    BOOST_CHECK_EQUAL(chunks.size(), 1);
+    BOOST_CHECK(chunks[0].txids == std::vector<Txid>{tx_mod_negative->GetHash()});
+}
+
+BOOST_FIXTURE_TEST_CASE(miniminer_confirmed_outpoint_conflict, TestChain100Setup)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    // The child spends the parent and a confirmed output. Spending the confirmed output replaces
+    // the child, so the child's fee does not bump the parent.
+    const COutPoint confirmed_outpoint{m_coinbase_txns[1]->GetHash(), 0};
+    const auto parent{make_tx({COutPoint{m_coinbase_txns[0]->GetHash(), 0}}, /*num_outputs=*/2)};
+    const auto child{make_tx({COutPoint{parent->GetHash(), 0}, confirmed_outpoint}, /*num_outputs=*/1)};
+    TryAddToMempool(pool, entry.Fee(low_fee).FromTx(parent));
+    TryAddToMempool(pool, entry.Fee(high_fee).FromTx(child));
+    const int64_t parent_vsize{Assert(pool.GetEntry(parent->GetHash()))->GetTxSize()};
+    const CFeeRate target_feerate{10 * low_fee, static_cast<int32_t>(parent_vsize)};
+
+    const COutPoint parent_outpoint{parent->GetHash(), 1};
+    node::MiniMiner mini_miner(pool, {confirmed_outpoint, parent_outpoint});
+    const auto bump_fees{mini_miner.CalculateBumpFees(target_feerate)};
+    BOOST_CHECK_EQUAL(bump_fees.at(confirmed_outpoint), 0);
+    BOOST_CHECK_EQUAL(bump_fees.at(parent_outpoint), 9 * low_fee);
+}
+
+BOOST_FIXTURE_TEST_CASE(miniminer_rounded_chunk_weight, TestChain100Setup)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    const CFeeRate target_feerate{10'000};
+
+    const auto make_witness_tx{[](const COutPoint& input, size_t witness_size) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(input);
+        tx.vin[0].scriptWitness = CScriptWitness{{std::vector<unsigned char>(witness_size)}};
+        tx.vout.emplace_back(COIN, CScript{} << OP_11 << OP_EQUAL);
+        return MakeTransactionRef(tx);
+    }};
+    // The grandparent only meets the target feerate when its weight is not rounded up to whole
+    // vbytes. The parent has a fee surplus, and the child a fee deficit.
+    CTransactionRef grandparent;
+    for (size_t witness_size{1}; !grandparent || GetTransactionWeight(*grandparent) % WITNESS_SCALE_FACTOR != 1; ++witness_size) {
+        grandparent = make_witness_tx(COutPoint{m_coinbase_txns[0]->GetHash(), 0}, witness_size);
+    }
+    const auto parent{make_witness_tx(COutPoint{grandparent->GetHash(), 0}, /*witness_size=*/8000)};
+    const auto child{make_tx({COutPoint{parent->GetHash(), 0}}, /*num_outputs=*/1)};
+    const int64_t grandparent_vsize{GetVirtualTransactionSize(*grandparent)};
+    const CAmount grandparent_fee{target_feerate.GetFee(grandparent_vsize) - 1};
+    const CAmount child_deficit{50};
+    TryAddToMempool(pool, entry.Fee(grandparent_fee).FromTx(grandparent));
+    TryAddToMempool(pool, entry.Fee(target_feerate.GetFee(GetVirtualTransactionSize(*parent)) + 100).FromTx(parent));
+    TryAddToMempool(pool, entry.Fee(target_feerate.GetFee(GetVirtualTransactionSize(*child)) - child_deficit).FromTx(child));
+    BOOST_CHECK(CFeeRate(grandparent_fee, grandparent_vsize) < target_feerate);
+
+    const COutPoint outpoint{child->GetHash(), 0};
+    const node::MiniMiner mini_miner(pool, {outpoint});
+    BOOST_CHECK(mini_miner.IsValid());
+    BOOST_REQUIRE_EQUAL(mini_miner.GetChunks().size(), 3);
+    BOOST_CHECK(mini_miner.GetBlockTxids(target_feerate) == (std::set<Txid>{grandparent->GetHash(), parent->GetHash()}));
+    // The parent's fee surplus does not reduce the child's bump fee.
+    BOOST_CHECK_EQUAL(mini_miner.CalculateBumpFees(target_feerate).at(outpoint), child_deficit);
+    BOOST_CHECK(mini_miner.CalculateTotalBumpFees(target_feerate) == child_deficit);
 }
 
 BOOST_FIXTURE_TEST_CASE(miniminer_1p1c, TestChain100Setup)
@@ -189,9 +264,8 @@ BOOST_FIXTURE_TEST_CASE(miniminer_1p1c, TestChain100Setup)
     for (const auto& outpoint : nonexistent_outpoints) BOOST_CHECK(!pool.isSpent(outpoint));
     for (const auto& feerate : various_normal_feerates) {
         node::MiniMiner mini_miner(pool, nonexistent_outpoints);
-        BOOST_CHECK(mini_miner.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner.IsValid());
         auto bump_fees = mini_miner.CalculateBumpFees(feerate);
-        BOOST_CHECK(!mini_miner.IsReadyToCalculate());
         BOOST_CHECK(sanity_check(all_transactions, bump_fees));
         BOOST_CHECK(bump_fees.size() == nonexistent_outpoints.size());
         for (const auto& outpoint: nonexistent_outpoints) {
@@ -204,9 +278,8 @@ BOOST_FIXTURE_TEST_CASE(miniminer_1p1c, TestChain100Setup)
     // Gather bump fees for all available UTXOs.
     for (const auto& target_feerate : various_normal_feerates) {
         node::MiniMiner mini_miner(pool, all_unspent_outpoints);
-        BOOST_CHECK(mini_miner.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner.IsValid());
         auto bump_fees = mini_miner.CalculateBumpFees(target_feerate);
-        BOOST_CHECK(!mini_miner.IsReadyToCalculate());
         BOOST_CHECK(sanity_check(all_transactions, bump_fees));
         BOOST_CHECK_EQUAL(bump_fees.size(), all_unspent_outpoints.size());
 
@@ -226,7 +299,7 @@ BOOST_FIXTURE_TEST_CASE(miniminer_1p1c, TestChain100Setup)
         const CFeeRate tx2_feerate = CFeeRate(tx2_dimensions.mod_fee + tx3_dimensions.mod_fee, tx2_dimensions.vsize + tx3_dimensions.vsize);
         CAmount bumpfee2 = Find(bump_fees, COutPoint{tx2->GetHash(), 1});
         if (target_feerate <= tx2_feerate) {
-            // As long as target feerate is below tx3's ancestor feerate, there is no bump fee.
+            // As long as target feerate is below the tx2 and tx3 chunk feerate, there is no bump fee.
             BOOST_CHECK_EQUAL(bumpfee2, 0);
         } else {
             // Difference is fee to bump tx2 from current to target feerate, without tx3.
@@ -238,15 +311,14 @@ BOOST_FIXTURE_TEST_CASE(miniminer_1p1c, TestChain100Setup)
         // bump tx4 when using tx4’s second output. If however even tx5’s
         // modified fee (which essentially indicates "effective feerate") is
         // not sufficient to bump tx4, using the second output of tx4 would
-        // require our transaction to bump tx4 from scratch since we evaluate
-        // transaction packages per ancestor sets and do not consider multiple
-        // children’s fees.
+        // require our transaction to bump tx4 from scratch, as the chunk of
+        // tx4 and tx5 does not make it into the block.
         const TxDimensions& tx4_dimensions = tx_dims.find(tx4->GetHash())->second;
         const TxDimensions& tx5_dimensions = tx_dims.find(tx5->GetHash())->second;
         const CFeeRate tx4_feerate = CFeeRate(tx4_dimensions.mod_fee + tx5_dimensions.mod_fee, tx4_dimensions.vsize + tx5_dimensions.vsize);
         CAmount bumpfee4 = Find(bump_fees, COutPoint{tx4->GetHash(), 1});
         if (target_feerate <= tx4_feerate) {
-            // As long as target feerate is below tx5's ancestor feerate, there is no bump fee.
+            // As long as target feerate is below the tx4 and tx5 chunk feerate, there is no bump fee.
             BOOST_CHECK_EQUAL(bumpfee4, 0);
         } else {
             // Difference is fee to bump tx4 from current to target feerate, without tx5.
@@ -258,14 +330,12 @@ BOOST_FIXTURE_TEST_CASE(miniminer_1p1c, TestChain100Setup)
     // can calculate their bumpfee to facilitate RBF-replacements
     for (const auto& target_feerate : various_normal_feerates) {
         node::MiniMiner mini_miner_all_spent(pool, all_spent_outpoints);
-        BOOST_CHECK(mini_miner_all_spent.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner_all_spent.IsValid());
         auto bump_fees_all_spent = mini_miner_all_spent.CalculateBumpFees(target_feerate);
-        BOOST_CHECK(!mini_miner_all_spent.IsReadyToCalculate());
         BOOST_CHECK_EQUAL(bump_fees_all_spent.size(), all_spent_outpoints.size());
         node::MiniMiner mini_miner_all_parents(pool, all_parent_outputs);
-        BOOST_CHECK(mini_miner_all_parents.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner_all_parents.IsValid());
         auto bump_fees_all_parents = mini_miner_all_parents.CalculateBumpFees(target_feerate);
-        BOOST_CHECK(!mini_miner_all_parents.IsReadyToCalculate());
         BOOST_CHECK_EQUAL(bump_fees_all_parents.size(), all_parent_outputs.size());
         for (auto& bump_fees : {bump_fees_all_parents, bump_fees_all_spent}) {
             // For all_parents case, both outputs from the parent should have the same bump fee,
@@ -306,45 +376,21 @@ BOOST_FIXTURE_TEST_CASE(miniminer_1p1c, TestChain100Setup)
         }
     }
 
-    // Check m_inclusion_order for equivalent mempool- and manually-constructed MiniMiners.
-    // (We cannot check bump fees in manually-constructed MiniMiners because it doesn't know what
-    // outpoints are requested).
-    std::vector<node::MiniMinerMempoolEntry> miniminer_info;
-    {
-        const int32_t tx0_vsize{tx_dims.at(tx0->GetHash()).vsize};
-        const int32_t tx1_vsize{tx_dims.at(tx1->GetHash()).vsize};
-        const int32_t tx2_vsize{tx_dims.at(tx2->GetHash()).vsize};
-        const int32_t tx3_vsize{tx_dims.at(tx3->GetHash()).vsize};
-        const int32_t tx4_vsize{tx_dims.at(tx4->GetHash()).vsize};
-        const int32_t tx5_vsize{tx_dims.at(tx5->GetHash()).vsize};
-        const int32_t tx6_vsize{tx_dims.at(tx6->GetHash()).vsize};
-        const int32_t tx7_vsize{tx_dims.at(tx7->GetHash()).vsize};
-
-        miniminer_info.emplace_back(tx0,/*vsize_self=*/tx0_vsize,/*vsize_ancestor=*/tx0_vsize,/*fee_self=*/med_fee,/*fee_ancestor=*/med_fee);
-        miniminer_info.emplace_back(tx1,               tx1_vsize,       tx0_vsize + tx1_vsize,             med_fee,               2*med_fee);
-        miniminer_info.emplace_back(tx2,               tx2_vsize,                   tx2_vsize,             low_fee,                 low_fee);
-        miniminer_info.emplace_back(tx3,               tx3_vsize,       tx2_vsize + tx3_vsize,            high_fee,      low_fee + high_fee);
-        miniminer_info.emplace_back(tx4,               tx4_vsize,                   tx4_vsize,             low_fee,                 low_fee);
-        miniminer_info.emplace_back(tx5,               tx5_vsize,       tx4_vsize + tx5_vsize,         tx5_mod_fee,   low_fee + tx5_mod_fee);
-        miniminer_info.emplace_back(tx6,               tx6_vsize,                   tx6_vsize,            high_fee,                high_fee);
-        miniminer_info.emplace_back(tx7,               tx7_vsize,       tx6_vsize + tx7_vsize,             low_fee,      high_fee + low_fee);
-    }
-    std::map<Txid, std::set<Txid>> descendant_caches;
-    descendant_caches.emplace(tx0->GetHash(), std::set<Txid>{tx0->GetHash(), tx1->GetHash()});
-    descendant_caches.emplace(tx1->GetHash(), std::set<Txid>{tx1->GetHash()});
-    descendant_caches.emplace(tx2->GetHash(), std::set<Txid>{tx2->GetHash(), tx3->GetHash()});
-    descendant_caches.emplace(tx3->GetHash(), std::set<Txid>{tx3->GetHash()});
-    descendant_caches.emplace(tx4->GetHash(), std::set<Txid>{tx4->GetHash(), tx5->GetHash()});
-    descendant_caches.emplace(tx5->GetHash(), std::set<Txid>{tx5->GetHash()});
-    descendant_caches.emplace(tx6->GetHash(), std::set<Txid>{tx6->GetHash(), tx7->GetHash()});
-    descendant_caches.emplace(tx7->GetHash(), std::set<Txid>{tx7->GetHash()});
-
-    node::MiniMiner miniminer_manual(miniminer_info, descendant_caches);
+    // Check that the mempool MiniMiner and GetChunks produce the same chunks.
+    const auto manual_chunks{node::GetChunks({MakeEntry(tx0, med_fee),
+                                              MakeEntry(tx1, med_fee),
+                                              MakeEntry(tx2, low_fee),
+                                              MakeEntry(tx3, high_fee),
+                                              MakeEntry(tx4, low_fee),
+                                              MakeEntry(tx5, tx5_mod_fee),
+                                              MakeEntry(tx6, high_fee),
+                                              MakeEntry(tx7, low_fee)},
+                                             pool.m_opts.limits)};
+    BOOST_REQUIRE(manual_chunks.has_value());
     // Use unspent outpoints to avoid entries being omitted.
     node::MiniMiner miniminer_pool(pool, all_unspent_outpoints);
-    BOOST_CHECK(miniminer_manual.IsReadyToCalculate());
-    BOOST_CHECK(miniminer_pool.IsReadyToCalculate());
-    for (const auto& sequences : {miniminer_manual.Linearize(), miniminer_pool.Linearize()}) {
+    BOOST_CHECK(miniminer_pool.IsValid());
+    for (const auto& sequences : {ChunkIndexes(*manual_chunks), ChunkIndexes(miniminer_pool.GetChunks())}) {
         // tx6 is selected first: high feerate with no parents to bump
         BOOST_CHECK_EQUAL(Find(sequences, tx6->GetHash()), 0);
 
@@ -467,10 +513,9 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
         node::MiniMiner mini_miner(pool, all_unspent_outpoints);
         const CFeeRate very_high_feerate(COIN);
         BOOST_CHECK(tx3_anc_feerate < very_high_feerate);
-        BOOST_CHECK(mini_miner.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner.IsValid());
         auto bump_fees = mini_miner.CalculateBumpFees(very_high_feerate);
         BOOST_CHECK_EQUAL(bump_fees.size(), all_unspent_outpoints.size());
-        BOOST_CHECK(!mini_miner.IsReadyToCalculate());
         BOOST_CHECK(sanity_check(all_transactions, bump_fees));
         const auto tx0_bumpfee = bump_fees.find(COutPoint{tx0->GetHash(), 1});
         BOOST_CHECK(tx0_bumpfee != bump_fees.end());
@@ -489,17 +534,15 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
             very_high_feerate.GetFee(tx_vsizes[4] + tx_vsizes[5] + tx_vsizes[7]) - (high_fee + low_fee + high_fee));
         // Total fees: if spending multiple outputs from tx3 don't double-count fees.
         node::MiniMiner mini_miner_total_tx3(pool, {COutPoint{tx3->GetHash(), 0}, COutPoint{tx3->GetHash(), 1}});
-        BOOST_CHECK(mini_miner_total_tx3.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner_total_tx3.IsValid());
         const auto tx3_bump_fee = mini_miner_total_tx3.CalculateTotalBumpFees(very_high_feerate);
-        BOOST_CHECK(!mini_miner_total_tx3.IsReadyToCalculate());
         BOOST_CHECK(tx3_bump_fee.has_value());
         BOOST_CHECK_EQUAL(tx3_bump_fee.value(),
             very_high_feerate.GetFee(tx_vsizes[0] + tx_vsizes[1] + tx_vsizes[2] + tx_vsizes[3]) - (low_fee + med_fee + high_fee + high_fee));
         // Total fees: if spending both tx6 and tx7, don't double-count fees.
         node::MiniMiner mini_miner_tx6_tx7(pool, {COutPoint{tx6->GetHash(), 0}, COutPoint{tx7->GetHash(), 0}});
-        BOOST_CHECK(mini_miner_tx6_tx7.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner_tx6_tx7.IsValid());
         const auto tx6_tx7_bumpfee = mini_miner_tx6_tx7.CalculateTotalBumpFees(very_high_feerate);
-        BOOST_CHECK(!mini_miner_tx6_tx7.IsReadyToCalculate());
         BOOST_CHECK(tx6_tx7_bumpfee.has_value());
         BOOST_CHECK_EQUAL(tx6_tx7_bumpfee.value(),
             very_high_feerate.GetFee(tx_vsizes[4] + tx_vsizes[5] + tx_vsizes[6] + tx_vsizes[7]) - (high_fee + low_fee + med_fee + high_fee));
@@ -508,9 +551,8 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
     {
         const auto just_below_tx4 = CFeeRate(tx4_feerate.GetFeePerK() - 5);
         node::MiniMiner mini_miner(pool, all_unspent_outpoints);
-        BOOST_CHECK(mini_miner.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner.IsValid());
         auto bump_fees = mini_miner.CalculateBumpFees(just_below_tx4);
-        BOOST_CHECK(!mini_miner.IsReadyToCalculate());
         BOOST_CHECK_EQUAL(bump_fees.size(), all_unspent_outpoints.size());
         BOOST_CHECK(sanity_check(all_transactions, bump_fees));
         const auto tx6_bumpfee = bump_fees.find(COutPoint{tx6->GetHash(), 0});
@@ -521,9 +563,8 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
         BOOST_CHECK_EQUAL(tx7_bumpfee->second, just_below_tx4.GetFee(tx_vsizes[5] + tx_vsizes[7]) - (low_fee + high_fee));
         // Total fees: if spending both tx6 and tx7, don't double-count fees.
         node::MiniMiner mini_miner_tx6_tx7(pool, {COutPoint{tx6->GetHash(), 0}, COutPoint{tx7->GetHash(), 0}});
-        BOOST_CHECK(mini_miner_tx6_tx7.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner_tx6_tx7.IsValid());
         const auto tx6_tx7_bumpfee = mini_miner_tx6_tx7.CalculateTotalBumpFees(just_below_tx4);
-        BOOST_CHECK(!mini_miner_tx6_tx7.IsReadyToCalculate());
         BOOST_CHECK(tx6_tx7_bumpfee.has_value());
         BOOST_CHECK_EQUAL(tx6_tx7_bumpfee.value(), just_below_tx4.GetFee(tx_vsizes[5] + tx_vsizes[6]) - (low_fee + med_fee));
     }
@@ -532,9 +573,8 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
         const auto just_above_tx6 = CFeeRate(med_fee + 10, tx_vsizes[6]);
         BOOST_CHECK(just_above_tx6 <= CFeeRate(low_fee + high_fee, tx_vsizes[5] + tx_vsizes[7]));
         node::MiniMiner mini_miner(pool, all_unspent_outpoints);
-        BOOST_CHECK(mini_miner.IsReadyToCalculate());
+        BOOST_CHECK(mini_miner.IsValid());
         auto bump_fees = mini_miner.CalculateBumpFees(just_above_tx6);
-        BOOST_CHECK(!mini_miner.IsReadyToCalculate());
         BOOST_CHECK_EQUAL(bump_fees.size(), all_unspent_outpoints.size());
         BOOST_CHECK(sanity_check(all_transactions, bump_fees));
         const auto tx6_bumpfee = bump_fees.find(COutPoint{tx6->GetHash(), 0});
@@ -545,32 +585,20 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
         BOOST_CHECK_EQUAL(tx7_bumpfee->second, 0);
     }
     // Check linearization order
-    std::vector<node::MiniMinerMempoolEntry> miniminer_info;
-    miniminer_info.emplace_back(tx0,/*vsize_self=*/tx_vsizes[0],                     /*vsize_ancestor=*/tx_vsizes[0], /*fee_self=*/low_fee,   /*fee_ancestor=*/low_fee);
-    miniminer_info.emplace_back(tx1,               tx_vsizes[1],                                        tx_vsizes[1],              med_fee,                    med_fee);
-    miniminer_info.emplace_back(tx2,               tx_vsizes[2],                                        tx_vsizes[2],             high_fee,                   high_fee);
-    miniminer_info.emplace_back(tx3,               tx_vsizes[3], tx_vsizes[0]+tx_vsizes[1]+tx_vsizes[2]+tx_vsizes[3],             high_fee, low_fee+med_fee+2*high_fee);
-    miniminer_info.emplace_back(tx4,               tx_vsizes[4],                                        tx_vsizes[4],             high_fee,                   high_fee);
-    miniminer_info.emplace_back(tx5,               tx_vsizes[5],                           tx_vsizes[4]+tx_vsizes[5],              low_fee,         low_fee + high_fee);
-    miniminer_info.emplace_back(tx6,               tx_vsizes[6],              tx_vsizes[4]+tx_vsizes[5]+tx_vsizes[6],              med_fee,   high_fee+low_fee+med_fee);
-    miniminer_info.emplace_back(tx7,               tx_vsizes[7],              tx_vsizes[4]+tx_vsizes[5]+tx_vsizes[7],             high_fee,  high_fee+low_fee+high_fee);
-
-    std::map<Txid, std::set<Txid>> descendant_caches;
-    descendant_caches.emplace(tx0->GetHash(), std::set<Txid>{tx0->GetHash(), tx3->GetHash()});
-    descendant_caches.emplace(tx1->GetHash(), std::set<Txid>{tx1->GetHash(), tx3->GetHash()});
-    descendant_caches.emplace(tx2->GetHash(), std::set<Txid>{tx2->GetHash(), tx3->GetHash()});
-    descendant_caches.emplace(tx3->GetHash(), std::set<Txid>{tx3->GetHash()});
-    descendant_caches.emplace(tx4->GetHash(), std::set<Txid>{tx4->GetHash(), tx5->GetHash(), tx6->GetHash(), tx7->GetHash()});
-    descendant_caches.emplace(tx5->GetHash(), std::set<Txid>{tx5->GetHash(), tx6->GetHash(), tx7->GetHash()});
-    descendant_caches.emplace(tx6->GetHash(), std::set<Txid>{tx6->GetHash()});
-    descendant_caches.emplace(tx7->GetHash(), std::set<Txid>{tx7->GetHash()});
-
-    node::MiniMiner miniminer_manual(miniminer_info, descendant_caches);
+    const auto manual_chunks{node::GetChunks({MakeEntry(tx0, low_fee),
+                                              MakeEntry(tx1, med_fee),
+                                              MakeEntry(tx2, high_fee),
+                                              MakeEntry(tx3, high_fee),
+                                              MakeEntry(tx4, high_fee),
+                                              MakeEntry(tx5, low_fee),
+                                              MakeEntry(tx6, med_fee),
+                                              MakeEntry(tx7, high_fee)},
+                                             pool.m_opts.limits)};
+    BOOST_REQUIRE(manual_chunks.has_value());
     // Use unspent outpoints to avoid entries being omitted.
     node::MiniMiner miniminer_pool(pool, all_unspent_outpoints);
-    BOOST_CHECK(miniminer_manual.IsReadyToCalculate());
-    BOOST_CHECK(miniminer_pool.IsReadyToCalculate());
-    for (const auto& sequences : {miniminer_manual.Linearize(), miniminer_pool.Linearize()}) {
+    BOOST_CHECK(miniminer_pool.IsValid());
+    for (const auto& sequences : {ChunkIndexes(*manual_chunks), ChunkIndexes(miniminer_pool.GetChunks())}) {
         // tx2 and tx4 selected first: high feerate with nothing to bump
         BOOST_CHECK_EQUAL(Find(sequences, tx4->GetHash()), 0);
         BOOST_CHECK_EQUAL(Find(sequences, tx2->GetHash()), 1);
@@ -588,6 +616,87 @@ BOOST_FIXTURE_TEST_CASE(miniminer_overlap, TestChain100Setup)
         BOOST_CHECK_EQUAL(Find(sequences, tx6->GetHash()), 4);
     }
 }
+
+BOOST_FIXTURE_TEST_CASE(miniminer_diamond_cluster_chunk, TestChain100Setup)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    /*      tx0
+     *     /   \
+     *   tx1   tx2
+     *    | \   /
+     *    |  tx3
+     *    |  /
+     *    tx4
+     *
+     * tx1 and tx2 together lift tx0 into the first chunk, but neither ancestor set
+     * {tx0, tx1} nor {tx0, tx2} reaches that chunk's feerate on its own. */
+    constexpr int32_t tx0_vsize{1601}, tx1_vsize{182}, tx2_vsize{311}, tx3_vsize{180}, tx4_vsize{137};
+    constexpr CAmount tx0_fee{53}, tx1_fee{14'985}, tx2_fee{68'720}, tx3_fee{79}, tx4_fee{55};
+
+    const auto add_tx = [&](const std::vector<COutPoint>& inputs, size_t num_outputs, int32_t vsize, CAmount fee) EXCLUSIVE_LOCKS_REQUIRED(pool.cs) {
+        CMutableTransaction mtx{*make_tx(inputs, num_outputs)};
+        BulkTransaction(mtx, vsize * WITNESS_SCALE_FACTOR);
+        const auto tx{MakeTransactionRef(mtx)};
+        TryAddToMempool(pool, entry.Fee(fee).FromTx(tx));
+        const auto& tx_entry{*Assert(pool.GetEntry(tx->GetHash()))};
+        BOOST_CHECK_EQUAL(tx_entry.GetTxSize(), vsize);
+        BOOST_CHECK_EQUAL(tx_entry.GetModifiedFee(), fee);
+        return tx;
+    };
+    const auto tx0 = add_tx({COutPoint{m_coinbase_txns[0]->GetHash(), 0}}, /*num_outputs=*/2, tx0_vsize, tx0_fee);
+    const auto tx1 = add_tx({COutPoint{tx0->GetHash(), 0}}, /*num_outputs=*/2, tx1_vsize, tx1_fee);
+    const auto tx2 = add_tx({COutPoint{tx0->GetHash(), 1}}, /*num_outputs=*/1, tx2_vsize, tx2_fee);
+    const auto tx3 = add_tx({COutPoint{tx1->GetHash(), 0}, COutPoint{tx2->GetHash(), 0}}, /*num_outputs=*/1, tx3_vsize, tx3_fee);
+    const auto tx4 = add_tx({COutPoint{tx1->GetHash(), 1}, COutPoint{tx3->GetHash(), 0}}, /*num_outputs=*/1, tx4_vsize, tx4_fee);
+
+    const FeePerWeight top_chunk{tx0_fee + tx1_fee + tx2_fee, (tx0_vsize + tx1_vsize + tx2_vsize) * WITNESS_SCALE_FACTOR};
+    for (const auto& tx : {tx0, tx1, tx2}) {
+        BOOST_CHECK(pool.GetMainChunkFeerate(*Assert(pool.GetEntry(tx->GetHash()))) == top_chunk);
+    }
+
+    const COutPoint outpoint{tx4->GetHash(), 0};
+    const CFeeRate tx0_tx2_feerate{tx0_fee + tx2_fee, tx0_vsize + tx2_vsize};
+    const CFeeRate above_tx0_tx2_feerate{tx0_fee + tx2_fee + 1, tx0_vsize + tx2_vsize};
+    node::MiniMiner mini_miner(pool, {outpoint});
+    BOOST_CHECK(mini_miner.IsValid());
+    for (const CFeeRate& target_feerate : {tx0_tx2_feerate, above_tx0_tx2_feerate}) {
+        const CAmount expected_bump_fee{target_feerate.GetFee(tx3_vsize + tx4_vsize) - (tx3_fee + tx4_fee)};
+        BOOST_CHECK_EQUAL(Find(mini_miner.CalculateBumpFees(target_feerate), outpoint), expected_bump_fee);
+        BOOST_CHECK_EQUAL(mini_miner.CalculateTotalBumpFees(target_feerate).value(), expected_bump_fee);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(miniminer_equal_feerate_chunks, TestChain100Setup)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    // A parent and child with the same fee and size form two chunks with the same feerate.
+    const auto parent{make_tx({COutPoint{m_coinbase_txns[0]->GetHash(), 0}}, /*num_outputs=*/1)};
+    const auto child{make_tx({COutPoint{parent->GetHash(), 0}}, /*num_outputs=*/1)};
+    TryAddToMempool(pool, entry.Fee(med_fee).FromTx(parent));
+    TryAddToMempool(pool, entry.Fee(med_fee).FromTx(child));
+    const int64_t tx_vsize{Assert(pool.GetEntry(parent->GetHash()))->GetTxSize()};
+    BOOST_CHECK_EQUAL(Assert(pool.GetEntry(child->GetHash()))->GetTxSize(), tx_vsize);
+
+    const node::MiniMiner miniminer_pool(pool, {COutPoint{child->GetHash(), 0}});
+    BOOST_CHECK(miniminer_pool.IsValid());
+    const auto manual_chunks{node::GetChunks({MakeEntry(parent, med_fee), MakeEntry(child, med_fee)}, pool.m_opts.limits)};
+    BOOST_REQUIRE(manual_chunks.has_value());
+    const FeePerWeight tx_feerate(med_fee, GetTransactionWeight(*parent));
+    for (const auto& chunks : {miniminer_pool.GetChunks(), *manual_chunks}) {
+        BOOST_REQUIRE_EQUAL(chunks.size(), 2);
+        BOOST_CHECK(chunks[0].txids == std::vector<Txid>{parent->GetHash()});
+        BOOST_CHECK(chunks[1].txids == std::vector<Txid>{child->GetHash()});
+        BOOST_CHECK(chunks[0].feerate == tx_feerate);
+        BOOST_CHECK(chunks[1].feerate == tx_feerate);
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(calculate_cluster, TestChain100Setup)
 {
     CTxMemPool& pool = *Assert(m_node.mempool);
@@ -650,7 +759,7 @@ BOOST_FIXTURE_TEST_CASE(calculate_cluster, TestChain100Setup)
     }
 }
 
-BOOST_FIXTURE_TEST_CASE(manual_ctor, TestChain100Setup)
+BOOST_FIXTURE_TEST_CASE(manual_chunks, TestChain100Setup)
 {
     CTxMemPool& pool = *Assert(m_node.mempool);
     LOCK2(cs_main, pool.cs);
@@ -668,30 +777,20 @@ BOOST_FIXTURE_TEST_CASE(manual_ctor, TestChain100Setup)
         // child is below the cpfp package feerates because it is larger than everything else
         auto child = make_tx({{parent_high_feerate->GetHash(), 0}, {parent_double_low_feerate->GetHash(), 0}, {parent_med_feerate->GetHash(), 0}}, 1);
 
-        // We artificially record each transaction (except the child) with a uniform vsize of 100vB.
-        const int64_t tx_vsize{100};
-        const int64_t child_vsize{1000};
+        // We artificially record each transaction (except the child) with a uniform weight of 400WU.
+        const int32_t tx_weight{400};
+        const int32_t child_weight{4000};
 
-        std::vector<node::MiniMinerMempoolEntry> miniminer_info;
-        miniminer_info.emplace_back(grandparent_zero_fee,          /*vsize_self=*/tx_vsize,/*vsize_ancestor=*/tx_vsize, /*fee_self=*/0,/*fee_ancestor=*/0);
-        miniminer_info.emplace_back(parent_high_feerate,                          tx_vsize,                 2*tx_vsize, high_fee,      high_fee);
-        miniminer_info.emplace_back(grandparent_double_low_feerate,               tx_vsize,                   tx_vsize, 2*low_fee,     2*low_fee);
-        miniminer_info.emplace_back(parent_med_feerate,                           tx_vsize,                 2*tx_vsize, med_fee,       2*low_fee+med_fee);
-        miniminer_info.emplace_back(grandparent_low_feerate,                      tx_vsize,                   tx_vsize, low_fee,       low_fee);
-        miniminer_info.emplace_back(parent_double_low_feerate,                    tx_vsize,                 2*tx_vsize, 2*low_fee,     3*low_fee);
-        miniminer_info.emplace_back(child,                                     child_vsize,     6*tx_vsize+child_vsize, low_fee,       high_fee+med_fee+6*low_fee);
-        std::map<Txid, std::set<Txid>> descendant_caches;
-        descendant_caches.emplace(grandparent_zero_fee->GetHash(), std::set<Txid>{grandparent_zero_fee->GetHash(), parent_high_feerate->GetHash(), child->GetHash()});
-        descendant_caches.emplace(grandparent_low_feerate->GetHash(), std::set<Txid>{grandparent_low_feerate->GetHash(), parent_double_low_feerate->GetHash(), child->GetHash()});
-        descendant_caches.emplace(grandparent_double_low_feerate->GetHash(), std::set<Txid>{grandparent_double_low_feerate->GetHash(), parent_med_feerate->GetHash(), child->GetHash()});
-        descendant_caches.emplace(parent_high_feerate->GetHash(), std::set<Txid>{parent_high_feerate->GetHash(), child->GetHash()});
-        descendant_caches.emplace(parent_med_feerate->GetHash(), std::set<Txid>{parent_med_feerate->GetHash(), child->GetHash()});
-        descendant_caches.emplace(parent_double_low_feerate->GetHash(), std::set<Txid>{parent_double_low_feerate->GetHash(), child->GetHash()});
-        descendant_caches.emplace(child->GetHash(), std::set<Txid>{child->GetHash()});
-
-        node::MiniMiner miniminer_manual(miniminer_info, descendant_caches);
-        BOOST_CHECK(miniminer_manual.IsReadyToCalculate());
-        const auto sequences{miniminer_manual.Linearize()};
+        const auto chunks{node::GetChunks({{grandparent_zero_fee,           FeePerWeight{0,         tx_weight}},
+                                           {parent_high_feerate,            FeePerWeight{high_fee,  tx_weight}},
+                                           {grandparent_double_low_feerate, FeePerWeight{2*low_fee, tx_weight}},
+                                           {parent_med_feerate,             FeePerWeight{med_fee,   tx_weight}},
+                                           {grandparent_low_feerate,        FeePerWeight{low_fee,   tx_weight}},
+                                           {parent_double_low_feerate,      FeePerWeight{2*low_fee, tx_weight}},
+                                           {child,                          FeePerWeight{low_fee,   child_weight}}},
+                                          pool.m_opts.limits)};
+        BOOST_REQUIRE(chunks.has_value());
+        const auto sequences{ChunkIndexes(*chunks)};
 
         // CPFP zero + high
         BOOST_CHECK_EQUAL(sequences.at(grandparent_zero_fee->GetHash()), 0);

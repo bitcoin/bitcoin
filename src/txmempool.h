@@ -421,6 +421,13 @@ public:
         }
         return ret;
     }
+    /** A chunk: its transactions in linearization order, and its feerate. */
+    using Chunk = std::pair<std::vector<const CTxMemPoolEntry*>, FeePerWeight>;
+    /** Get the chunks of the cluster of tx, in linearization order. */
+    std::vector<Chunk> GetClusterChunks(const CTxMemPoolEntry& tx) const EXCLUSIVE_LOCKS_REQUIRED(cs)
+    {
+        return ToChunks(m_txgraph->GetClusterChunks(tx, TxGraph::Level::MAIN));
+    }
 
 
     size_t GetUniqueClusterCount(const setEntries& iters_conflicting) const EXCLUSIVE_LOCKS_REQUIRED(cs) {
@@ -621,6 +628,8 @@ private:
 
     /* Removal from the mempool also triggers removal of the entry's Ref from txgraph. */
     void removeUnchecked(txiter entry, MemPoolRemovalReason reason) EXCLUSIVE_LOCKS_REQUIRED(cs);
+
+    static std::vector<Chunk> ToChunks(const std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>>& graph_chunks);
 public:
     /*
      * CTxMemPool::ChangeSet:
@@ -705,6 +714,16 @@ public:
          * @return old and new diagram pair respectively, or an error string if the conflicts don't match a calculable topology
          */
         util::Result<std::pair<std::vector<FeeFrac>, std::vector<FeeFrac>>> CalculateChunksForRBF();
+
+        /** Get the chunks of the cluster of entry, in linearization order, with the staged changes
+         *  applied. The dependencies of staged additions must have been processed, and the staged
+         *  graph must not be oversized. */
+        std::vector<Chunk> GetClusterChunks(const CTxMemPoolEntry& entry) const EXCLUSIVE_LOCKS_REQUIRED(m_pool->cs)
+        {
+            Assume(m_entry_vec.empty() || m_dependencies_processed);
+            Assume(!m_pool->m_txgraph->IsOversized(TxGraph::Level::TOP));
+            return ToChunks(m_pool->m_txgraph->GetClusterChunks(entry, TxGraph::Level::TOP));
+        }
 
         size_t GetTxCount() const { return m_entry_vec.size(); }
         const CTransaction& GetAddedTxn(size_t index) const { return m_entry_vec.at(index)->GetTx(); }

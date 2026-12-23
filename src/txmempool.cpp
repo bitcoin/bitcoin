@@ -1022,7 +1022,7 @@ std::vector<CTxMemPool::txiter> CTxMemPool::GatherClusters(const std::vector<Txi
     for (auto txid : txids) {
         auto it = mapTx.find(txid);
         if (it != mapTx.end()) {
-            // Note that TxGraph::GetCluster will return results in graph
+            // Note that TxGraph::GetCluster will return results in linearization
             // order, which is deterministic (as long as we are not modifying
             // the graph).
             auto cluster = m_txgraph->GetCluster(*it, TxGraph::Level::MAIN);
@@ -1147,4 +1147,17 @@ std::vector<FeePerWeight> CTxMemPool::GetFeerateDiagram() const
     }
     StopBlockBuilding();
     return ret;
+}
+
+std::vector<CTxMemPool::Chunk> CTxMemPool::ToChunks(const std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>>& graph_chunks)
+{
+    std::vector<Chunk> chunks;
+    chunks.reserve(graph_chunks.size());
+    for (const auto& [refs, feerate] : graph_chunks) {
+        auto& [entries, chunk_feerate]{chunks.emplace_back()};
+        entries.reserve(refs.size());
+        for (const auto* ref : refs) entries.push_back(static_cast<const CTxMemPoolEntry*>(ref));
+        chunk_feerate = feerate;
+    }
+    return chunks;
 }

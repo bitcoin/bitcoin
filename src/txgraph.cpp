@@ -239,6 +239,9 @@ public:
      *  position start_pos until start_pos+range.size()-1, inclusive. Returns whether that
      *  range includes the last transaction in the linearization. */
     virtual bool GetClusterRefs(TxGraphImpl& graph, std::span<TxGraph::Ref*> range, LinearizationIndex start_pos) noexcept = 0;
+    /** Get the chunks of this Cluster's linearization, each with Refs for its transactions and its
+     *  feerate. */
+    virtual std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>> GetChunks(const TxGraphImpl& graph) const noexcept = 0;
     /** Get the individual transaction feerate of a Cluster element. */
     virtual FeePerWeight GetIndividualFeerate(DepGraphIndex idx) noexcept = 0;
     /** Modify the fee of a Cluster element. */
@@ -304,6 +307,7 @@ public:
     void GetAncestorRefs(const TxGraphImpl& graph, std::span<std::pair<Cluster*, DepGraphIndex>>& args, std::vector<TxGraph::Ref*>& output) noexcept final;
     void GetDescendantRefs(const TxGraphImpl& graph, std::span<std::pair<Cluster*, DepGraphIndex>>& args, std::vector<TxGraph::Ref*>& output) noexcept final;
     bool GetClusterRefs(TxGraphImpl& graph, std::span<TxGraph::Ref*> range, LinearizationIndex start_pos) noexcept final;
+    std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>> GetChunks(const TxGraphImpl& graph) const noexcept final;
     FeePerWeight GetIndividualFeerate(DepGraphIndex idx) noexcept final;
     void SetFee(TxGraphImpl& graph, int level, DepGraphIndex idx, int64_t fee) noexcept final;
     void SanityCheck(const TxGraphImpl& graph, int level) const final;
@@ -361,6 +365,7 @@ public:
     void GetAncestorRefs(const TxGraphImpl& graph, std::span<std::pair<Cluster*, DepGraphIndex>>& args, std::vector<TxGraph::Ref*>& output) noexcept final;
     void GetDescendantRefs(const TxGraphImpl& graph, std::span<std::pair<Cluster*, DepGraphIndex>>& args, std::vector<TxGraph::Ref*>& output) noexcept final;
     bool GetClusterRefs(TxGraphImpl& graph, std::span<TxGraph::Ref*> range, LinearizationIndex start_pos) noexcept final;
+    std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>> GetChunks(const TxGraphImpl& graph) const noexcept final;
     FeePerWeight GetIndividualFeerate(DepGraphIndex idx) noexcept final;
     void SetFee(TxGraphImpl& graph, int level, DepGraphIndex idx, int64_t fee) noexcept final;
     void SanityCheck(const TxGraphImpl& graph, int level) const final;
@@ -813,6 +818,7 @@ public:
     FeePerWeight GetMainChunkFeerate(const Ref& arg) noexcept final;
     FeePerWeight GetIndividualFeerate(const Ref& arg) noexcept final;
     std::vector<Ref*> GetCluster(const Ref& arg, Level level) noexcept final;
+    std::vector<std::pair<std::vector<Ref*>, FeePerWeight>> GetClusterChunks(const Ref& arg, Level level) noexcept final;
     std::vector<Ref*> GetAncestors(const Ref& arg, Level level) noexcept final;
     std::vector<Ref*> GetDescendants(const Ref& arg, Level level) noexcept final;
     std::vector<Ref*> GetAncestorsUnion(std::span<const Ref* const> args, Level level) noexcept final;
@@ -2389,6 +2395,31 @@ bool SingletonClusterImpl::GetClusterRefs(TxGraphImpl& graph, std::span<TxGraph:
     return true;
 }
 
+std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>> GenericClusterImpl::GetChunks(const TxGraphImpl& graph) const noexcept
+{
+    std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>> ret;
+    LinearizationIndex pos{0};
+    for (const auto& chunk : ChunkLinearizationInfo(m_depgraph, m_linearization)) {
+        auto& [refs, feerate] = ret.emplace_back();
+        feerate = FeePerWeight::FromFeeFrac(chunk.feerate);
+        refs.resize(chunk.transactions.Count());
+        for (auto& ref : refs) {
+            const auto& entry = graph.m_entries[m_mapping[m_linearization[pos++]]];
+            Assume(entry.m_ref != nullptr);
+            ref = entry.m_ref;
+        }
+    }
+    return ret;
+}
+
+std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>> SingletonClusterImpl::GetChunks(const TxGraphImpl& graph) const noexcept
+{
+    Assume(GetTxCount());
+    const auto& entry = graph.m_entries[m_graph_index];
+    Assume(entry.m_ref != nullptr);
+    return {{{entry.m_ref}, m_feerate}};
+}
+
 FeePerWeight GenericClusterImpl::GetIndividualFeerate(DepGraphIndex idx) noexcept
 {
     return FeePerWeight::FromFeeFrac(m_depgraph.FeeRate(idx));
@@ -2547,6 +2578,24 @@ std::vector<TxGraph::Ref*> TxGraphImpl::GetCluster(const Ref& arg, Level level_s
     std::vector<TxGraph::Ref*> ret(cluster->GetTxCount());
     cluster->GetClusterRefs(*this, ret, 0);
     return ret;
+}
+
+std::vector<std::pair<std::vector<TxGraph::Ref*>, FeePerWeight>> TxGraphImpl::GetClusterChunks(const Ref& arg, Level level_select) noexcept
+{
+    // Return the empty vector if the Ref is empty.
+    if (GetRefGraph(arg) == nullptr) return {};
+    Assume(GetRefGraph(arg) == this);
+    // Apply all removals and dependencies, as the result might be incorrect otherwise.
+    size_t level = GetSpecifiedLevel(level_select);
+    ApplyDependencies(level);
+    // Cluster linearization cannot be known if unapplied dependencies remain.
+    Assume(GetClusterSet(level).m_deps_to_add.empty());
+    // Find the Cluster the argument is in, and return the empty vector if it isn't in any.
+    auto [cluster, cluster_level] = FindClusterAndLevel(GetRefIndex(arg), level);
+    if (cluster == nullptr) return {};
+    // Make sure the Cluster has an acceptable quality level, and then dispatch to it.
+    MakeAcceptable(*cluster, cluster_level);
+    return cluster->GetChunks(*this);
 }
 
 TxGraph::GraphIndex TxGraphImpl::GetTransactionCount(Level level_select) noexcept
