@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -232,6 +233,22 @@ struct ScriptExecutionData
 
     //! The hash of the corresponding output
     std::optional<uint256> m_output_hash;
+
+    /**
+     * A cache for signature verification in Tapscript. Populated with hash of sighash, pubkey and
+     * signature.
+     *
+     * In Tapscript, invalid signatures must be empty, or script execution fails (an empty signature
+     * is not checked). Furthermore, a successful signature verification requires at least one of
+     * the public key or the signature coming from the witness stack, since signatures commit to the
+     * leaf script hash. Skipping repeated checks therefore bounds the signature verifications of a
+     * single script execution by the stack size limit (999 at most), instead of by the validation
+     * weight budget (80k at most).
+     *
+     * Note that a signature check for a message which does not commit to the Tapscript (e.g.
+     * ANYPREVOUTANYSCRIPT or CHECKSIGFROMSTACK) would break the bound this cache relies on.
+     */
+    std::set<uint256> m_verified_sigs;
 };
 
 /** Signature hash sizes */
