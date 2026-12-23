@@ -113,6 +113,8 @@ const std::vector<std::string> CHECKLEVEL_DOC {
  *  noticeably interfere with the pruning mechanism.
  * */
 static constexpr int PRUNE_LOCK_BUFFER{10};
+/** Reject reason for a transaction or package that would exceed the cluster limits. */
+static constexpr const char* REJECT_TOO_LARGE_CLUSTER{"too-large-cluster"};
 
 // Return whether the completed full flush should compact chainstate
 static bool ShouldCompactChainstate(bool in_ibd)
@@ -293,6 +295,32 @@ static bool IsCurrentForFeeEstimation(Chainstate& active_chainstate) EXCLUSIVE_L
     return true;
 }
 
+/** Whether a transaction from a disconnected block may fail to re-enter the mempool for this reason:
+ * it can't be in the next block, it is non-standard on its own, or it exceeds the cluster limit.
+ * Rules that depend on other mempool transactions (TRUC, ephemeral dust, replacement) don't apply. */
+static bool IsExpectedReorgRejection(const TxValidationState& state)
+{
+    switch (state.GetResult()) {
+    case TxValidationResult::TX_CONSENSUS:
+    case TxValidationResult::TX_INPUTS_NOT_STANDARD:
+    case TxValidationResult::TX_NOT_STANDARD:
+    case TxValidationResult::TX_MISSING_INPUTS:
+    case TxValidationResult::TX_PREMATURE_SPEND:
+    case TxValidationResult::TX_WITNESS_MUTATED:
+    case TxValidationResult::TX_WITNESS_STRIPPED:
+        return true;
+    case TxValidationResult::TX_MEMPOOL_POLICY:
+        return state.GetRejectReason() == REJECT_TOO_LARGE_CLUSTER;
+    case TxValidationResult::TX_RESULT_UNSET:
+    case TxValidationResult::TX_CONFLICT:
+    case TxValidationResult::TX_NO_MEMPOOL:
+    case TxValidationResult::TX_RECONSIDERABLE:
+    case TxValidationResult::TX_UNKNOWN:
+        return false;
+    } // no default case, so the compiler can warn about missing cases
+    AssertUnreachable();
+}
+
 void Chainstate::MaybeUpdateMempoolForReorg(
     DisconnectedBlockTransactions& disconnectpool,
     bool fAddToMempool)
@@ -309,13 +337,27 @@ void Chainstate::MaybeUpdateMempoolForReorg(
         // back to the mempool starting with the earliest transaction that had
         // been previously seen in a block.
         const auto queuedTx = disconnectpool.take();
+        // Txids are unique if BIP34 is active from the first block. Otherwise BIP30 allows a duplicate
+        // coinbase once the original is spent, which can re-create an input of a disconnected transaction.
+        const bool unique_txids{m_chainman.GetConsensus().BIP34Height <= 1};
         auto it = queuedTx.rbegin();
         while (it != queuedTx.rend()) {
             // ignore validation errors in resurrected transactions
-            if (!fAddToMempool || (*it)->IsCoinBase() ||
-                AcceptToMemoryPool(*this, *it, GetTime(),
-                    /*bypass_limits=*/true, /*test_accept=*/false).m_result_type !=
-                        MempoolAcceptResult::ResultType::VALID) {
+            bool accepted{false};
+            if (fAddToMempool && !(*it)->IsCoinBase()) {
+                // A transaction from a disconnected block doesn't conflict with the mempool: the
+                // mempool was consistent with the old chain, in which this transaction spent its inputs.
+                Assume(!unique_txids || std::ranges::none_of((*it)->vin, [&](const CTxIn& txin) EXCLUSIVE_LOCKS_REQUIRED(m_mempool->cs) {
+                    return m_mempool->GetConflictTx(txin.prevout) != nullptr;
+                }));
+                const auto size_before{m_mempool->size()};
+                const auto result{AcceptToMemoryPool(*this, *it, GetTime(), /*bypass_limits=*/true, /*test_accept=*/false)};
+                accepted = result.m_result_type == MempoolAcceptResult::ResultType::VALID;
+                // It also bypasses the mempool's limits, so re-adding it never removes anything.
+                Assume(!unique_txids || m_mempool->size() == size_before + accepted);
+                Assume(!unique_txids || accepted || IsExpectedReorgRejection(result.m_state));
+            }
+            if (!accepted) {
                 // If the transaction doesn't make it in to the mempool, remove any
                 // transactions that depend on it (which would now be orphans).
                 m_mempool->removeRecursive(**it, MemPoolRemovalReason::REORG);
@@ -1008,7 +1050,7 @@ bool MemPoolAccept::ReplacementChecks(Workspace& ws)
 
     // Run cluster size limit checks and fail if we exceed them.
     if (!m_subpackage.m_changeset->CheckMemPoolPolicyLimits()) {
-        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "too-large-cluster", "");
+        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, REJECT_TOO_LARGE_CLUSTER, "");
     }
 
     if (const auto err_string{ImprovesFeerateDiagram(*m_subpackage.m_changeset)}) {
@@ -1099,7 +1141,7 @@ bool MemPoolAccept::PackageRBFChecks(const std::vector<CTransactionRef>& txns,
 
     // Run cluster size limit checks and fail if we exceed them.
     if (!m_subpackage.m_changeset->CheckMemPoolPolicyLimits()) {
-        return package_state.Invalid(PackageValidationResult::PCKG_POLICY, "too-large-cluster", "");
+        return package_state.Invalid(PackageValidationResult::PCKG_POLICY, REJECT_TOO_LARGE_CLUSTER, "");
     }
 
     // Check if it's economically rational to mine this package rather than the ones it replaces.
@@ -1329,7 +1371,7 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransactionInternal(const CTransa
 
     // Check if the transaction would exceed the cluster size limit.
     if (!m_subpackage.m_changeset->CheckMemPoolPolicyLimits()) {
-        ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "too-large-cluster", "");
+        ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, REJECT_TOO_LARGE_CLUSTER, "");
         return MempoolAcceptResult::Failure(ws.m_state);
     }
 
@@ -1507,7 +1549,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactionsInternal(con
 
     // Check if the transactions would exceed the cluster size limit.
     if (!m_subpackage.m_changeset->CheckMemPoolPolicyLimits()) {
-        package_state.Invalid(PackageValidationResult::PCKG_POLICY, "too-large-cluster", "");
+        package_state.Invalid(PackageValidationResult::PCKG_POLICY, REJECT_TOO_LARGE_CLUSTER, "");
         return PackageMempoolAcceptResult(package_state, std::move(results));
     }
 
