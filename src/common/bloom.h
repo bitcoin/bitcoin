@@ -5,6 +5,7 @@
 #ifndef BITCOIN_COMMON_BLOOM_H
 #define BITCOIN_COMMON_BLOOM_H
 
+#include <crypto/siphash.h>
 #include <serialize.h>
 
 #include <cstdint>
@@ -86,10 +87,15 @@ public:
 /**
  * RollingBloomFilter is a probabilistic "keep track of most recently inserted" set.
  * Construct it with the number of items to keep track of, and a false-positive
- * rate. Unlike CBloomFilter, by default nTweak is set to a cryptographically
- * secure random value for you. Similarly rather than clear() the method
- * reset() is provided, which also changes nTweak to decrease the impact of
- * false-positives.
+ * rate. Unlike CBloomFilter, its hash function is salted with a cryptographically
+ * secure random 128-bit key, which it generates itself. Similarly rather than
+ * clear() the method reset() is provided, which also changes the key to decrease
+ * the impact of false-positives.
+ *
+ * An item is hashed once, with SipHash-2-4, and its positions are drawn from an
+ * InsecureRandomContext (Xoroshiro128++) that is seeded with that hash.
+ *
+ * Because that hash has 64 bits, nElements / fpRate must be at most 2^56.
  *
  * contains(item) will always return true if item was one of the last N to 1.5*N
  * insert()'ed ... but may also return true for items that were not inserted.
@@ -120,10 +126,12 @@ public:
 
 private:
     int nEntriesPerGeneration;
-    int nEntriesThisGeneration;
-    int nGeneration;
+    int nEntriesThisGeneration{0};
+    int nGeneration{1};
     std::vector<uint64_t> data;
-    unsigned int nTweak;
+    //! A hasher with the filter's key, and no data written to it. reset() replaces it by one with
+    //! a new key.
+    CSipHasher m_hasher;
     int nHashFuncs;
 };
 
