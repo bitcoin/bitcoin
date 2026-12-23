@@ -206,8 +206,7 @@ util::Expected<BumpTransactionResult, WalletError> CreateRateBumpTransaction(CWa
     }
 
     // Figure out if we need to compute the input weight, and do so if necessary
-    PrecomputedTransactionData txdata;
-    txdata.Init(*tx, std::move(spent_outputs), /* force=*/ true);
+    PrecomputedTransactionData txdata{*tx, std::move(spent_outputs), /*force=*/true};
     for (unsigned int i = 0; i < tx->vin.size(); ++i) {
         const CTxIn& txin = tx->vin.at(i);
         const Coin& coin = coins.at(txin.prevout);
