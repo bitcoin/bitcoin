@@ -255,6 +255,17 @@ void ValidationSignals::BlockDisconnected(std::shared_ptr<const CBlock> pblock, 
     ENQUEUE_AND_LOG_EVENT(std::move(event), std::move(log_msg));
 }
 
+void ValidationSignals::AcceptedStaleTip(const CBlockIndex& index)
+{
+    auto log_msg = LOG_MSG("%s: block hash=%s block height=%d", __func__,
+                          index.GetBlockHash().ToString(),
+                          index.nHeight);
+    auto event = [&index, this] {
+        m_internals->Iterate([&](CValidationInterface& callbacks) { callbacks.AcceptedStaleTip(index); });
+    };
+    ENQUEUE_AND_LOG_EVENT(std::move(event), std::move(log_msg));
+}
+
 void ValidationSignals::ChainStateFlushed(const ChainstateRole& role, const CBlockLocator& locator)
 {
     auto log_msg = LOG_MSG("%s: block hash=%s", __func__,
