@@ -15,6 +15,18 @@ as well as [packages.md](packages.md) for how to add packages.
 | **OpenBSD** | `pkg_add bash cmake curl gmake gtar` | `pkg_add bison ninja` | `gmake` |
 | **Alpine** | `apk add bash build-base cmake curl make patch` | `apk add bison linux-headers samurai pkgconf python3` | `make` |
 
+### openSUSE
+
+    zypper install cmake curl make patch
+
+Skip the following packages if you don't intend to use the GUI and will build with [`NO_QT=1`](#dependency-options):
+
+    zypper install bison gcc-c++ ninja pkgconf python3 xz
+
+To build dependencies for the current arch+OS:
+
+    make
+
 ## Configuring Bitcoin Core
 
 **When configuring Bitcoin Core, CMake by default will ignore the depends output.** In
