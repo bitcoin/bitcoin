@@ -43,7 +43,10 @@ endif()
 set(IS_SOURCE_TARBALL FALSE)
 # git will expand the next line to "set(IS_SOURCE_TARBALL TRUE)" inside archives:
 #$Format:%nset(IS_SOURCE_TARBALL TRUE)$
-if(NOT IS_SOURCE_TARBALL AND PROJECT_IS_TOP_LEVEL)
+if(IS_SOURCE_TARBALL OR NOT PROJECT_IS_TOP_LEVEL OR CMAKE_DISABLE_FIND_PACKAGE_Git)
+  # Ignore any Git executable inherited from the parent project or cached during a previous configure step.
+  set(GIT_EXECUTABLE "")
+else()
   find_package(Git QUIET)
 endif()
 add_custom_target(generate_build_info
