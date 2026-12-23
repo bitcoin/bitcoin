@@ -28,13 +28,12 @@ BOOST_FIXTURE_TEST_SUITE(private_broadcast_tests, BasicTestingSetup)
 
 static CTransactionRef MakeDummyTx(uint32_t id, size_t num_witness)
 {
-    CMutableTransaction mtx;
-    mtx.vin.resize(1);
-    mtx.vin[0].nSequence = id;
-    if (num_witness > 0) {
-        mtx.vin[0].scriptWitness = CScriptWitness{std::vector<std::vector<unsigned char>>(num_witness)};
-    }
-    return MakeTransactionRef(mtx);
+    return MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{}, CScript{}, /*nSequenceIn=*/id, CScriptWitness{std::vector<std::vector<unsigned char>>(num_witness)}},
+        },
+        /*outputs=*/{},
+    });
 }
 
 BOOST_AUTO_TEST_CASE(basic)
