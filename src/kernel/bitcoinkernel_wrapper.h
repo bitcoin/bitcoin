@@ -1057,6 +1057,9 @@ public:
     LogCategory Category() const { return static_cast<LogCategory>(btck_log_entry_get_category(get())); }
 };
 
+//! LogMessage() may be called from multiple threads at the same time, so it must be thread-safe.
+//! Entries logged while it runs, including by kernel functions it calls, are passed to it again on
+//! the same thread before it returns. See btck_LogCallback for the kernel functions it may call.
 template <typename T>
 concept Log = requires(T a, const LogEntry& entry) {
     { a.LogMessage(entry) } -> std::same_as<void>;
