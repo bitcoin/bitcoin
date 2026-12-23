@@ -334,8 +334,7 @@ class TorControlTest(BitcoinTestFramework):
         self.log.info("Test that failing to connect to an explicitly set -torcontrol is logged as a warning")
         port = self.next_port()
         with self.nodes[0].assert_debug_log([
-            f"connect() to 127.0.0.1:{port} failed",
-            f"[warning] Error connecting to Tor control port 127.0.0.1:{port}",
+            f"[warning] Error connecting to Tor control port 127.0.0.1:{port}: connect() to 127.0.0.1:{port} failed",
         ], timeout=10):
             self.restart_node(0, extra_args=[f"-torcontrol=127.0.0.1:{port}", "-listenonion=1"])
 
