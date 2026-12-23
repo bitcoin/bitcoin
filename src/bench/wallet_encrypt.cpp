@@ -58,15 +58,15 @@ static void WalletEncrypt(benchmark::Bench& bench, unsigned int key_count)
     // wallet encryption.
     FakeNodeClock clock{1s};
 
-    std::unique_ptr<WalletDatabase> database;
+    std::unique_ptr<WalletDatastore> datastore;
     std::shared_ptr<CWallet> wallet;
     bench.batch(key_count).unit("key").setup([&] {
             if (wallet) {
                 TestUnloadWallet(std::move(wallet));
             }
 
-            std::unique_ptr<WalletDatabase> database = MakeInMemoryWalletDatabase();
-            wallet = TestCreateWallet(std::move(database), context, create_flags);
+            std::unique_ptr<WalletDatastore> datastore = MakeInMemoryWalletDatastore();
+            wallet = TestCreateWallet(std::move(datastore), context, create_flags);
 
             {
                 LOCK(wallet->cs_wallet);

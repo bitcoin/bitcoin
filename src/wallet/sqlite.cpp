@@ -53,18 +53,71 @@ static int TraceSqlCallback(unsigned code, void* context, void* param1, void* pa
     return SQLITE_OK;
 }
 
-template <typename T>
-concept ColumnBlob = requires(T a, T::element_type* data, size_t size)
-{
-    T(data, size);
-};
-
 /** RAII class that encapsulates a sqlite3_stmt */
-class SQLiteStatement
+class SQLiteStatement : public SQLStatement
 {
 private:
     sqlite3& m_db;
     sqlite3_stmt* m_stmt{nullptr};
+
+    util::Result<void> BindInt(int index, int64_t data) override
+    {
+        int res = sqlite3_bind_int64(m_stmt, index, static_cast<sqlite3_int64>(data));
+        if (res != SQLITE_OK) {
+            return util::Error{Untranslated(sqlite3_errstr(res))};
+        }
+        return {};
+    }
+    util::Result<void> BindString(int index, std::string_view data) override
+    {
+        int res = sqlite3_bind_text(m_stmt, index, data.data(), data.size(), SQLITE_TRANSIENT);
+        if (res != SQLITE_OK) {
+            return util::Error{Untranslated(sqlite3_errstr(res))};
+        }
+        return {};
+    }
+    util::Result<void> BindByteSpan(int index, std::span<const std::byte> data) override
+    {
+        // Pass a pointer to the empty string "" below instead of passing the
+        // blob.data() pointer if the blob.data() pointer is null. Passing a null
+        // data pointer to bind_blob would cause sqlite to bind the SQL NULL value
+        // instead of the empty blob value X'', which would mess up SQL comparisons.
+        int res = sqlite3_bind_blob(m_stmt, index, data.data() ? static_cast<const void*>(data.data()) : "", data.size(), SQLITE_TRANSIENT);
+        if (res != SQLITE_OK) {
+            return util::Error{Untranslated(sqlite3_errstr(res))};
+        }
+        return {};
+    }
+
+    bool ColumnIsNull(int col) override
+    {
+        Assert(col < sqlite3_column_count(m_stmt));
+        int column_type = sqlite3_column_type(m_stmt, col);
+        return column_type == SQLITE_NULL;
+    }
+    int64_t ColumnInt(int col) override
+    {
+        Assert(col < sqlite3_column_count(m_stmt));
+        return static_cast<int64_t>(sqlite3_column_int64(m_stmt, col));
+    }
+    std::string ColumnString(int col) override
+    {
+        Assert(col < sqlite3_column_count(m_stmt));
+        const char* text = (const char*)sqlite3_column_text(m_stmt, col);
+        if (!text) {
+            return "";
+        }
+        size_t size = sqlite3_column_bytes(m_stmt, col);
+        return std::string(text, size);
+    }
+    std::span<const std::byte> ColumnByteSpan(int col) override
+    {
+        Assert(col < sqlite3_column_count(m_stmt));
+        return std::span(
+            reinterpret_cast<const std::byte*>(sqlite3_column_blob(m_stmt, col)),
+            static_cast<size_t>(sqlite3_column_bytes(m_stmt, col))
+        );
+    }
 
 public:
     explicit SQLiteStatement(sqlite3& db, const std::string& stmt_text)
@@ -84,61 +137,35 @@ public:
     SQLiteStatement(const SQLiteStatement&) = delete;
     SQLiteStatement& operator=(const SQLiteStatement&) = delete;
 
-    ~SQLiteStatement()
+    ~SQLiteStatement() override
     {
         sqlite3_finalize(m_stmt);
     }
 
-    int Step()
+    std::optional<int> m_last_retval;
+
+    SQLStatement::Status Step() override
     {
-        return sqlite3_step(m_stmt);
+        m_last_retval = sqlite3_step(m_stmt);
+        if (m_last_retval == SQLITE_DONE) {
+            return SQLStatement::Status::DONE;
+        }
+        if (m_last_retval == SQLITE_ROW) {
+            return SQLStatement::Status::MORE;
+        }
+        return SQLStatement::Status::FAIL;
     }
 
-    void Reset()
+    void Reset() override
     {
         sqlite3_clear_bindings(m_stmt);
         sqlite3_reset(m_stmt);
     }
 
-    [[nodiscard]] bool Bind(int index, std::span<const std::byte> data, const std::string& description)
+    std::string GetLastErrorMessage() const override
     {
-        // Pass a pointer to the empty string "" below instead of passing the
-        // blob.data() pointer if the blob.data() pointer is null. Passing a null
-        // data pointer to bind_blob would cause sqlite to bind the SQL NULL value
-        // instead of the empty blob value X'', which would mess up SQL comparisons.
-        int res = sqlite3_bind_blob(m_stmt, index, data.data() ? static_cast<const void*>(data.data()) : "", data.size(), SQLITE_STATIC);
-        if (res != SQLITE_OK) {
-            LogWarning("Unable to bind %s to statement: %s", description, sqlite3_errstr(res));
-            Reset();
-            return false;
-        }
-
-        return true;
-    }
-
-    template<typename T>
-    T Column(int col)
-    {
-        Assert(col < sqlite3_column_count(m_stmt));
-        if constexpr (std::integral<T> && sizeof(T) <= 4) {
-            return sqlite3_column_int(m_stmt, col);
-        } else if constexpr (std::integral<T> && std::is_signed_v<T> && sizeof(T) <= 8) {
-            return static_cast<int64_t>(sqlite3_column_int64(m_stmt, col));
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            const char* text = (const char*)sqlite3_column_text(m_stmt, col);
-            if (!text) {
-                return "";
-            }
-            size_t size = sqlite3_column_bytes(m_stmt, col);
-            return std::string(text, size);
-        } else if constexpr (ColumnBlob<T>) {
-            return T(
-                reinterpret_cast<T::element_type*>(sqlite3_column_blob(m_stmt, col)),
-                static_cast<size_t>(sqlite3_column_bytes(m_stmt, col))
-            );
-        } else {
-            static_assert(ALWAYS_FALSE<T>);
-        }
+        if (!m_last_retval) return "";
+        return sqlite3_errstr(*m_last_retval);
     }
 };
 
@@ -147,9 +174,9 @@ static std::optional<int> ReadPragmaInteger(sqlite3& db, const std::string& key,
     std::string stmt_text = strprintf("PRAGMA %s", key);
     try {
         SQLiteStatement pragma_read_stmt(db, stmt_text);
-        int ret = pragma_read_stmt.Step();
-        if (ret != SQLITE_ROW) {
-            error = Untranslated(strprintf("SQLiteDatabase: Failed to fetch %s: %s", description, sqlite3_errstr(ret)));
+        SQLStatement::Status ret = pragma_read_stmt.Step();
+        if (ret == SQLStatement::Status::FAIL) {
+            error = Untranslated(strprintf("SQLiteDatabase: Failed to fetch %s: %s", description, sqlite3_errstr(*pragma_read_stmt.m_last_retval)));
             return std::nullopt;
         }
         return pragma_read_stmt.Column<int>(0);
@@ -176,7 +203,7 @@ SQLiteDatabase::SQLiteDatabase(const fs::path& dir_path, const fs::path& file_pa
 {}
 
 SQLiteDatabase::SQLiteDatabase(const fs::path& dir_path, const fs::path& file_path, const DatabaseOptions& options, int additional_flags)
-    : WalletDatabase(), m_dir_path(dir_path), m_file_path(fs::PathToString(file_path)), m_additional_flags(additional_flags), m_write_semaphore(1), m_use_unsafe_sync(options.use_unsafe_sync)
+    : WalletDatabase(), m_dir_path(dir_path), m_file_path(fs::PathToString(file_path)), m_additional_flags(additional_flags), m_use_unsafe_sync(options.use_unsafe_sync)
 {
     {
         LOCK(g_sqlite_mutex);
@@ -204,27 +231,6 @@ SQLiteDatabase::SQLiteDatabase(const fs::path& dir_path, const fs::path& file_pa
         // If open fails, cleanup this object and rethrow the exception
         Cleanup();
         throw;
-    }
-}
-
-void SQLiteBatch::MaybeSetupSQLStatement(SQLiteStatementType type)
-{
-    switch (type) {
-    case SQLiteStatementType::READ:
-        if (!m_read_stmt) m_read_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "SELECT value FROM main WHERE key = ?");
-        break;
-    case SQLiteStatementType::INSERT:
-        if (!m_insert_stmt) m_insert_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "INSERT INTO main VALUES(?, ?)");
-        break;
-    case SQLiteStatementType::OVERWRITE:
-        if (!m_overwrite_stmt) m_overwrite_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "INSERT or REPLACE into main values(?, ?)");
-        break;
-    case SQLiteStatementType::ERASE:
-        if (!m_delete_stmt) m_delete_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "DELETE FROM main WHERE key = ?");
-        break;
-    case SQLiteStatementType::ERASE_PREFIX:
-        if (!m_delete_prefix_stmt) m_delete_prefix_stmt = std::make_unique<SQLiteStatement>(*m_database.m_db, "DELETE FROM main WHERE instr(key, ?) = 1");
-        break;
     }
 }
 
@@ -274,15 +280,15 @@ bool SQLiteDatabase::Verify(bilingual_str& error)
     try {
         SQLiteStatement integrity_check_stmt(*m_db, "PRAGMA integrity_check");
         while (true) {
-            int ret = integrity_check_stmt.Step();
-            if (ret == SQLITE_DONE) {
+            SQLStatement::Status ret = integrity_check_stmt.Step();
+            if (ret == SQLStatement::Status::DONE) {
                 break;
             }
-            if (ret != SQLITE_ROW) {
-                error = strprintf(_("SQLiteDatabase: Failed to execute statement to verify database: %s"), sqlite3_errstr(ret));
+            if (ret == SQLStatement::Status::FAIL) {
+                error = strprintf(_("SQLiteDatabase: Failed to execute statement to verify database: %s"), sqlite3_errstr(*integrity_check_stmt.m_last_retval));
                 break;
             }
-            std::string str_msg(integrity_check_stmt.Column<std::string>(0));
+            std::string str_msg(*integrity_check_stmt.Column<std::string>(0));
             if (str_msg == "ok") {
                 continue;
             }
@@ -360,34 +366,30 @@ void SQLiteDatabase::Open(int additional_flags)
         SetPragma(m_db, "synchronous", "OFF", "Failed to set synchronous mode to OFF");
     }
 
-    // Make the table for our key-value pairs
-    // First check that the main table exists
-    SQLiteStatement check_main_stmt(*m_db, "SELECT name FROM sqlite_master WHERE type='table' AND name='main'");
-    ret = check_main_stmt.Step();
-    bool table_exists;
-    if (ret == SQLITE_DONE) {
-        table_exists = false;
-    } else if (ret == SQLITE_ROW) {
-        table_exists = true;
-    } else {
-        throw std::runtime_error(strprintf("SQLiteDatabase: Failed to execute statement to check main table existence: %s", sqlite3_errstr(ret)));
+    // Check or set application ID to network magic
+    bilingual_str error;
+    auto app_id_res = ReadPragmaInteger(*m_db, "application_id", "the application id", error);
+    uint32_t net_magic = ReadBE32(Params().MessageStart().data());
+    if (!app_id_res.has_value()) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Unable to read application id: %s", error.original));
+    }
+    uint32_t app_id = static_cast<uint32_t>(app_id_res.value());
+    if (app_id == 0) {
+        SetPragma(m_db, "application_id", strprintf("%d", static_cast<int32_t>(net_magic)),
+                  "Failed to set the application id");
+    } else if (app_id != net_magic) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Unexpected application id. Expected %u, got %u", net_magic, app_id));
     }
 
-    // Do the db setup things because the table doesn't exist only when we are creating a new wallet
-    if (!table_exists) {
-        ret = sqlite3_exec(m_db, "CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)", nullptr, nullptr, nullptr);
-        if (ret != SQLITE_OK) {
-            throw std::runtime_error(strprintf("SQLiteDatabase: Failed to create new database: %s", sqlite3_errstr(ret)));
-        }
-
-        // Set the application id
-        uint32_t app_id = ReadBE32(Params().MessageStart().data());
-        SetPragma(m_db, "application_id", strprintf("%d", static_cast<int32_t>(app_id)),
-                  "Failed to set the application id");
-
-        // Set the user version
-        SetPragma(m_db, "user_version", strprintf("%d", WALLET_SCHEMA_VERSION),
-                  "Failed to set the wallet schema version");
+    // Check or set our schema version
+    auto schema_res = ReadPragmaInteger(*m_db, "user_version", "sqlite wallet schema version", error);
+    if (!schema_res.has_value()) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Unable to read schema version: %s", error.original));
+    }
+    int32_t user_ver = schema_res.value();
+    // Schema default value is 0, no need for us to explicitly set it
+    if (user_ver != WALLET_SCHEMA_VERSION) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Unknown sqlite wallet schema version %d. Only version %d is supported", user_ver, WALLET_SCHEMA_VERSION));
     }
 }
 
@@ -440,280 +442,25 @@ bool SQLiteDatabase::HasActiveTxn()
     return m_db && sqlite3_get_autocommit(m_db) == 0;
 }
 
-int SQliteExecHandler::Exec(SQLiteDatabase& database, const std::string& statement)
+bool SQLiteDatabase::HasTable(const std::string& name)
 {
-    return sqlite3_exec(database.m_db, statement.data(), nullptr, nullptr, nullptr);
-}
-
-std::unique_ptr<DatabaseBatch> SQLiteDatabase::MakeBatch()
-{
-    // We ignore flush_on_close because we don't do manual flushing for SQLite
-    return std::make_unique<SQLiteBatch>(*this);
-}
-
-SQLiteBatch::SQLiteBatch(SQLiteDatabase& database)
-    : m_database(database)
-{
-    // Make sure we have a db handle
-    assert(m_database.m_db);
-}
-
-SQLiteBatch::~SQLiteBatch()
-{
-    Close();
-}
-
-void SQLiteBatch::Close()
-{
-    bool force_conn_refresh = false;
-
-    // If we began a transaction, and it wasn't committed, abort the transaction in progress
-    if (m_txn) {
-        if (TxnAbort()) {
-            LogWarning("SQLiteBatch: Batch closed unexpectedly without the transaction being explicitly committed or aborted");
-        } else {
-            // If transaction cannot be aborted, it means there is a bug or there has been data corruption. Try to recover in this case
-            // by closing and reopening the database. Closing the database should also ensure that any changes made since the transaction
-            // was opened will be rolled back and future transactions can succeed without committing old data.
-            force_conn_refresh = true;
-            LogWarning("SQLiteBatch: Batch closed and failed to abort transaction, resetting db connection..");
-        }
+    std::unique_ptr<SQLStatement> stmt = MakeStatement("SELECT name FROM sqlite_master WHERE type='table' AND name=?");
+    if (!stmt->Bind(1, name, "table name")) {
+        throw std::runtime_error(strprintf("SQLiteDatabase: Failed to bind statement for checking table existince: %s", stmt->GetLastErrorMessage()));
     }
-
-    // Free all of the prepared statements
-    m_read_stmt.reset();
-    m_insert_stmt.reset();
-    m_overwrite_stmt.reset();
-    m_delete_stmt.reset();
-    m_delete_prefix_stmt.reset();
-
-    if (force_conn_refresh) {
-        if (m_database.m_additional_flags & SQLITE_OPEN_MEMORY) {
-            throw std::runtime_error("SQLiteDatabase: Cannot recover in-memory database connection");
-        }
-        m_database.Close();
-        try {
-            m_database.Open();
-            // If TxnAbort failed and we refreshed the connection, the semaphore was not released, so release it here to avoid deadlocks on future writes.
-            m_database.m_write_semaphore.release();
-        } catch (const std::runtime_error&) {
-            // If open fails, cleanup this object and rethrow the exception
-            m_database.Close();
-            throw;
-        }
-    }
-}
-
-bool SQLiteBatch::ReadKey(DataStream&& key, DataStream& value)
-{
-    if (!m_database.m_db) return false;
-    MaybeSetupSQLStatement(SQLiteStatementType::READ);
-
-    // Bind: leftmost parameter in statement is index 1
-    if (!m_read_stmt->Bind(1, key, "key")) return false;
-    int res = m_read_stmt->Step();
-    if (res != SQLITE_ROW) {
-        if (res != SQLITE_DONE) {
-            // SQLITE_DONE means "not found", don't log an error in that case.
-            LogWarning("Unable to execute read statement: %s", sqlite3_errstr(res));
-        }
-        m_read_stmt->Reset();
+    SQLStatement::Status check_ret = stmt->Step();
+    if (check_ret == SQLStatement::Status::DONE) {
         return false;
-    }
-    // Leftmost column in result is index 0
-    value.clear();
-    value.write(m_read_stmt->Column<std::span<const std::byte>>(0));
-
-    m_read_stmt->Reset();
-    return true;
-}
-
-bool SQLiteBatch::ExecStatement(SQLiteStatement* stmt)
-{
-    if (!m_database.m_db) return false;
-    assert(stmt);
-
-    // Acquire semaphore if not previously acquired when creating a transaction.
-    if (!m_txn) m_database.m_write_semaphore.acquire();
-
-    // Execute
-    int res = stmt->Step();
-    stmt->Reset();
-    if (res != SQLITE_DONE) {
-        LogError("Unable to execute statement: %s\n", sqlite3_errstr(res));
-    }
-
-    if (!m_txn) m_database.m_write_semaphore.release();
-
-    return res == SQLITE_DONE;
-}
-
-bool SQLiteBatch::WriteKey(DataStream&& key, DataStream&& value, bool overwrite)
-{
-    if (!m_database.m_db) return false;
-
-    SQLiteStatement* stmt;
-    if (overwrite) {
-        MaybeSetupSQLStatement(SQLiteStatementType::OVERWRITE);
-        stmt = m_overwrite_stmt.get();
+    } else if (check_ret == SQLStatement::Status::MORE) {
+        return true;
     } else {
-        MaybeSetupSQLStatement(SQLiteStatementType::INSERT);
-        stmt = m_insert_stmt.get();
-    }
-
-    // Bind: leftmost parameter in statement is index 1
-    // Insert index 1 is key, 2 is value
-    if (!stmt->Bind(1, key, "key")) return false;
-    if (!stmt->Bind(2, value, "value")) return false;
-    return ExecStatement(stmt);
-}
-
-bool SQLiteBatch::EraseKey(DataStream&& key)
-{
-    if (!m_database.m_db) return false;
-    MaybeSetupSQLStatement(SQLiteStatementType::ERASE);
-
-    // Bind: leftmost parameter in statement is index 1
-    if (!m_delete_stmt->Bind(1, key, "key")) return false;
-    return ExecStatement(m_delete_stmt.get());
-}
-
-bool SQLiteBatch::ErasePrefix(std::span<const std::byte> prefix)
-{
-    if (!m_database.m_db) return false;
-    MaybeSetupSQLStatement(SQLiteStatementType::ERASE_PREFIX);
-
-    // Bind: leftmost parameter in statement is index 1
-    if (!m_delete_prefix_stmt->Bind(1, prefix, "key")) return false;
-    return ExecStatement(m_delete_prefix_stmt.get());
-}
-
-bool SQLiteBatch::HasKey(DataStream&& key)
-{
-    if (!m_database.m_db) return false;
-    MaybeSetupSQLStatement(SQLiteStatementType::READ);
-
-    // Bind: leftmost parameter in statement is index 1
-    if (!m_read_stmt->Bind(1, key, "key")) return false;
-    int res = m_read_stmt->Step();
-    m_read_stmt->Reset();
-    return res == SQLITE_ROW;
-}
-
-DatabaseCursor::Status SQLiteCursor::Next(DataStream& key, DataStream& value)
-{
-    int res = m_cursor_stmt->Step();
-    if (res == SQLITE_DONE) {
-        return Status::DONE;
-    }
-    if (res != SQLITE_ROW) {
-        LogWarning("Unable to execute cursor step: %s", sqlite3_errstr(res));
-        return Status::FAIL;
-    }
-
-    key.clear();
-    value.clear();
-
-    // Leftmost column in result is index 0
-    key.write(m_cursor_stmt->Column<std::span<const std::byte>>(0));
-    value.write(m_cursor_stmt->Column<std::span<const std::byte>>(1));
-    return Status::MORE;
-}
-
-SQLiteCursor::SQLiteCursor(sqlite3& db, const std::string& stmt_text)
-    : m_cursor_stmt{std::make_unique<SQLiteStatement>(db, stmt_text)}
-{}
-
-SQLiteCursor::SQLiteCursor(sqlite3& db, const std::string& stmt_text, std::vector<std::byte> start_range, std::vector<std::byte> end_range)
-    : m_cursor_stmt{std::make_unique<SQLiteStatement>(db, stmt_text)},
-    m_prefix_range_start(std::move(start_range)),
-    m_prefix_range_end(std::move(end_range))
-{
-    if (!m_cursor_stmt->Bind(1, m_prefix_range_start, "prefix_start")) {
-        throw std::runtime_error("Unable to bind prefix start to prefix cursor");
-    }
-    if (!m_prefix_range_end.empty() && !m_cursor_stmt->Bind(2, m_prefix_range_end, "prefix_end")) {
-        throw std::runtime_error("Unable to bind prefix end to prefix cursor");
+        throw std::runtime_error(strprintf("SQLiteDatabase: Failed to execute statement to check main table existence: %s", stmt->GetLastErrorMessage()));
     }
 }
 
-SQLiteCursor::~SQLiteCursor() = default;
-
-std::unique_ptr<DatabaseCursor> SQLiteBatch::GetNewCursor()
+std::unique_ptr<SQLStatement> SQLiteDatabase::MakeStatement(const std::string& text)
 {
-    if (!m_database.m_db) return nullptr;
-    return std::make_unique<SQLiteCursor>(*m_database.m_db, "SELECT key, value FROM main");
-}
-
-std::unique_ptr<DatabaseCursor> SQLiteBatch::GetNewPrefixCursor(std::span<const std::byte> prefix)
-{
-    if (!m_database.m_db) return nullptr;
-
-    // To get just the records we want, the SQL statement does a comparison of the binary data
-    // where the data must be greater than or equal to the prefix, and less than
-    // the prefix incremented by one (when interpreted as an integer)
-    std::vector<std::byte> start_range(prefix.begin(), prefix.end());
-    std::vector<std::byte> end_range(prefix.begin(), prefix.end());
-    auto it = end_range.rbegin();
-    for (; it != end_range.rend(); ++it) {
-        if (*it == std::byte(std::numeric_limits<unsigned char>::max())) {
-            *it = std::byte(0);
-            continue;
-        }
-        *it = std::byte(std::to_integer<unsigned char>(*it) + 1);
-        break;
-    }
-    if (it == end_range.rend()) {
-        // If the prefix is all 0xff bytes, clear end_range as we won't need it
-        end_range.clear();
-    }
-
-    const char* stmt_text = end_range.empty() ? "SELECT key, value FROM main WHERE key >= ?" :
-                            "SELECT key, value FROM main WHERE key >= ? AND key < ?";
-    return std::make_unique<SQLiteCursor>(*m_database.m_db, stmt_text, start_range, end_range);
-}
-
-bool SQLiteBatch::TxnBegin()
-{
-    if (!m_database.m_db || m_txn) return false;
-    m_database.m_write_semaphore.acquire();
-    Assert(!m_database.HasActiveTxn());
-    int res = Assert(m_exec_handler)->Exec(m_database, "BEGIN TRANSACTION");
-    if (res != SQLITE_OK) {
-        LogWarning("SQLiteBatch: Failed to begin the transaction");
-        m_database.m_write_semaphore.release();
-    } else {
-        m_txn = true;
-    }
-    return res == SQLITE_OK;
-}
-
-bool SQLiteBatch::TxnCommit()
-{
-    if (!m_database.m_db || !m_txn) return false;
-    Assert(m_database.HasActiveTxn());
-    int res = Assert(m_exec_handler)->Exec(m_database, "COMMIT TRANSACTION");
-    if (res != SQLITE_OK) {
-        LogWarning("SQLiteBatch: Failed to commit the transaction");
-    } else {
-        m_txn = false;
-        m_database.m_write_semaphore.release();
-    }
-    return res == SQLITE_OK;
-}
-
-bool SQLiteBatch::TxnAbort()
-{
-    if (!m_database.m_db || !m_txn) return false;
-    Assert(m_database.HasActiveTxn());
-    int res = Assert(m_exec_handler)->Exec(m_database, "ROLLBACK TRANSACTION");
-    if (res != SQLITE_OK) {
-        LogWarning("SQLiteBatch: Failed to abort the transaction");
-    } else {
-        m_txn = false;
-        m_database.m_write_semaphore.release();
-    }
-    return res == SQLITE_OK;
+    return std::make_unique<SQLiteStatement>(*m_db, text);
 }
 
 std::unique_ptr<SQLiteDatabase> MakeSQLiteDatabase(const fs::path& path, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error)
