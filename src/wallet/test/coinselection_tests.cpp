@@ -238,7 +238,26 @@ BOOST_AUTO_TEST_CASE(bnb_exhaustion_with_solution_test)
     BOOST_CHECK_MESSAGE(result, "Falsy result in BnB-Success: Exhaust with early solution");
     BOOST_CHECK(result->GetSelectedEffectiveValue() > selection_target + 28);
     BOOST_CHECK_EQUAL(result->GetInputSet().size(), 8U);
-    BOOST_CHECK_EQUAL(result->GetSelectionsEvaluated(), 100'000U);
+    BOOST_CHECK_EQUAL(result->GetSelectionsEvaluated(), TOTAL_TRIES);
+    BOOST_CHECK(!result->GetAlgoCompleted());
+}
+
+BOOST_AUTO_TEST_CASE(coin_grinder_exhaustion_with_solution_test)
+{
+    std::vector<OutputGroup> utxo_pool;
+    utxo_pool.reserve(20);
+
+    CAmount selection_target{10 * COIN};
+    // CoinGrinder must report that the algorithm did not complete once the search is pushed into the attempt
+    // limit before exhausting the search space, even though it finds a solution
+    for (size_t i = 0; i < 20; ++i) {
+        utxo_pool.push_back(MakeCoin(COIN + i, /*is_eff_value=*/true, default_cs_params));
+    }
+
+    const auto result{CoinGrinder(utxo_pool, selection_target, /*change_target=*/0, MAX_STANDARD_TX_WEIGHT)};
+    BOOST_REQUIRE_MESSAGE(result, "Falsy result in CoinGrinder-Success: Exhaust with early solution");
+    BOOST_CHECK(result->GetSelectedEffectiveValue() >= selection_target);
+    BOOST_CHECK_EQUAL(result->GetSelectionsEvaluated(), TOTAL_TRIES);
     BOOST_CHECK(!result->GetAlgoCompleted());
 }
 
