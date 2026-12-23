@@ -962,6 +962,48 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
             BOOST_REQUIRE(!mining->checkBlock(block, {.check_pow = true}, reason, debug));
             BOOST_REQUIRE_EQUAL(reason, "high-hash");
             BOOST_REQUIRE_EQUAL(debug, "proof of work failed");
+
+            // Check the same candidate via BlockTemplate::checkSolution() and
+            // verify that it does not mutate the template's block.
+            const CBlock template_before{block_template->getBlock()};
+
+            reason = "stale reason";
+            debug = "stale debug";
+            BOOST_REQUIRE(!block_template->checkSolution(block.nVersion, block.nTime, block.nNonce, nullptr, {.check_pow = false}, reason, debug));
+            BOOST_REQUIRE_EQUAL(reason, "");
+            BOOST_REQUIRE_EQUAL(debug, "");
+
+            reason = "stale reason";
+            debug = "stale debug";
+            BOOST_REQUIRE(block_template->checkSolution(block.nVersion, block.nTime, block.nNonce, block.vtx[0], {.check_pow = false}, reason, debug));
+            BOOST_REQUIRE_EQUAL(reason, "");
+            BOOST_REQUIRE_EQUAL(debug, "");
+
+            BOOST_REQUIRE(block_template->checkSolution(block.nVersion, block.nTime, block.nNonce, block.vtx[0], {.check_merkle_root = false, .check_pow = false}, reason, debug));
+            BOOST_REQUIRE_EQUAL(reason, "");
+            BOOST_REQUIRE_EQUAL(debug, "");
+
+            BOOST_REQUIRE(!block_template->checkSolution(block.nVersion, block.nTime, block.nNonce, block.vtx[0], {.check_pow = true}, reason, debug));
+            BOOST_REQUIRE_EQUAL(reason, "high-hash");
+            BOOST_REQUIRE_EQUAL(debug, "proof of work failed");
+
+            CMutableTransaction bad_coinbase{*block.vtx[0]};
+            bad_coinbase.vout[0].nValue += 1;
+            BOOST_REQUIRE(!block_template->checkSolution(block.nVersion, block.nTime, block.nNonce, MakeTransactionRef(bad_coinbase), {.check_pow = false}, reason, debug));
+            BOOST_REQUIRE_EQUAL(reason, "bad-cb-amount");
+            BOOST_REQUIRE(debug.starts_with("coinbase pays too much"));
+
+            // A subsequent valid check clears reason and debug.
+            BOOST_REQUIRE(block_template->checkSolution(block.nVersion, block.nTime, block.nNonce, block.vtx[0], {.check_pow = false}, reason, debug));
+            BOOST_REQUIRE_EQUAL(reason, "");
+            BOOST_REQUIRE_EQUAL(debug, "");
+
+            const CBlock template_after{block_template->getBlock()};
+            BOOST_REQUIRE_EQUAL(template_before.nVersion, template_after.nVersion);
+            BOOST_REQUIRE_EQUAL(template_before.nTime, template_after.nTime);
+            BOOST_REQUIRE_EQUAL(template_before.nNonce, template_after.nNonce);
+            BOOST_REQUIRE_EQUAL(template_before.hashMerkleRoot, template_after.hashMerkleRoot);
+            BOOST_REQUIRE_EQUAL(template_before.vtx[0]->GetHash(), template_after.vtx[0]->GetHash());
         }
     }
 
