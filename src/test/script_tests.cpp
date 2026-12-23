@@ -1279,17 +1279,19 @@ SignatureData CombineSignatures(const CTxOut& txout, const CMutableTransaction& 
 
 // Test ProduceSignature's ability to combine signatures.
 struct CombineSigsTest : ScriptTest {
-    FillableSigningProvider keystore;
+    FlatSigningProvider keystore;
     std::vector<CKey> keys;
     std::vector<CPubKey> pubkeys;
 
     CombineSigsTest()
     {
-        for (int i = 0; i < 3; ++i) {
-            CKey key = GenerateRandomKey(/*compressed=*/i % 2 == 1);
+        for (int i = 0; i < 3; i++)
+        {
+            CKey key = GenerateRandomKey(/*compressed=*/i%2 == 1);
             keys.push_back(key);
             pubkeys.push_back(key.GetPubKey());
-            BOOST_CHECK(keystore.AddKey(key));
+            BOOST_CHECK(keystore.keys.emplace(key.GetPubKey().GetID(), key).second);
+            BOOST_CHECK(keystore.pubkeys.emplace(key.GetPubKey().GetID(), key.GetPubKey()).second);
         }
     }
 };
@@ -1322,7 +1324,7 @@ BOOST_FIXTURE_TEST_CASE(script_combineSigs_p2pkh, CombineSigsTest)
 BOOST_FIXTURE_TEST_CASE(script_combineSigs_p2sh, CombineSigsTest)
 {
     CScript pkSingle; pkSingle << ToByteVector(keys[0].GetPubKey()) << OP_CHECKSIG;
-    BOOST_CHECK(keystore.AddCScript(pkSingle));
+    BOOST_CHECK(keystore.scripts.emplace(CScriptID(pkSingle), pkSingle).second);
     const CTransaction txFrom{BuildCreditingTransaction(GetScriptForDestination(ScriptHash(pkSingle)))};
     CMutableTransaction txTo{BuildSpendingTransaction(CScript{}, CScriptWitness{}, txFrom)};
 
@@ -1345,7 +1347,7 @@ BOOST_FIXTURE_TEST_CASE(script_combineSigs_p2sh, CombineSigsTest)
 BOOST_FIXTURE_TEST_CASE(script_combineSigs_multisig, CombineSigsTest)
 {
     const CScript scriptPubKey{GetScriptForMultisig(2, pubkeys)};
-    BOOST_CHECK(keystore.AddCScript(scriptPubKey));
+    BOOST_CHECK(keystore.scripts.emplace(CScriptID(scriptPubKey), scriptPubKey).second);
     const CTransaction txFrom{BuildCreditingTransaction(scriptPubKey)};
     CMutableTransaction txTo{BuildSpendingTransaction(CScript{}, CScriptWitness{}, txFrom)};
 
@@ -1413,7 +1415,7 @@ BOOST_FIXTURE_TEST_CASE(script_combineSigs_multisig, CombineSigsTest)
  */
 BOOST_AUTO_TEST_CASE(sign_invalid_miniscript)
 {
-    FillableSigningProvider keystore;
+    FlatSigningProvider keystore;
     SignatureData sig_data;
     CMutableTransaction prev, curr;
 
@@ -1434,7 +1436,7 @@ BOOST_AUTO_TEST_CASE(sign_invalid_miniscript)
 /* P2A input should be considered signed. */
 BOOST_AUTO_TEST_CASE(sign_paytoanchor)
 {
-    FillableSigningProvider keystore;
+    FlatSigningProvider keystore;
     SignatureData sig_data;
     CMutableTransaction prev, curr;
     prev.vout.emplace_back(0, GetScriptForDestination(PayToAnchor{}));
