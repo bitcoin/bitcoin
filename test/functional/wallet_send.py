@@ -4,6 +4,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the send RPC command."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from decimal import Decimal, getcontext
 from itertools import product
 
@@ -557,6 +559,40 @@ class WalletSendTest(BitcoinTestFramework):
         self.test_weight_limits()
 
         self.test_maxfeerate()
+
+        self.test_parallel_send()
+
+    def test_parallel_send(self):
+        self.log.info("Parallel send calls do not select the same coin")
+        self.restart_node(0)
+        self.connect_nodes(0, 1)
+        self.nodes[1].createwallet("test_parallel_send")
+        wallet = self.nodes[1].get_wallet_rpc("test_parallel_send")
+        # Fund the wallet with a single coin, so every call must spend the
+        # change output of the previous one.
+        self.nodes[0].sendtoaddress(wallet.getnewaddress(), 10)
+        self.generate(self.nodes[0], 1)
+        self.sync_all()
+        assert_equal(len(wallet.listunspent()), 1)
+
+        dest = self.nodes[0].getnewaddress()
+        rpcs = [self.nodes[1].create_new_rpc_connection(mode="AUTHPROXY") / "wallet/test_parallel_send" for _ in range(5)]
+        barrier = Barrier(len(rpcs))
+
+        def send(rpc):
+            barrier.wait()
+            return rpc.send(outputs={dest: 1})
+
+        with ThreadPoolExecutor(max_workers=len(rpcs)) as threads:
+            results = list(threads.map(send, rpcs))
+        assert all(res["complete"] for res in results)
+        assert_equal(len({res["txid"] for res in results}), len(results))
+
+        self.sync_mempools()
+        self.generate(self.nodes[0], 1)
+        self.sync_all()
+        assert_equal(self.nodes[0].getreceivedbyaddress(dest), Decimal(5))
+        self.nodes[1].unloadwallet("test_parallel_send")
 
     def test_weight_limits(self):
         self.log.info("Test weight limits")

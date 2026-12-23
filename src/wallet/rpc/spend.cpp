@@ -494,9 +494,8 @@ CreatedTransactionResult FundTransaction(CWallet& wallet, const CMutableTransact
     // We want to make sure tx.vout is not used now that we are passing outputs as a vector of recipients.
     // This sets us up to remove tx completely in a future PR in favor of passing the inputs directly.
     CHECK_NONFATAL(tx.vout.empty());
-    // Make sure the results are valid at least up to the most recent block
-    // the user could have gotten from another RPC command prior to now
-    wallet.BlockUntilSyncedToCurrentChain();
+    // Callers must call wallet.BlockUntilSyncedToCurrentChain() before this,
+    // without holding cs_wallet.
 
     std::optional<unsigned int> change_position;
     bool lockUnspents = false;
@@ -822,6 +821,10 @@ RPCMethod fundrawtransaction()
 {
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
+
+    // Make sure the results are valid at least up to the most recent block
+    // the user could have gotten from another RPC command prior to now
+    pwallet->BlockUntilSyncedToCurrentChain();
 
     // parse hex string from parameter
     CMutableTransaction tx;
@@ -1303,6 +1306,10 @@ RPCMethod send()
             // Clear tx.vout since it is not meant to be used now that we are passing outputs directly.
             // This sets us up for a future PR to completely remove tx from the function signature in favor of passing inputs directly
             rawTx.vout.clear();
+            // Hold cs_wallet until the transaction is committed, so parallel
+            // calls cannot select the same coins.
+            pwallet->BlockUntilSyncedToCurrentChain();
+            LOCK(pwallet->cs_wallet);
             auto txr = FundTransaction(*pwallet, rawTx, recipients, options, coin_control, /*override_min_fee=*/false);
 
             CMutableTransaction tx = CMutableTransaction(*txr.tx);
