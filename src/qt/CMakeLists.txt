@@ -69,6 +69,8 @@ unset(warn_flags)
 add_library(bitcoinqt STATIC EXCLUDE_FROM_ALL
   bantablemodel.cpp
   bantablemodel.h
+  biometricauth.mm
+  biometricauth.h
   bitcoin.cpp
   bitcoin.h
   bitcoinaddressvalidator.cpp
@@ -154,6 +156,8 @@ target_link_libraries(bitcoinqt
     $<TARGET_NAME_IF_EXISTS:QRencode::QRencode>
     $<$<PLATFORM_ID:Darwin>:-framework\ AppKit>
     $<$<BOOL:${MSVC}>:shlwapi>
+    $<$<PLATFORM_ID:Darwin>:-framework\ LocalAuthentication>
+    $<$<PLATFORM_ID:Darwin>:-framework\ Foundation>
 )
 
 if(ENABLE_WALLET)

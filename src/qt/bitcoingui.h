@@ -23,6 +23,7 @@
 
 #ifdef Q_OS_MACOS
 #include <qt/macos_appnap.h>
+#include <qt/biometricauth.h>
 #endif
 
 #include <memory>
@@ -106,6 +107,7 @@ public:
 protected:
     void changeEvent(QEvent *e) override;
     void closeEvent(QCloseEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
@@ -182,6 +184,10 @@ private:
 
 #ifdef Q_OS_MACOS
     CAppNapInhibitor* m_app_nap_inhibitor = nullptr;
+    bool m_authenticating = false;
+    bool m_authRequired = true;   // start locked
+    void enforceBiometricLock();
+    void setMenusLocked(bool locked);
 #endif
 
     /** Keep track of previous number of blocks, to detect progress */

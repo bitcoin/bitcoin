@@ -644,6 +644,10 @@ void BitcoinGUI::createMenuBar()
     help->addSeparator();
     help->addAction(aboutAction);
     help->addAction(aboutQtAction);
+
+#ifdef Q_OS_MACOS
+    setMenusLocked(true); //lock until authenticated
+#endif
 }
 
 void BitcoinGUI::createToolBars()
@@ -945,6 +949,11 @@ void BitcoinGUI::createTrayIconMenu()
     MacDockIconHandler* dockIconHandler = MacDockIconHandler::instance();
     connect(dockIconHandler, &MacDockIconHandler::dockIconClicked, [this] {
         if (m_node.shutdownRequested()) return; // nothing to show, node is shutting down.
+
+        if (m_authRequired) {
+            enforceBiometricLock(); // will hide again on cancel auth
+            return;
+        }
         show();
         activateWindow();
     });
@@ -1337,6 +1346,83 @@ void BitcoinGUI::message(const QString& title, QString message, unsigned int sty
     }
 }
 
+void BitcoinGUI::setMenusLocked(bool locked)
+{
+#ifdef Q_OS_MACOS
+    // File, Settings, Window menus
+    for (QAction *a : menuBar()->actions()) {
+        const QString text = a->text();
+        if (text.contains(tr("File"), Qt::CaseInsensitive) ||
+            text.contains(tr("Settings"), Qt::CaseInsensitive) ||
+            text.contains(tr("Window"), Qt::CaseInsensitive)) {
+            a->setEnabled(!locked);
+        }
+    }
+
+    // Preferences (lives in the application menu on macOS because of its menu role)
+    if (optionsAction)
+        optionsAction->setEnabled(!locked);
+#endif
+}
+
+#ifdef Q_OS_MACOS
+void BitcoinGUI::enforceBiometricLock()
+{
+    if (m_authenticating || !m_authRequired)
+        return;
+
+    m_authenticating = true;
+
+    setMenusLocked(true);
+
+    setWindowOpacity(0.0);
+    hide();
+
+    BiometricAuth auth;
+    auth.biometric_authenticated = false;
+
+    QEventLoop loop;
+
+    QObject::connect(&auth, &BiometricAuth::authenticationSucceeded, [&]() {
+        auth.biometric_authenticated = true;
+        loop.quit();
+    });
+    QObject::connect(&auth, &BiometricAuth::authenticationFailed, [&](const QString&) {
+        loop.quit();
+    });
+    QObject::connect(&auth, &BiometricAuth::authenticationCanceled, [&]() {
+        loop.quit();
+    });
+
+    auth.authenticate("Authenticate to unlock Bitcoin Core App.");
+    loop.exec();
+
+    if (auth.biometric_authenticated) {
+        m_authRequired = false;
+        setMenusLocked(false);
+        setWindowOpacity(1.0);
+        showNormal();
+        raise();
+        activateWindow();
+    } else {
+        m_authRequired = true;
+        setMenusLocked(true);
+        setWindowOpacity(1.0);
+        hide();
+
+        // Catch any show that was already queued by the Dock or window manager
+        QTimer::singleShot(0, this, [this]() {
+            if (m_authRequired) hide();
+        });
+        QTimer::singleShot(100, this, [this]() {
+            if (m_authRequired) hide();
+        });
+    }
+
+    m_authenticating = false;
+}
+#endif
+
 void BitcoinGUI::changeEvent(QEvent *e)
 {
     if (e->type() == QEvent::PaletteChange) {
@@ -1367,6 +1453,20 @@ void BitcoinGUI::changeEvent(QEvent *e)
         }
     }
 #endif
+
+#ifdef Q_OS_MACOS
+    if (e->type() == QEvent::WindowStateChange) {
+        QTimer::singleShot(0, this, [this]() {
+            if (isMinimized()) {
+                m_authRequired = true;
+                setMenusLocked(true);
+            }
+            
+            if (!isMinimized() && !isHidden() && m_authRequired)
+                enforceBiometricLock();
+        });
+    }
+#endif
 }
 
 void BitcoinGUI::closeEvent(QCloseEvent *event)
@@ -1392,9 +1492,25 @@ void BitcoinGUI::closeEvent(QCloseEvent *event)
 #endif
 }
 
+void BitcoinGUI::hideEvent(QHideEvent *event)
+{
+    QMainWindow::hideEvent(event);
+#ifdef Q_OS_MACOS
+    m_authRequired = true;
+    setMenusLocked(true);
+#endif
+}
+
 void BitcoinGUI::showEvent(QShowEvent *event)
 {
     // enable the debug window when the main window shows up
+    QMainWindow::showEvent(event);
+
+#ifdef Q_OS_MACOS
+    if (m_authRequired)
+        enforceBiometricLock();
+#endif
+
     openRPCConsoleAction->setEnabled(true);
     aboutAction->setEnabled(true);
     optionsAction->setEnabled(true);
