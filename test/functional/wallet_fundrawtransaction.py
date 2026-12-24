@@ -18,6 +18,11 @@ from test_framework.messages import (
     CTxOut,
     MAX_MONEY,
 )
+from test_framework.script_util import (
+    keys_to_multisig_script,
+    script_to_p2sh_script,
+    script_to_p2wsh_script,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_not_equal,
@@ -155,6 +160,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.test_transaction_too_large()
         self.test_include_unsafe()
         self.test_external_inputs()
+        self.test_external_multisig_invalid_pubkey()
         self.test_22670()
         self.test_feerate_rounding()
         self.test_input_confs_control()
@@ -1143,6 +1149,53 @@ class RawTransactionsTest(BitcoinTestFramework):
         funded_tx = wallet.fundrawtransaction(raw_tx, input_weights=[{"txid": ext_utxo["txid"], "vout": ext_utxo["vout"], "weight": 65539}], fee_rate=2)
 
         self.nodes[2].unloadwallet("extfund")
+
+    def test_external_multisig_invalid_pubkey(self):
+        self.log.info("Test funding with external multisig inputs that have a pubkey not on the curve")
+        node = self.nodes[0]
+        privkey, pubkey = generate_keypair(wif=True)
+        not_on_curve = bytes.fromhex("02" + "00" * 31 + "05")  # x = 5 is not on the curve
+        multisig = keys_to_multisig_script([pubkey, not_on_curve], k=1)
+
+        node.createwallet("invalid_pubkey_watchonly", disable_private_keys=True)
+        watchonly = node.get_wallet_rpc("invalid_pubkey_watchonly")
+        wallet = node.get_wallet_rpc(self.default_wallet_name)
+
+        # The satisfaction is a dummy element and a signature of up to 72 bytes, followed by the script if it is not bare
+        sat_size = 1 + 1 + 72
+        script_size = 1 + len(multisig)
+        for spk, prev_script, weight in [
+            (multisig, {}, (41 + sat_size) * 4),
+            (script_to_p2sh_script(multisig), {"redeemScript": multisig.hex()}, (41 + sat_size + 1 + script_size) * 4),
+            (script_to_p2wsh_script(multisig), {"witnessScript": multisig.hex()}, 41 * 4 + 1 + sat_size + script_size),
+        ]:
+            res = watchonly.importdescriptors([{"desc": descsum_create(f"raw({spk.hex()})"), "timestamp": "now"}])
+            assert_equal(res[0]["success"], True)
+
+            tx = CTransaction()
+            tx.vout = [CTxOut(COIN, spk)]
+            # Bare multisig outputs have a high sigop count, which increases the virtual size used by the mempool
+            funded_tx = wallet.fundrawtransaction(tx.serialize_without_witness().hex(), changePosition=1, fee_rate=10, iswitness=False)
+            txid = node.sendrawtransaction(wallet.signrawtransactionwithwallet(funded_tx["hex"])["hex"])
+            self.generate(node, 1)
+            outpoint = {"txid": txid, "vout": 0}
+
+            utxo = next(utxo for utxo in watchonly.listunspent() if utxo["txid"] == txid)
+            assert_equal(utxo["solvable"], False)
+
+            # The input size cannot be estimated, even if the script is known
+            raw_tx = wallet.createrawtransaction([outpoint], [{wallet.getnewaddress(): 2}])
+            assert_raises_rpc_error(-4, "Not solvable pre-selected input", wallet.fundrawtransaction, raw_tx, solving_data={"scripts": [multisig.hex()]})
+
+            # The output can still be spent with the valid key if the weight is provided
+            funded_tx = wallet.fundrawtransaction(raw_tx, input_weights=[outpoint | {"weight": weight}], fee_rate=self.fee_rate_sats_per_vb)
+            signed_tx = wallet.signrawtransactionwithwallet(funded_tx["hex"])
+            prevtx = outpoint | prev_script | {"scriptPubKey": spk.hex(), "amount": 1}
+            signed_tx = node.signrawtransactionwithkey(signed_tx["hex"], [privkey], [prevtx])
+            assert_equal(signed_tx["complete"], True)
+            assert_equal(node.testmempoolaccept([signed_tx["hex"]])[0]["allowed"], True)
+
+        node.unloadwallet("invalid_pubkey_watchonly")
 
     def test_add_inputs_default_value(self):
         self.log.info("Test 'add_inputs' default value")

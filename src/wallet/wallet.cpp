@@ -78,6 +78,7 @@
 #include <condition_variable>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -3307,6 +3308,15 @@ std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& scri
     }
 
     return nullptr;
+}
+
+std::shared_ptr<const Descriptor> CWallet::GetSolvingDescriptor(const CScript& script) const
+{
+    const auto it{m_cached_spks.find(script)};
+    if (it == m_cached_spks.end()) return nullptr;
+    // Use the same spkm as GetSolvingProvider
+    const auto desc_spkm{dynamic_cast<const DescriptorScriptPubKeyMan*>(it->second.at(0))};
+    return desc_spkm ? desc_spkm->GetSolvingDescriptor(script) : nullptr;
 }
 
 std::vector<WalletDescriptor> CWallet::GetWalletDescriptors(const CScript& script) const
