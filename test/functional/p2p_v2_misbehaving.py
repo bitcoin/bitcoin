@@ -182,6 +182,15 @@ class EncryptedP2PMisbehaving(BitcoinTestFramework):
                     peer2 = node0.add_p2p_connection(P2PInterface())
                     assert peer2.is_connected
                     if needs_timeout:
+                        # Wait until the node receives the key, garbage, and 16-byte malformed terminator.
+                        sockname = peer1._transport.get_extra_info("socket").getsockname()
+                        peer_addr = f"{sockname[0]}:{sockname[1]}"
+                        node_addr = f"{peer1.dstaddr}:{peer1.dstport}"
+                        expected_bytes = len(peer1.v2_state.ellswift_ours) + len(peer1.v2_state.sent_garbage) + 16
+                        self.wait_until(lambda: any(
+                            peer["addr"] == peer_addr and peer.get("addrbind") == node_addr and peer["bytesrecv"] >= expected_bytes
+                            for peer in node0.getpeerinfo()
+                        ))
                         node0.bumpmocktime(4)  # Trigger the v2 handshake timeout.
                     peer1.wait_for_disconnect()
                 self.log.info(f"Expected disconnection for {test_type.name}")
