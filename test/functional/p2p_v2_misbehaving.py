@@ -176,11 +176,13 @@ class EncryptedP2PMisbehaving(BitcoinTestFramework):
             else:
                 with node0.assert_debug_log(expected_debug_message[test_type.value], timeout=5):
                     node0.setmocktime(int(time.time()))
-                    peer1 = node0.add_p2p_connection(MisbehavingV2Peer(test_type), wait_for_verack=False, send_version=False, supports_v2_p2p=True, expect_success=False)
+                    needs_timeout = test_type == TestType.WRONG_GARBAGE_TERMINATOR
+                    peer1 = node0.add_p2p_connection(MisbehavingV2Peer(test_type), wait_for_verack=False, send_version=False, supports_v2_p2p=True, expect_success=needs_timeout)
                     # Make a passing connection for more robust disconnection checking.
                     peer2 = node0.add_p2p_connection(P2PInterface())
                     assert peer2.is_connected
-                    node0.bumpmocktime(4)  # `InactivityCheck()` triggers now
+                    if needs_timeout:
+                        node0.bumpmocktime(4)  # Trigger the v2 handshake timeout.
                     peer1.wait_for_disconnect()
                 self.log.info(f"Expected disconnection for {test_type.name}")
 
