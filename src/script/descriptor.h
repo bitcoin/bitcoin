@@ -300,6 +300,9 @@ struct Descriptor {
     virtual size_t GetKeyCount() const = 0;
 };
 
+/** Maximum number of positions in a descriptor range. */
+inline constexpr int64_t MAX_DESCRIPTOR_RANGE{1'000'000};
+
 /** Validate the numeric bounds of a descriptor key-expression range
  *  [low, high] (high inclusive). On success returns an Expected with no
  *  value; on failure returns the first violated invariant's user-facing

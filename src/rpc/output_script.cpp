@@ -335,6 +335,11 @@ static RPCMethod deriveaddresses()
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Range must be specified for a ranged descriptor");
             }
 
+            // Each expansion derives the whole range, so the limit must cover all of them.
+            if (range_end - range_begin >= MAX_DESCRIPTOR_RANGE / std::ssize(descs)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Too many addresses across multipath expansions");
+            }
+
             UniValue addresses = DeriveAddresses(desc.get(), range_begin, range_end, key_provider);
 
             if (descs.size() == 1) {

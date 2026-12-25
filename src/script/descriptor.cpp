@@ -61,7 +61,7 @@ util::Expected<void, std::string> CheckDescriptorRangeBounds(int64_t low, int64_
     if (low > high) {
         return util::Unexpected<std::string>("Range specified as [begin,end] must not have begin after end");
     }
-    if (high - low >= 1000000) {
+    if (high - low >= MAX_DESCRIPTOR_RANGE) {
         return util::Unexpected<std::string>("Range is too large");
     }
     return {};
