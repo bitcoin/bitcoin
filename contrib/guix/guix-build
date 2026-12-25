@@ -421,6 +421,7 @@ EOF
         read -ra _guix_common_flags <<< "$ADDITIONAL_GUIX_COMMON_FLAGS"
         read -ra _guix_env_flags <<< "$ADDITIONAL_GUIX_ENVIRONMENT_FLAGS"
 
+        prepare_windows_staging
         shell_opts=(
             --manifest="${PWD}/contrib/guix/manifest_build.scm"
             --container
@@ -430,6 +431,7 @@ EOF
             --share="$PWD=/bitcoin"
             --share="$DISTSRC_BASE=/distsrc-base"
             --share="$OUTDIR_BASE=/outdir-base"
+            ${windows_stage:+--share="$windows_stage=/windows-staging"}
             --expose="$(git rev-parse --git-common-dir)"
             ${SOURCES_PATH:+--share="$SOURCES_PATH"}
             ${BASE_CACHE:+--share="$BASE_CACHE"}
@@ -443,6 +445,7 @@ EOF
             "${_guix_common_flags[@]}" "${_guix_env_flags[@]}"
             -- env HOST="$host" \
                 DISTNAME="$DISTNAME"
+                ${windows_stage:+WINDOWS_STAGING=/windows-staging}
                 JOBS="$JOBS"
                 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:?unable to determine value}"
                 ${V:+V=1}

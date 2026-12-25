@@ -103,6 +103,22 @@ worktree to save disk space:
 ./contrib/guix/guix-clean
 ```
 
+## Testing Windows packaging
+
+Run `bash contrib/guix/test/zip.sh` from the repository root to compare the
+Windows ZIPs and signing tarball against local reference archives. The test
+uses synthetic inputs and requires Bash, GNU coreutils, GNU tar, gzip, find,
+xargs, Info-ZIP and a temporary filesystem with Unix permissions.
+
+The Windows build makes a private staging directory under `/var/tmp` on
+the host. Guix mounts only that directory in the container. Its default
+`/tmp` is a memory-backed filesystem and can be too small for debug symbols.
+To use another disk, set `WINDOWS_STAGING` to an existing absolute directory
+on a filesystem with Unix permissions. Use a Linux path on WSL. The path
+must not contain `=`, which Guix uses as a mount separator. Allow room
+for the installed files including debug symbols. The staging copy for the
+32.1 Windows release used about 2.46 GiB on ext4.
+
 ## Gathering shasums of build outputs
 
 After a successful build, the shasums of the build outputs are gathered

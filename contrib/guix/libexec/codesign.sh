@@ -5,6 +5,9 @@
 export LC_ALL=C.UTF-8
 set -o errexit -o pipefail
 
+# shellcheck source=zip.bash
+source "$(dirname "${BASH_SOURCE[0]}")/zip.bash"
+
 # Environment variables for determinism
 export TAR_OPTIONS="--no-same-owner --owner=0 --group=0 --numeric-owner --mtime='@${SOURCE_DATE_EPOCH}' --sort=name"
 export TZ=UTC
@@ -100,12 +103,7 @@ mkdir -p "$DISTSRC"
                 | xargs -0r mv --target-directory="${OUTDIR}"
 
             # Make .zip from binaries
-            find "${DISTNAME}" -print0 \
-                | xargs -0r touch --no-dereference --date="@${SOURCE_DATE_EPOCH}"
-            find "${DISTNAME}" \
-                | sort \
-                | zip -X@ "${OUTDIR}/${DISTNAME}-${HOST//x86_64-w64-mingw32/win64}.zip" \
-                || ( rm -f "${OUTDIR}/${DISTNAME}-${HOST//x86_64-w64-mingw32/win64}.zip" && exit 1 )
+            zip_windows codesigned
             ;;
         *darwin*)
             case "$HOST" in

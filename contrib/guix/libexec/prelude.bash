@@ -72,6 +72,22 @@ time-machine() {
                       -- "$@"
 }
 
+# Run in the per-host subshell. Guix gives /tmp a small tmpfs. Expose
+# only a fresh directory for Windows archives, never its parent.
+prepare_windows_staging() {
+    windows_stage=
+    if [[ "$HOST" == *mingw* ]]; then
+        local parent="${WINDOWS_STAGING:-/var/tmp}"
+        # Guix splits a --share mapping at its first '='.
+        if [[ "$parent" != /* || "$parent" == *=* ]]; then
+            echo "WINDOWS_STAGING must be an absolute host path without '='." >&2
+            exit 1
+        fi
+        windows_stage=$(mktemp -d --tmpdir="$parent" bitcoin-archive.XXXXXXXX) || exit 1
+        trap 'rm -rf -- "$windows_stage"' EXIT
+    fi
+}
+
 # Usage: distsrc_for_host HOST [SUFFIX] [BASE]
 #
 #   HOST: The current platform triple we're building for
