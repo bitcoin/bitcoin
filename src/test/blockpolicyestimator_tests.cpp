@@ -197,4 +197,80 @@ BOOST_AUTO_TEST_CASE(BlockPolicyEstimates)
     }
 }
 
+BOOST_AUTO_TEST_CASE(ReorgBlockTxsAreUntracked)
+{
+    CBlockPolicyEstimator feeEst{BlockPolicyFeeEstPath(*m_node.args), DEFAULT_ACCEPT_STALE_FEE_ESTIMATES};
+    TestMemPoolEntryHelper entry;
+    const CAmount fee{2000};
+    const unsigned int old_height{1};
+    const unsigned int recent_height{1010};
+    const unsigned int best_height{recent_height + 24};
+
+    const auto add_tx = [&](uint32_t prevout_n, unsigned int height, bool bypassed = false) {
+        CMutableTransaction tx;
+        tx.vin = {CTxIn{COutPoint{Txid{}, prevout_n}}};
+        tx.vout = {CTxOut{0, CScript{}}};
+        const auto ref = MakeTransactionRef(tx);
+        feeEst.processTransaction(NewMempoolTransactionInfo(ref, fee, GetVirtualTransactionSize(*ref), height,
+                                                            /*mempool_limit_bypassed=*/bypassed,
+                                                            /*submitted_in_package=*/false,
+                                                            /*chainstate_is_current=*/true,
+                                                            /*has_no_mempool_parents=*/true));
+        return RemovedMempoolTransactionInfo{entry.Fee(fee).Height(height).FromTx(ref)};
+    };
+
+    const auto check_stats = [&](double in_mempool, double confirmed = 0) {
+        for (const auto horizon : ALL_FEE_ESTIMATE_HORIZONS) {
+            const int target = horizon == FeeEstimateHorizon::LONG_HALFLIFE ? 24 : 1;
+            EstimationResult result;
+            feeEst.estimateRawFee(target, 0.95, horizon, &result);
+            BOOST_CHECK_EQUAL(result.fail.inMempool, in_mempool);
+            BOOST_CHECK_EQUAL(result.fail.totalConfirmed, confirmed);
+            BOOST_CHECK_EQUAL(result.fail.leftMempool, 0);
+        }
+    };
+
+    feeEst.processBlock({}, old_height);
+    const auto old = add_tx(0, old_height);
+    // Age the first transaction beyond even the long horizon's 1008-block
+    // circular buffer, while recent transactions remain in the medium and long buffers.
+    for (unsigned int height = old_height + 1; height <= recent_height; ++height) {
+        feeEst.processBlock({}, height);
+    }
+    const auto recent = add_tx(1, recent_height);
+    const auto equal = add_tx(2, recent_height);
+    const auto unmined = add_tx(3, recent_height);
+    const auto untracked = add_tx(4, recent_height, /*bypassed=*/true);
+    for (unsigned int height = recent_height + 1; height <= best_height; ++height) {
+        feeEst.processBlock({}, height);
+    }
+    const auto fresh = add_tx(5, best_height); // Age zero, not counted by check_stats yet.
+    check_stats(4);
+
+    // Mine multiple transactions below the high-water mark, then another at
+    // the same height. Neither replacement block is a confirmation sample.
+    feeEst.processBlock({old, recent, untracked}, best_height - 1);
+    check_stats(2);
+    feeEst.processBlock({equal}, best_height);
+    check_stats(1);
+
+    // Reprocessing an already-removed transaction must not affect any bucket.
+    feeEst.processBlock({old, untracked}, best_height);
+    check_stats(1);
+    BOOST_CHECK(!feeEst.removeTx(old.info.m_tx->GetHash()));
+    BOOST_CHECK(!feeEst.removeTx(recent.info.m_tx->GetHash()));
+    BOOST_CHECK(!feeEst.removeTx(equal.info.m_tx->GetHash()));
+    BOOST_CHECK(!feeEst.removeTx(untracked.info.m_tx->GetHash()));
+
+    // Both remaining transactions only count as confirmed when the next
+    // new-highest block actually mines them.
+    feeEst.processBlock({unmined, fresh}, best_height + 1);
+    check_stats(0, 2);
+    // Reprocessing a seen height must not decay the confirmation statistics.
+    feeEst.processBlock({}, best_height + 1);
+    check_stats(0, 2);
+    BOOST_CHECK(!feeEst.removeTx(unmined.info.m_tx->GetHash()));
+    BOOST_CHECK(!feeEst.removeTx(fresh.info.m_tx->GetHash()));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

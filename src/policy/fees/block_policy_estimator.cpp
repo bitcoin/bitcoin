@@ -673,11 +673,14 @@ void CBlockPolicyEstimator::processBlock(const std::vector<RemovedMempoolTransac
 {
     LOCK(m_cs_fee_estimator);
     if (nBlockHeight <= nBestSeenHeight) {
-        // Ignore side chains and re-orgs; assuming they are random
-        // they don't affect the estimate.
-        // And if an attacker can re-org the chain at will, then
-        // you've got much bigger problems than "attacker can influence
-        // transaction fees."
+        // Do not advance fee estimation statistics at previously seen heights.
+        // Reorgs are assumed to be random for fee estimation purposes.
+        // Transactions mined in these blocks still leave the mempool without
+        // a separate removal notification. Stop tracking them without
+        // recording a confirmation or failure.
+        for (const auto& tx : txs_removed_for_block) {
+            _removeTx(tx.info.m_tx->GetHash(), /*inBlock=*/true);
+        }
         return;
     }
 
