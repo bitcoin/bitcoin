@@ -195,6 +195,11 @@ class EstimateFeeTest(BitcoinTestFramework):
                     newmem.append(utx)
             self.memutxo = newmem
 
+    def broadcast_batch(self, requests):
+        for node in self.nodes:
+            for response in node.batch(requests):
+                assert "result" in response, response
+
     def transact_and_mine(self, numblocks, mining_node):
         min_fee = MIN_BUCKET_FEERATE
         # We will now mine numblocks blocks generating on average 100 transactions between each block
@@ -218,8 +223,7 @@ class EstimateFeeTest(BitcoinTestFramework):
                 )
                 tx_kbytes = tx_bytes / 1000.0
                 self.fees_per_kb.append(float(fee) / tx_kbytes)
-            for node in self.nodes:
-                node.batch(batch_sendtx_reqs)
+            self.broadcast_batch(batch_sendtx_reqs)
             self.sync_mempools(wait=0.1)
             mined = mining_node.getblock(self.generate(mining_node, 1)[0], True)["tx"]
             self.update_utxo(mined)
@@ -302,8 +306,7 @@ class EstimateFeeTest(BitcoinTestFramework):
                 self.memutxo.append(tx["new_utxo"])
                 txs.append(tx)
             batch_send_tx = [node.sendrawtransaction.get_request(tx["hex"]) for tx in txs]
-            for n in self.nodes:
-                n.batch(batch_send_tx)
+            self.broadcast_batch(batch_send_tx)
             # Mine the transactions on another node
             self.sync_mempools(wait=0.1, nodes=[node, miner])
             for txid in txids_to_replace:
@@ -494,8 +497,7 @@ class EstimateFeeTest(BitcoinTestFramework):
             # To speed up the test, submit the transactions in batches to the nodes directly
             # avoiding having to wait for p2p to propagate them between the nodes.
             batch_send_tx = [broadcaster.sendrawtransaction.get_request(hexstring=tx["hex"]) for tx in tx_batch]
-            for node in self.nodes:
-                node.batch(batch_send_tx)
+            self.broadcast_batch(batch_send_tx)
             self.sync_mempools(wait=0.1, nodes=[self.nodes[0], self.nodes[1], self.nodes[2]])
             if miner:
                 mined = miner.getblock(self.generate(miner, 1)[0], True)["tx"]
