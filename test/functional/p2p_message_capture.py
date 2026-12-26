@@ -9,8 +9,12 @@ Additionally, the output of contrib/message-capture/message-capture-parser.py sh
 
 import glob
 from io import BytesIO
+import json
 import os
+import subprocess
+import sys
 
+from test_framework.messages import CBlockHeader, CInv, MSG_BLOCK, msg_getdata
 from test_framework.p2p import P2PDataStore, MESSAGEMAP
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -59,13 +63,20 @@ class MessageCaptureTest(BitcoinTestFramework):
 
     def run_test(self):
         capturedir = self.nodes[0].chain_path / "message_capture"
-        # Connect a node so that the handshake occurs
-        self.nodes[0].add_p2p_connection(P2PDataStore())
+        peer = self.nodes[0].add_p2p_connection(P2PDataStore())
+        block_hash = int(self.nodes[0].getblockhash(0), 16)
+        peer.send_without_ping(msg_getdata([CInv(MSG_BLOCK, block_hash)]))
+        peer.wait_for_block(block_hash)
         self.nodes[0].disconnect_p2ps()
         recv_file = glob.glob(os.path.join(capturedir, "*/msgs_recv.dat"))[0]
         mini_parser(recv_file)
         sent_file = glob.glob(os.path.join(capturedir, "*/msgs_sent.dat"))[0]
         mini_parser(sent_file)
+
+        parser = os.path.join(self.config["environment"]["SRCDIR"], "contrib", "message-capture", "message-capture-parser.py")
+        messages = json.loads(subprocess.check_output([sys.executable, parser, sent_file]))
+        block = next(msg["body"]["block"] for msg in messages if msg["msgtype"] == "block")
+        assert_equal(list(block), [*CBlockHeader.__slots__, "vtx"])
 
 
 if __name__ == '__main__':

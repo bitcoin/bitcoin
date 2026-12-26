@@ -75,7 +75,8 @@ def to_jsonable(obj: Any) -> Any:
         return obj.__dict__
     elif hasattr(obj, "__slots__"):
         ret = {}    # type: Any
-        for slot in obj.__slots__:
+        slots = (slot for cls in reversed(type(obj).__mro__) for slot in vars(cls).get("__slots__", ()))
+        for slot in dict.fromkeys(slots):
             val = getattr(obj, slot, None)
             if slot in HASH_INTS and isinstance(val, int):
                 ret[slot] = ser_uint256(val).hex()
