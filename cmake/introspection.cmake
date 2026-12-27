@@ -14,7 +14,7 @@ if (NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 endif()
 check_cxx_symbol_exists(setsid "unistd.h" HAVE_DECL_SETSID)
 
-if(NOT WIN32)
+if(NOT WIN32 AND NOT CXX_IS_FTLC)
   include(TestAppendRequiredLibraries)
   test_append_socket_library(core_interface)
 endif()

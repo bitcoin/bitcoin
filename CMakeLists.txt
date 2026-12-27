@@ -96,6 +96,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake/module)
+# CMake identifies FTLC as GCC because it defines GNU compatibility macros.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  include(CheckCXXSymbolExists)
+  check_cxx_symbol_exists(__FTLC__ "" CXX_IS_FTLC)
+endif()
+if(CXX_IS_FTLC)
+  include(cmake/ftlc.cmake)
+endif()
 include(ProcessConfigurations)
 
 # Flatten static lib dependencies.
@@ -207,6 +215,10 @@ if(BUILD_FOR_FUZZING)
   target_compile_definitions(core_interface INTERFACE
     FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
   )
+endif()
+if(CXX_IS_FTLC)
+  ftlc_check_options()
+  ftlc_configure_core()
 endif()
 
 #=============================
@@ -739,7 +751,11 @@ else()
   set(cross_status "FALSE")
 endif()
 message("Cross compiling ....................... ${cross_status}")
-message("C++ compiler .......................... ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}, ${CMAKE_CXX_COMPILER}")
+if(CXX_IS_FTLC)
+  message("C++ compiler .......................... ${ftlc_version}, ${CMAKE_CXX_COMPILER}")
+else()
+  message("C++ compiler .......................... ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}, ${CMAKE_CXX_COMPILER}")
+endif()
 include(FlagsSummary)
 flags_summary()
 message("Treat compiler warnings as errors ..... ${CMAKE_COMPILE_WARNING_AS_ERROR}")

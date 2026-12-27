@@ -32,6 +32,9 @@ function(add_boost_if_needed)
   find_package(Boost 1.74.0 REQUIRED CONFIG)
   mark_as_advanced(Boost_INCLUDE_DIR boost_headers_DIR)
   set_target_properties(Boost::headers PROPERTIES IMPORTED_GLOBAL TRUE)
+  if(CXX_IS_FTLC)
+    ftlc_configure_boost()
+  endif()
   target_compile_definitions(Boost::headers INTERFACE
     # We don't use multi_index serialization.
     BOOST_MULTI_INDEX_DISABLE_SERIALIZATION
