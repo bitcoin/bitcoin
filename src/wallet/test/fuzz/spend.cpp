@@ -22,6 +22,7 @@
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
 
+#include <map>
 #include <set>
 
 using util::ToString;
@@ -213,6 +214,27 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
                 assert(res->tx->version == tx.version && res->tx->nLockTime == tx.nLockTime);
                 for (const CTxIn& txin : res->tx->vin) {
                     if (const auto sequence{selected.GetSequence(txin.prevout)}) assert(txin.nSequence == *sequence);
+                }
+            }
+            {
+                LOCK(fuzzed_wallet.wallet->cs_wallet);
+                // Only lockUnspents locks coins, and only the inputs it spent.
+                std::vector<COutPoint> locked;
+                fuzzed_wallet.wallet->ListLockedCoins(locked);
+                const bool locks{res && lock_unspents};
+                assert(locked.size() == (locks ? res->tx->vin.size() : 0));
+                if (locks) {
+                    // ListCoins() does not skip locked coins, so each locked input with a value is listed, with that value.
+                    std::map<COutPoint, CAmount> listed;
+                    for (const auto& entry : ListCoins(*fuzzed_wallet.wallet)) {
+                        for (const COutput& coin : entry.second) listed.emplace(coin.outpoint, coin.txout.nValue);
+                    }
+                    for (const CTxIn& txin : res->tx->vin) {
+                        assert(fuzzed_wallet.wallet->IsLockedCoin(txin.prevout));
+                        const CAmount value{fuzzed_wallet.wallet->GetWalletTx(txin.prevout.hash)->GetTx()->vout[txin.prevout.n].nValue};
+                        const auto it{listed.find(txin.prevout)};
+                        if (value > 0) assert(it != listed.end() && it->second == value);
+                    }
                 }
             }
         });
