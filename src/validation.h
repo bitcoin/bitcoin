@@ -393,8 +393,9 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
 /**
  * Verify a block, including transactions.
  *
- * @param[in]   block       The block we want to process. Must connect to the
- *                          current tip.
+ * @param[in]   block       The block to verify. If its parent is not the current
+ *                          tip, the function returns an Invalid state with
+ *                          BLOCK_PREV_NOT_TIP before checking the rest of the block.
  * @param[in]   chainstate  The chainstate to connect to.
  * @param[in]   check_pow   perform proof-of-work check, nBits in the header
  *                          is always checked

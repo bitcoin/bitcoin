@@ -14,7 +14,6 @@
 #include <iterator>
 #include <memory>
 #include <numeric>
-#include <string>
 #include <unordered_set>
 
 /** IsTopoSortedPackage where a set of txids has been pre-populated. The set is assumed to be correct and
