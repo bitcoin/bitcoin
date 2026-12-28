@@ -274,7 +274,7 @@ class ConfArgsTest(BitcoinTestFramework):
             # Values consisting of whitespace only are trimmed away by the
             # config file parser, so they can only be passed on the command
             # line. Non-empty values are unaffected.
-            self.start_node(0, extra_args=["-addnode= ", "-addnode=some.node"])
+            self.start_node(0, extra_args=["-addnode= ", "-addnode=some.node", UNREACHABLE_PROXY_ARG])
         util.assert_equal([added["addednode"] for added in node.getaddednodeinfo()], ["some.node"])
         self.stop_node(0)
 
