@@ -341,7 +341,7 @@ class P2PConnection(asyncio.Protocol):
                     self.recvbuf = self.recvbuf[msglen:]
 
                     if msg is None:  # ignore decoy messages
-                        return
+                        continue
                     assert msg  # application layer messages (which aren't decoy messages) are non-empty
                     shortid = msg[0]  # 1-byte short message type ID
                     if shortid == 0:
