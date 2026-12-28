@@ -14,12 +14,15 @@
 #include <test/util/setup_common.h>
 #include <test/util/time.h>
 #include <util/check.h>
+#include <util/result.h>
 #include <util/time.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
+
+#include <set>
 
 using util::ToString;
 
@@ -119,6 +122,11 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
     // Sometimes leave the locktime unset, so that anti-fee-sniping is reached.
     if (fuzzed_data_provider.ConsumeBool()) coin_control.m_locktime.reset();
     if (fuzzed_data_provider.ConsumeBool()) coin_control.m_minimum_locktime = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
+    {
+        LOCK(fuzzed_wallet.wallet->cs_wallet);
+        // Each setup transaction pays one wallet output.
+        assert(fuzzed_wallet.wallet->GetTXOs().size() == wallet_outpoints.size());
+    }
     // Sometimes preselect inputs, as a user would with coin control.
     LIMITED_WHILE (!wallet_outpoints.empty() && fuzzed_data_provider.ConsumeBool(), 10) {
         const COutPoint& outpoint{PickValue(fuzzed_data_provider, wallet_outpoints)};
@@ -128,10 +136,55 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
             coin_control.UnSelect(outpoint);
         }
     }
+    // Checks on a created transaction. `selected` holds the preselected inputs.
+    const auto check_created{[&](const util::Result<CreatedTransactionResult>& res, const CCoinControl& selected) {
+        if (!res) {
+            // A failure is fine, but not one the wallet reports as its own bug.
+            assert(!util::ErrorString(res).original.starts_with("Internal bug detected"));
+            return;
+        }
+        const CTransaction& created{*res->tx};
+        const size_t num_selected{selected.ListSelected().size()};
+        assert(created.vin.size() >= num_selected);
+        if (!selected.m_allow_other_inputs) assert(created.vin.size() == num_selected);
+        std::set<COutPoint> seen;
+        std::optional<unsigned int> last_pos;
+        CAmount in_value{0};
+        LOCK(fuzzed_wallet.wallet->cs_wallet);
+        for (size_t i{0}; i < created.vin.size(); ++i) {
+            const COutPoint& prevout{created.vin[i].prevout};
+            // No input appears twice.
+            assert(seen.insert(prevout).second);
+            // Preselected inputs come first, in the order they were selected.
+            const auto pos{selected.GetSelectionPos(prevout)};
+            assert(pos.has_value() == (i < num_selected));
+            if (pos) {
+                assert(!last_pos || *last_pos < *pos);
+                last_pos = pos;
+            }
+            const CWalletTx* wtx{fuzzed_wallet.wallet->GetWalletTx(prevout.hash)};
+            assert(wtx && prevout.n < wtx->GetTx()->vout.size());
+            in_value += wtx->GetTx()->vout[prevout.n].nValue;
+        }
+        // The inputs pay for the outputs and the reported fee.
+        assert(in_value == created.GetValueOut() + res->fee);
+        if (res->change_pos) {
+            assert(*res->change_pos < created.vout.size());
+            if (change_pos) assert(*res->change_pos == *change_pos);
+        }
+        // The recipients are paid in order, around the change output.
+        assert(created.vout.size() == recipients.size() + (res->change_pos ? 1 : 0));
+        for (size_t i{0}, r{0}; i < created.vout.size(); ++i) {
+            if (res->change_pos && i == *res->change_pos) continue;
+            const CRecipient& recipient{recipients.at(r++)};
+            assert(created.vout[i].scriptPubKey == GetScriptForDestination(recipient.dest));
+            if (!recipient.fSubtractFeeFromAmount) assert(created.vout[i].nValue == recipient.nAmount);
+        }
+    }};
     CallOneOf(
         fuzzed_data_provider,
         [&] {
-            (void)CreateTransaction(*fuzzed_wallet.wallet, recipients, change_pos, coin_control);
+            check_created(CreateTransaction(*fuzzed_wallet.wallet, recipients, change_pos, coin_control), coin_control);
         },
         [&] {
             // Inputs given in the transaction, as fundrawtransaction does. They
@@ -150,7 +203,18 @@ FUZZ_TARGET(wallet_create_transaction, .init = initialize_setup)
                 tx.vin.back().nSequence = fuzzed_data_provider.ConsumeIntegral<uint32_t>();
             }
             const bool lock_unspents{fuzzed_data_provider.ConsumeBool()};
-            (void)FundTransaction(*fuzzed_wallet.wallet, tx, recipients, change_pos, lock_unspents, coin_control);
+            // FundTransaction() selects the given inputs after any already selected.
+            CCoinControl selected{coin_control};
+            for (const CTxIn& txin : tx.vin) selected.Select(txin.prevout).SetSequence(txin.nSequence);
+            const auto res{FundTransaction(*fuzzed_wallet.wallet, tx, recipients, change_pos, lock_unspents, coin_control)};
+            check_created(res, selected);
+            if (res) {
+                // FundTransaction() keeps the version, the locktime and the sequence of each given input.
+                assert(res->tx->version == tx.version && res->tx->nLockTime == tx.nLockTime);
+                for (const CTxIn& txin : res->tx->vin) {
+                    if (const auto sequence{selected.GetSequence(txin.prevout)}) assert(txin.nSequence == *sequence);
+                }
+            }
         });
 }
 } // namespace
