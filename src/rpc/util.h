@@ -16,6 +16,7 @@
 #include <univalue.h>
 #include <util/check.h>
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -332,7 +333,7 @@ struct RPCResult {
         std::string cond,
         Type type,
         std::string m_key_name,
-        bool optional,
+        std::same_as<bool> auto optional,
         std::string description,
         std::vector<RPCResult> inner = {},
         RPCResultOptions opts = {})
@@ -360,7 +361,7 @@ struct RPCResult {
     RPCResult(
         Type type,
         std::string m_key_name,
-        bool optional,
+        std::same_as<bool> auto optional,
         std::string description,
         std::vector<RPCResult> inner = {},
         RPCResultOptions opts = {})
