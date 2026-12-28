@@ -28,6 +28,7 @@ from test_framework.messages import (
     MAX_BLOCK_SIGOPS_COST,
     MAX_BLOCK_WEIGHT,
     MAX_MONEY,
+    WITNESS_SCALE_FACTOR,
     from_hex,
     msg_headers,
     ser_uint256,
@@ -796,6 +797,31 @@ class IPCMiningTest(BitcoinTestFramework):
             assert_equal(raw_txs_wtxid.result[0].hex(), tx1["hex"])
             assert_equal(raw_txs_wtxid.result[1].hex(), tx2["hex"])
             assert_equal(raw_txs_wtxid.result[2], b'')
+
+            self.log.debug("Lookups returning more than a block's worth of transaction data are rejected")
+            large_tx = self.miniwallet.send_self_transfer_multi(from_node=self.nodes[0], num_outputs=2048)
+            max_block_serialized_size = 4_000_000  # MAX_BLOCK_SERIALIZED_SIZE
+            allowed_count = max_block_serialized_size // len(large_tx["tx"].serialize())
+            for lookup, tx_id in ((mining.getTransactionsByTxID, large_tx["tx"].txid),
+                                  (mining.getTransactionsByWitnessID, large_tx["tx"].wtxid)):
+                allowed = await lookup(ctx, [tx_id] * allowed_count)
+                assert_equal(len(allowed.result), allowed_count)
+                assert_equal(allowed.result[-1].hex(), large_tx["hex"])
+                await assert_capnp_raises(lambda: lookup(ctx, [tx_id] * (allowed_count + 1)),
+                                          "remote exception: std::exception: Requested transactions are too large: more than fit in a block")
+
+            self.log.debug("Lookups requesting more transactions than fit in a block are rejected")
+            min_transaction_weight = WITNESS_SCALE_FACTOR * 60  # MIN_TRANSACTION_WEIGHT
+            max_count = MAX_BLOCK_WEIGHT // min_transaction_weight
+            for lookup in (mining.getTransactionsByTxID, mining.getTransactionsByWitnessID):
+                max_count_result = await lookup(ctx, [bytes(32)] * max_count)
+                assert_equal(len(max_count_result.result), max_count)
+                await assert_capnp_raises(lambda: lookup(ctx, [bytes(32)] * (max_count + 1)),
+                                          "remote exception: std::exception: Too many transactions requested: more than fit in a block")
+
+            self.log.debug("The connection is still usable after a rejected lookup")
+            raw_txs = await mining.getTransactionsByTxID(ctx, [large_tx["tx"].txid])
+            assert_equal(raw_txs.result[0].hex(), large_tx["hex"])
 
             self.log.debug("Mined transactions are not returned")
             self.generate(self.nodes[0], 1)
