@@ -1203,13 +1203,15 @@ bool V2Transport::ProcessReceivedKeyBytes() noexcept
                   m_cipher.GetSendGarbageTerminator().end(),
                   MakeWritableByteSpan(m_send_buffer).last(BIP324Cipher::GARBAGE_TERMINATOR_LEN).begin());
 
-        // Construct version packet in the send buffer, with the sent garbage data as AAD.
-        m_send_buffer.resize(m_send_buffer.size() + BIP324Cipher::EXPANSION + VERSION_CONTENTS.size());
-        m_cipher.Encrypt(
-            /*contents=*/VERSION_CONTENTS,
-            /*aad=*/MakeByteSpan(m_send_garbage),
-            /*ignore=*/false,
-            /*output=*/MakeWritableByteSpan(m_send_buffer).last(BIP324Cipher::EXPANSION + VERSION_CONTENTS.size()));
+        // The first packet, whether it's a decoy or not, has the sent garbage data as AAD.
+        std::span<const std::byte> aad{MakeByteSpan(m_send_garbage)};
+        if (m_decoy_rng.randrange(HANDSHAKE_DECOY_ODDS) == 0) {
+            AppendDecoyPacket(aad);
+            aad = {};
+        }
+
+        // Construct version packet in the send buffer.
+        AppendPacket(VERSION_CONTENTS, aad, /*ignore_bit=*/false);
         // We no longer need the garbage.
         ClearShrink(m_send_garbage);
     } else {

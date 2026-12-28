@@ -574,9 +574,9 @@ private:
         /** Normal sending state.
          *
          * In this state, the ciphers are initialized, so packets can be sent. When this state is
-         * entered, the garbage terminator and version packet are appended to the send buffer (in
-         * addition to the key and garbage which may still be there). In this state a message can be
-         * provided if the send buffer is empty. */
+         * entered, the garbage terminator, sometimes a decoy packet, and the version packet are
+         * appended to the send buffer (in addition to the key and garbage which may still be
+         * there). In this state a message can be provided if the send buffer is empty. */
         READY,
 
         /** This transport is using v1 fallback.
@@ -658,7 +658,9 @@ public:
     // Decoy packets are sent rarely, to make sure that peers support receiving them. They precede
     // randomly chosen messages, so no separate timer is needed.
 
-    /** The first decoy packet precedes one of this many first messages. */
+    /** One in this many handshakes includes a decoy packet, before the version packet. */
+    static constexpr uint32_t HANDSHAKE_DECOY_ODDS{8};
+    /** The first decoy packet after the handshake precedes one of this many first messages. */
     static constexpr uint32_t MAX_FIRST_DECOY_INTERVAL{64};
     /** After a decoy packet, the next one precedes one of this many next messages. */
     static constexpr uint32_t MAX_DECOY_INTERVAL{2048};

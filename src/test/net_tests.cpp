@@ -1700,6 +1700,19 @@ BOOST_AUTO_TEST_CASE(v2transport_test)
 
 BOOST_AUTO_TEST_CASE(v2transport_decoy_test)
 {
+    // Some handshakes, but not all, include a decoy packet. The probability that this fails for a
+    // correct implementation is below 2^-38.
+    constexpr size_t NUM_HANDSHAKES{200};
+    size_t handshakes_with_decoy{0};
+    for (size_t i{0}; i < NUM_HANDSHAKES; ++i) {
+        V2TransportTester tester(m_rng, /*test_initiator=*/m_rng.randbool());
+        tester.Handshake();
+        BOOST_REQUIRE(tester.GetDecoysReceived() <= 1);
+        handshakes_with_decoy += tester.GetDecoysReceived();
+    }
+    BOOST_CHECK(handshakes_with_decoy > 0);
+    BOOST_CHECK(handshakes_with_decoy < NUM_HANDSHAKES);
+
     for (const bool initiator : {true, false}) {
         V2TransportTester tester(m_rng, initiator);
         tester.Handshake();
