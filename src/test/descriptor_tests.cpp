@@ -657,11 +657,13 @@ const std::string MULTISIG_KEY_A{"[6738736c/48h/0h/0h/2h]xpub6FC1fXFP1GXLX5TKtcj
 const std::string MULTISIG_KEY_B{"[b2b1f0cf/48h/0h/0h/2h]xpub6EWhjpPa6FqrcaPBuGBZRJVjzGJ1ZsMygRF26RwN932Vfkn1gyCiTbECVitBjRCkexEvetLdiqzTcYimmzYxyR1BZ79KNevgt61PDcukmC7"};
 const std::string MULTISIG_KEY_C{"[a666a867/44h/0h/0h/100h]xpub6Dgsze3ujLi1EiHoCtHFMS9VLS1UheVqxrHGfP7sBJ2DBfChEUHV4MDwmxAXR2ayeytpwm3zJEU3H3pjCR6q6U5sP2p2qzAD71x9z5QShK2"};
 
-void CheckMultisigError(const util::Result<std::string>& res, std::string_view expected_reason)
+void CheckMultisigError(const util::Expected<std::string, MultisigError>& res, MultisigErrorCode code, std::optional<size_t> key_index = std::nullopt, std::string_view reason = {})
 {
     BOOST_REQUIRE(!res);
-    const std::string err{util::ErrorString(res).original};
-    BOOST_CHECK_MESSAGE(err.find(expected_reason) != std::string::npos, "expected '" << expected_reason << "' in error: " << err);
+    BOOST_CHECK_EQUAL(res.error().code, code);
+    BOOST_CHECK_EQUAL(res.error().key_index, key_index);
+    const std::string& message{res.error().message.original};
+    BOOST_CHECK_MESSAGE(!message.empty() && message.find(reason) != std::string::npos, "expected '" << reason << "' in error: " << message);
 }
 
 }
@@ -1681,37 +1683,42 @@ BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid_p2tr)
 
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_invalid_policy)
 {
-    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::LEGACY), "Unsupported address type");
-    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::P2SH_SEGWIT), "Unsupported address type");
-    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::UNKNOWN), "Unsupported address type");
+    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::LEGACY), MultisigErrorCode::GENERIC_ERROR);
+    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::P2SH_SEGWIT), MultisigErrorCode::GENERIC_ERROR);
+    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::UNKNOWN), MultisigErrorCode::GENERIC_ERROR);
 
-    CheckMultisigError(CreateMultisigDescriptor(0, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32), "threshold");
-    CheckMultisigError(CreateMultisigDescriptor(4, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32), "threshold");
-    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A}, OutputType::BECH32), "at least 2");
-    CheckMultisigError(CreateMultisigDescriptor(1, {}, OutputType::BECH32), "at least 2");
+    CheckMultisigError(CreateMultisigDescriptor(0, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32), MultisigErrorCode::THRESHOLD);
+    CheckMultisigError(CreateMultisigDescriptor(4, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32), MultisigErrorCode::THRESHOLD);
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A}, OutputType::BECH32), MultisigErrorCode::KEY_COUNT);
+    CheckMultisigError(CreateMultisigDescriptor(1, {}, OutputType::BECH32), MultisigErrorCode::KEY_COUNT);
 }
 
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_invalid_keys)
 {
-    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_A}, OutputType::BECH32), "Duplicate");
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_A}, OutputType::BECH32), MultisigErrorCode::DUPLICATE, 1);
+
+    // The index is the input position of the rejected key.
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C + "/0"}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 2, "derivation path");
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_A}, OutputType::BECH32), MultisigErrorCode::DUPLICATE, 2);
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, "not a key"}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 1, "Invalid cosigner key");
 
     // Keys carry no derivation or multipath of their own, for either output type
     for (const OutputType type : {OutputType::BECH32, OutputType::BECH32M}) {
-        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0", MULTISIG_KEY_B}, type), "derivation path");
-        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0/*", MULTISIG_KEY_B}, type), "derivation path");
-        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/<0;1>/*", MULTISIG_KEY_B}, type), "multipath");
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0", MULTISIG_KEY_B}, type), MultisigErrorCode::INVALID_KEY, 0, "derivation path");
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0/*", MULTISIG_KEY_B}, type), MultisigErrorCode::INVALID_KEY, 0, "derivation path");
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/<0;1>/*", MULTISIG_KEY_B}, type), MultisigErrorCode::INVALID_KEY, 0, "multipath");
     }
 
-    CheckMultisigError(CreateMultisigDescriptor(1, {"L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1", MULTISIG_KEY_B}, OutputType::BECH32), "must be public keys");
-    CheckMultisigError(CreateMultisigDescriptor(1, {"[6738736c/48h/0h/0h/2h]xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi", MULTISIG_KEY_B}, OutputType::BECH32), "must be public keys");
+    CheckMultisigError(CreateMultisigDescriptor(1, {"L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1", MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::PRIVATE_KEY, 0);
+    CheckMultisigError(CreateMultisigDescriptor(1, {"[6738736c/48h/0h/0h/2h]xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi", MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::PRIVATE_KEY, 0);
 }
 
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_forms)
 {
     const std::string bare_xpub{MULTISIG_KEY_A.substr(MULTISIG_KEY_A.find(']') + 1)};
     const std::string pk1{"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"};
-    CheckMultisigError(CreateMultisigDescriptor(1, {bare_xpub, MULTISIG_KEY_B}, OutputType::BECH32), "key origin");
-    CheckMultisigError(CreateMultisigDescriptor(1, {pk1, MULTISIG_KEY_B}, OutputType::BECH32), "extended public key");
+    CheckMultisigError(CreateMultisigDescriptor(1, {bare_xpub, MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 0, "key origin");
+    CheckMultisigError(CreateMultisigDescriptor(1, {pk1, MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 0, "extended public key");
 
     // Hardened markers in same key normalise to produce same descriptor.
     std::string KEY_A{MULTISIG_KEY_A};
@@ -1721,7 +1728,7 @@ BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_forms)
 
     BOOST_REQUIRE(with_h && with_apostrophe);
     BOOST_CHECK_EQUAL(*with_h, *with_apostrophe);
-    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, KEY_A}, OutputType::BECH32), "Duplicate");
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, KEY_A}, OutputType::BECH32), MultisigErrorCode::DUPLICATE, 1);
 }
 
 BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_limits)
@@ -1736,12 +1743,12 @@ BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_limits)
     relabelled.nDepth = 1;
     relabelled.fingerprint = {0xde, 0xad, 0xbe, 0xef};
     relabelled.nChild = 7;
-    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, origin + EncodeExtPubKey(relabelled)}, OutputType::BECH32), "Duplicate");
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, origin + EncodeExtPubKey(relabelled)}, OutputType::BECH32), MultisigErrorCode::DUPLICATE, 1);
 
     // A key too deep to derive /<0;1>/* from is rejected.
     CExtPubKey deep{xpub};
     deep.nDepth = 254;
-    CheckMultisigError(CreateMultisigDescriptor(1, {origin + EncodeExtPubKey(deep), MULTISIG_KEY_B}, OutputType::BECH32), "too deep");
+    CheckMultisigError(CreateMultisigDescriptor(1, {origin + EncodeExtPubKey(deep), MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 0, "too deep");
 
     // P2WSH is limited to 20 keys.
     std::vector<std::string> keys;
@@ -1750,7 +1757,7 @@ BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_limits)
         BOOST_REQUIRE(xpub.Derive(child, i));
         keys.push_back(strprintf("%s/%u]%s", origin.substr(0, origin.size() - 1), i, EncodeExtPubKey(child)));
     }
-    CheckMultisigError(CreateMultisigDescriptor(1, keys, OutputType::BECH32), "at most 20");
+    CheckMultisigError(CreateMultisigDescriptor(1, keys, OutputType::BECH32), MultisigErrorCode::KEY_COUNT);
     BOOST_CHECK(CreateMultisigDescriptor(1, keys, OutputType::BECH32M));
 }
 
