@@ -1813,14 +1813,14 @@ util::Expected<void, WalletError> CWallet::TransactionCanBeBroadcast(const CWall
     // Can't relay if wallet is not broadcasting
     if (!GetBroadcastTransactions()) return util::Unexpected{WalletError{WalletErrorCode::MiscError, _("Wallet broadcast is disabled")}};
     // Don't relay abandoned transactions
-    if (wtx.isAbandoned()) return util::Unexpected{WalletError{WalletErrorCode::InvalidParameter, strprintf(_("%s is not eligible to be rebroadcast, tx is abandoned"), wtx.GetHash().ToString())}};
+    if (wtx.isAbandoned()) return util::Unexpected{WalletError{WalletErrorCode::InvalidParameter, strprintf(_("%s is not eligible to be broadcast, tx is abandoned"), wtx.GetHash().ToString())}};
     // Don't try to submit coinbase transactions. These would fail anyway but would
     // cause log spam.
-    if (wtx.IsCoinBase()) return util::Unexpected{WalletError{WalletErrorCode::InvalidParameter, strprintf(_("%s is not eligible to be rebroadcast, tx is a coinbase"), wtx.GetHash().ToString())}};
+    if (wtx.IsCoinBase()) return util::Unexpected{WalletError{WalletErrorCode::InvalidParameter, strprintf(_("%s is not eligible to be broadcast, tx is a coinbase"), wtx.GetHash().ToString())}};
     // Don't try to submit conflicted or confirmed transactions.
     const int depth = GetTxDepthInMainChain(wtx);
-    if (depth > 0) return util::Unexpected{WalletError{WalletErrorCode::InvalidParameter, strprintf(_("%s is not eligible to be rebroadcast, tx is confirmed"), wtx.GetHash().ToString())}};
-    if (depth < 0) return util::Unexpected{WalletError{WalletErrorCode::InvalidParameter, strprintf(_("%s is not eligible to be rebroadcast, tx is conflicted"), wtx.GetHash().ToString())}};
+    if (depth > 0) return util::Unexpected{WalletError{WalletErrorCode::InvalidParameter, strprintf(_("%s is not eligible to be broadcast, tx is confirmed"), wtx.GetHash().ToString())}};
+    if (depth < 0) return util::Unexpected{WalletError{WalletErrorCode::InvalidParameter, strprintf(_("%s is not eligible to be broadcast, tx is conflicted"), wtx.GetHash().ToString())}};
     return {};
 }
 
