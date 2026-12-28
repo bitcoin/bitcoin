@@ -20,6 +20,9 @@ from test_framework.util import (
 )
 from test_framework.crypto.chacha20 import REKEY_INTERVAL
 
+# The first decoy packet precedes one of this many first messages sent by a node
+MAX_FIRST_DECOY_INTERVAL = 64
+
 
 class P2PEncrypted(BitcoinTestFramework):
     def set_test_params(self):
@@ -56,6 +59,11 @@ class P2PEncrypted(BitcoinTestFramework):
         peer1 = node0.add_p2p_connection(P2PInterface(), wait_for_verack=True, supports_v2_p2p=True)
         assert peer1.supports_v2_p2p
         assert_equal(node0.getpeerinfo()[-1]["transport_protocol_type"], "v2")
+
+        self.log.info("Check that v2 TestNode sends decoys, without affecting the messages")
+        for _ in range(MAX_FIRST_DECOY_INTERVAL):
+            peer1.sync_with_ping()
+        assert_greater_than(peer1.decoys_received, 0)
 
         self.log.info("Check inbound connection to v2 TestNode from v1 P2PConnection is v1")
         peer2 = node0.add_p2p_connection(P2PInterface(), wait_for_verack=True, supports_v2_p2p=False)

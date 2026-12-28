@@ -1020,7 +1020,24 @@ void V2Transport::StartSendingHandshake() noexcept
     // We cannot wipe m_send_garbage as it will still be used as AAD later in the handshake.
 }
 
-V2Transport::V2Transport(NodeId nodeid, bool initiating, const CKey& key, std::span<const std::byte> ent32, std::vector<uint8_t> garbage) noexcept
+void V2Transport::AppendPacket(std::span<const std::byte> contents, std::span<const std::byte> aad, bool ignore_bit) noexcept
+{
+    AssertLockHeld(m_send_mutex);
+    Assume(m_send_state == SendState::READY);
+    const size_t packet_len{contents.size() + BIP324Cipher::EXPANSION};
+    m_send_buffer.resize(m_send_buffer.size() + packet_len);
+    m_cipher.Encrypt(contents, aad, ignore_bit, /*output=*/MakeWritableByteSpan(m_send_buffer).last(packet_len));
+}
+
+void V2Transport::AppendDecoyPacket(std::span<const std::byte> aad) noexcept
+{
+    AssertLockHeld(m_send_mutex);
+    const auto contents{m_decoy_rng.randbytes<std::byte>(m_decoy_rng.randrange(MAX_DECOY_CONTENTS_LEN + 1))};
+    AppendPacket(contents, aad, /*ignore_bit=*/true); //set the BIP324 ignore bit to true for decoy packets
+    LogDebug(BCLog::NET, "appending v2 decoy packet to send buffer (%u bytes contents), peer=%d", contents.size(), m_nodeid);
+}
+
+V2Transport::V2Transport(NodeId nodeid, bool initiating, const CKey& key, std::span<const std::byte> ent32, std::vector<uint8_t> garbage, const std::optional<uint256>& decoy_seed) noexcept
     : m_cipher{key, ent32},
       m_initiating{initiating},
       m_nodeid{nodeid},
@@ -1030,6 +1047,7 @@ V2Transport::V2Transport(NodeId nodeid, bool initiating, const CKey& key, std::s
       m_send_state{initiating ? SendState::AWAITING_KEY : SendState::MAYBE_V1}
 {
     Assume(m_send_garbage.size() <= MAX_GARBAGE_LEN);
+    if (decoy_seed) m_decoy_rng.Reseed(*decoy_seed);
     // Start sending immediately if we're the initiator of the connection.
     if (initiating) {
         LOCK(m_send_mutex);
@@ -1039,7 +1057,7 @@ V2Transport::V2Transport(NodeId nodeid, bool initiating, const CKey& key, std::s
 
 V2Transport::V2Transport(NodeId nodeid, bool initiating) noexcept
     : V2Transport{nodeid, initiating, GenerateRandomKey(),
-                  MakeByteSpan(GetRandHash()), GenerateRandomGarbage()} {}
+                  MakeByteSpan(GetRandHash()), GenerateRandomGarbage(), /*decoy_seed=*/std::nullopt} {}
 
 void V2Transport::SetReceiveState(RecvState recv_state) noexcept
 {
@@ -1177,6 +1195,7 @@ bool V2Transport::ProcessReceivedKeyBytes() noexcept
 
         // Switch sender state to READY.
         SetSendState(SendState::READY);
+        m_messages_until_decoy = 1 + m_decoy_rng.randrange(MAX_FIRST_DECOY_INTERVAL);
 
         // Append the garbage terminator to the send buffer.
         m_send_buffer.resize(m_send_buffer.size() + BIP324Cipher::GARBAGE_TERMINATOR_LEN);
@@ -1527,9 +1546,14 @@ bool V2Transport::SetMessageToSend(CSerializedNetMsg& msg) noexcept
         std::copy(msg.m_type.begin(), msg.m_type.end(), contents.data() + 1);
         std::copy(msg.data.begin(), msg.data.end(), contents.begin() + 1 + CMessageHeader::MESSAGE_TYPE_SIZE);
     }
+    // Occasionally send a decoy packet first. Its bytes are reported as part of the message.
+    Assume(m_messages_until_decoy > 0);
+    if (--m_messages_until_decoy == 0) {
+        AppendDecoyPacket(/*aad=*/{});
+        m_messages_until_decoy = 1 + m_decoy_rng.randrange(MAX_DECOY_INTERVAL);
+    }
     // Construct ciphertext in send buffer.
-    m_send_buffer.resize(contents.size() + BIP324Cipher::EXPANSION);
-    m_cipher.Encrypt(MakeByteSpan(contents), {}, false, MakeWritableByteSpan(m_send_buffer));
+    AppendPacket(MakeByteSpan(contents), /*aad=*/{}, /*ignore_bit=*/false);
     m_send_type = msg.m_type;
     // Release memory
     ClearShrink(msg.data);
