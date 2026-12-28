@@ -5,7 +5,7 @@
 // This is a translation to GCC extended asm syntax from YASM code by Intel
 // (available at the bottom of this file).
 
-#if defined(__x86_64__) || defined(__amd64__)
+#if !defined(DISABLE_OPTIMIZED_SHA256) && (defined(__x86_64__) || defined(__amd64__))
 
 #include <cstddef>
 #include <cstdint>
