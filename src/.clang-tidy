@@ -47,10 +47,12 @@ readability-avoid-const-params-in-decls,
 readability-const-return-type,
 readability-container-contains,
 readability-misleading-indentation,
+readability-misplaced-array-index,
 readability-redundant-access-specifiers,
 readability-redundant-declaration,
 readability-redundant-smartptr-get,
 readability-redundant-string-init,
+readability-simplify-subscript-expr,
 '
 HeaderFilterRegex: '.'
 WarningsAsErrors: '*'
