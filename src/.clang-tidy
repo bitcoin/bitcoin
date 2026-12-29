@@ -53,6 +53,7 @@ readability-redundant-declaration,
 readability-redundant-smartptr-get,
 readability-redundant-string-init,
 readability-simplify-subscript-expr,
+readability-string-compare,
 '
 HeaderFilterRegex: '.'
 WarningsAsErrors: '*'

@@ -981,7 +981,7 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
         key >> strKey;
         value >> strValue;
         const CTxDestination& dest{DecodeDestination(strAddress)};
-        if (strKey.compare("used") == 0) {
+        if (strKey == "used") {
             // Load "used" key indicating if an IsMine address has
             // previously been spent from with avoid_reuse option enabled.
             // The strValue is not used for anything currently, but could
