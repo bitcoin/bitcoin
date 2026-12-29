@@ -37,18 +37,19 @@ FUZZ_TARGET(utxo_total_supply)
     FuzzedDataProvider fuzzed_data_provider(buffer.data(), buffer.size());
     FakeNodeClock clock{ConsumeTime(fuzzed_data_provider, /*min=*/1296688602)}; // regtest genesis block timestamp
     /** The testing setup that creates a chainman only (no chainstate) */
-    ChainTestingSetup test_setup{
+    auto test_setup = MakeNoLogFileContext<ChainTestingSetup>(
         ChainType::REGTEST,
         {
             .extra_args = {
                 "-testactivationheight=bip34@2",
+                "-checkblockindex=0",
             },
-        },
-    };
+            .min_validation_cache = true,
+        });
     // Create chainstate
-    test_setup.LoadVerifyActivateChainstate();
-    auto& node{test_setup.m_node};
-    auto& chainman{*Assert(test_setup.m_node.chainman)};
+    test_setup->LoadVerifyActivateChainstate();
+    auto& node{test_setup->m_node};
+    auto& chainman{*Assert(test_setup->m_node.chainman)};
 
     const auto ActiveHeight = [&]() {
         LOCK(chainman.GetMutex());
