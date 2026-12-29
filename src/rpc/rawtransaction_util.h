@@ -86,7 +86,7 @@ struct TxDocOptions {
     std::optional<std::string> prevout_doc{};
     /// Customize the fee field's description (only meaningful when fee is true)
     std::optional<std::string> fee_doc{};
-    /// Elide vin inner fields but keep vin array with prevout expanded.
+    /// Elide the common vin fields while keeping the vin array visible.
     std::optional<std::string> vin_inner_elision{};
 };
 /** Explain the UniValue "decoded" transaction object, may include extra fields if processed by wallet **/

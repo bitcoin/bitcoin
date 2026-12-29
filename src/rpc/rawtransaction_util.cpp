@@ -385,7 +385,11 @@ std::vector<RPCResult> TxDoc(const TxDocOptions& opts)
         {
             {RPCResult::Type::STR_HEX, "hex", "hex-encoded witness data (if any)"},
         }},
+        {RPCResult::Type::NUM, "sequence", "The script sequence number"},
     };
+    if (opts.vin_inner_elision) {
+        vin_inner = ElideGroup(std::move(vin_inner), *opts.vin_inner_elision);
+    }
     if (opts.prevout) {
         vin_inner.emplace_back(
             RPCResult::Type::OBJ, "prevout", opts.prevout_optional, prevout_doc,
@@ -396,26 +400,6 @@ std::vector<RPCResult> TxDoc(const TxDocOptions& opts)
                 {RPCResult::Type::OBJ, "scriptPubKey", "", ScriptPubKeyDoc()},
             }
         );
-    }
-    vin_inner.emplace_back(RPCResult::Type::NUM, "sequence", "The script sequence number");
-
-    if (opts.vin_inner_elision) {
-        vin_inner = ElideGroup(std::move(vin_inner), *opts.vin_inner_elision);
-        if (opts.prevout) {
-            // prevout remains visible even when other fields are elided
-            std::vector<RPCResult> new_vin;
-            new_vin.reserve(vin_inner.size());
-            for (const auto& r : vin_inner) {
-                if (r.m_key_name == "prevout") {
-                    RPCResultOptions unopts = r.m_opts;
-                    unopts.print_elision = HelpElisionNone{};
-                    new_vin.emplace_back(r, std::move(unopts));
-                } else {
-                    new_vin.push_back(r);
-                }
-            }
-            vin_inner = std::move(new_vin);
-        }
     }
 
     auto fields = std::vector<RPCResult>{
