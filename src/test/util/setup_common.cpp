@@ -306,7 +306,7 @@ ChainTestingSetup::ChainTestingSetup(const ChainType chainType, TestOpts opts)
         ChainstateManager::Options chainman_opts{
             .chainparams = chainparams,
             .datadir = m_args.GetDataDirNet(),
-            .check_block_index = 1,
+            .check_block_index = m_node.args->GetArg<int32_t>("-checkblockindex", 1),
             .notifications = *m_node.notifications,
             .signals = m_node.validation_signals.get(),
             // Use no worker threads while fuzzing to avoid racy non-determinism
