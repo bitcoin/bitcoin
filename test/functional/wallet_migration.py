@@ -112,9 +112,9 @@ class WalletMigrationTest(BitcoinTestFramework):
         assert_equal(addr_info['ismine'], is_mine)
         assert_equal(addr_info['ischange'], is_change)
         if label is not None:
-            assert_equal(addr_info['labels'], [label]),
+            assert_equal(addr_info['labels'], [label])
         else:
-            assert_equal(addr_info['labels'], []),
+            assert_equal(addr_info['labels'], [])
 
     def assert_no_tmp_db(self, path):
         """Assert that no temporary migration database was left behind under 'path'"""

@@ -4,6 +4,7 @@ target-version = "py310"
 select = [
     "B006", # mutable-argument-default
     "B008", # function-call-in-default-argument
+    "COM818", # trailing-comma-on-bare-tuple
     "E", # pycodestyle errors
     "F", # pyflakes errors
     "PLE",  # Pylint errors

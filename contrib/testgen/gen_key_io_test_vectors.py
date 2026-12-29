@@ -236,15 +236,15 @@ def rand_bytes(*, size):
 def gen_invalid_vectors():
     '''Generate invalid test vectors'''
     # start with some manual edge-cases
-    yield "",
-    yield "x",
+    yield ("",)
+    yield ("x",)
     glist = [gen_invalid_base58_vector, gen_invalid_bech32_vector]
     tlist = [templates, bech32_ng_templates]
     while True:
         for template, invalid_vector_generator in [(t, g) for g, l in zip(glist, tlist) for t in l]:
             val = invalid_vector_generator(template)
             if not is_valid(val):
-                yield val,
+                yield (val,)
 
 if __name__ == '__main__':
     import json
