@@ -56,15 +56,14 @@ FUZZ_TARGET(utxo_total_supply)
         return chainman.ActiveHeight();
     };
     const auto PrepareNextBlock = [&]() {
-        // Use OP_FALSE to avoid BIP30 check from hitting early
         auto block = PrepareBlock(node, {
-            .coinbase_output_script = CScript() << OP_FALSE,
+            .use_mempool = false,
+            .coinbase_output_script = CScript() << OP_TRUE,
+            .test_block_validity = false,
         });
-        // Replace OP_FALSE with OP_TRUE
         {
             CMutableTransaction tx{*block->vtx.back()};
             tx.nLockTime = 0; // Use the same nLockTime for all as we want to duplicate one of them.
-            tx.vout.at(0).scriptPubKey = CScript{} << OP_TRUE;
             block->vtx.back() = MakeTransactionRef(tx);
         }
         return block;
