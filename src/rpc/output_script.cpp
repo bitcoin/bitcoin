@@ -21,7 +21,10 @@
 #include <tinyformat.h>
 #include <univalue.h>
 #include <util/check.h>
+#include <util/strencodings.h>
+#include <util/translation.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -95,25 +98,56 @@ static RPCMethod validateaddress()
     };
 }
 
+static UniValue CreateMultisigFromKeyExpressions(int required, const UniValue& keys, std::string_view address_type)
+{
+    const auto output_type{ParseOutputType(address_type)};
+    if (!output_type) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, tfm::format("Unknown address type '%s'", address_type));
+    }
+    if (*output_type != OutputType::BECH32 && *output_type != OutputType::BECH32M) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Key expressions require address_type \"bech32\" or \"bech32m\"");
+    }
+
+    std::vector<std::string> key_expressions;
+    key_expressions.reserve(keys.size());
+    for (const UniValue& key : keys.getValues()) {
+        key_expressions.push_back(key.get_str());
+    }
+
+    const auto descriptor{CreateMultisigDescriptor(required, key_expressions, *output_type)};
+    if (!descriptor) {
+        const MultisigError& error{descriptor.error()};
+        if (!error.key_index) throw JSONRPCError(RPC_INVALID_PARAMETER, error.message.original);
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, tfm::format("Key at index %u: %s", *error.key_index, error.message.original));
+    }
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("descriptor", *descriptor);
+    return result;
+}
+
 static RPCMethod createmultisig()
 {
     return RPCMethod{
         "createmultisig",
         "Creates a multi-signature address with n signatures of m keys required.\n"
-        "It returns a json object with the address and redeemScript.\n",
+        "It returns a json object with the address and redeemScript.\n"
+        "If the keys are key expressions with origin ([fingerprint/path]xpub), it returns only a ranged,\n"
+        "multipath descriptor (/<0;1>/*), with the keys sorted.\n",
         {
             {"nrequired", RPCArg::Type::NUM, RPCArg::Optional::NO, "The number of required signatures out of the m keys."},
-            {"keys", RPCArg::Type::ARR, RPCArg::Optional::NO, "The hex-encoded public keys.",
+            {"keys", RPCArg::Type::ARR, RPCArg::Optional::NO, "The hex-encoded public keys, or the key expressions. All keys must be of the same kind.",
                 {
-                    {"key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The hex-encoded public key"},
+                    {"key", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "A hex-encoded public key, or a key expression with origin and no derivation of its own"},
                 }},
-            {"address_type", RPCArg::Type::STR, RPCArg::Default{"legacy"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\"."},
+            {"address_type", RPCArg::Type::STR, RPCArg::Default{"legacy"}, "The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\" for hex-encoded public keys, "
+                "and \"bech32\" (wsh(sortedmulti(...))) or \"bech32m\" (tr(musig(...),sortedmulti_a(...))) for key expressions."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::STR, "address", "The value of the new multisig address."},
-                {RPCResult::Type::STR_HEX, "redeemScript", "The string value of the hex-encoded redemption script."},
+                {RPCResult::Type::STR, "address", /*optional=*/true, "The value of the new multisig address. Only for hex-encoded public keys."},
+                {RPCResult::Type::STR_HEX, "redeemScript", /*optional=*/true, "The string value of the hex-encoded redemption script. Only for hex-encoded public keys."},
                 {RPCResult::Type::STR, "descriptor", "The descriptor for this multisig"},
                 {RPCResult::Type::ARR, "warnings", /*optional=*/true, "Any warnings resulting from the creation of this multisig",
                 {
@@ -125,7 +159,10 @@ static RPCMethod createmultisig()
             "\nCreate a multisig address from 2 public keys\n"
             + HelpExampleCli("createmultisig", "2 \"[\\\"03789ed0bb717d88f7d321a368d905e7430207ebbd82bd342cf11ae157a7ace5fd\\\",\\\"03dbc6764b8884a92e871274b87583e6d5c2a58819473e17e107ef3f6aa5a61626\\\"]\"") +
             "\nAs a JSON-RPC call\n"
-            + HelpExampleRpc("createmultisig", "2, [\"03789ed0bb717d88f7d321a368d905e7430207ebbd82bd342cf11ae157a7ace5fd\",\"03dbc6764b8884a92e871274b87583e6d5c2a58819473e17e107ef3f6aa5a61626\"]")
+            + HelpExampleRpc("createmultisig", "2, [\"03789ed0bb717d88f7d321a368d905e7430207ebbd82bd342cf11ae157a7ace5fd\",\"03dbc6764b8884a92e871274b87583e6d5c2a58819473e17e107ef3f6aa5a61626\"]")+
+            "\nCreate a 2-of-3 P2WSH multisig descriptor from key expressions\n"
+            + HelpExampleCli("createmultisig",
+                "2 '[\"[6738736c/48h/0h/0h/2h]xpub6FC1fXFP1GXLX5TKtcjHGT4q89SDRehkQLtbKJ2PzWcvbBHtyDsJPLtpLtkGqYNYZdVVAjRQ5kug9CsapegmmeRutpP7PW4u4wVF9JfkDhw\",\"[b2b1f0cf/48h/0h/0h/2h]xpub6EWhjpPa6FqrcaPBuGBZRJVjzGJ1ZsMygRF26RwN932Vfkn1gyCiTbECVitBjRCkexEvetLdiqzTcYimmzYxyR1BZ79KNevgt61PDcukmC7\",\"[a666a867/44h/0h/0h/100h]xpub6Dgsze3ujLi1EiHoCtHFMS9VLS1UheVqxrHGfP7sBJ2DBfChEUHV4MDwmxAXR2ayeytpwm3zJEU3H3pjCR6q6U5sP2p2qzAD71x9z5QShK2\"]' bech32")
                 },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
         {
@@ -133,6 +170,16 @@ static RPCMethod createmultisig()
 
             // Get the public keys
             const UniValue& keys = request.params[1].get_array();
+
+            // Anything that is not hex is a key expression. A mix of both is rejected.
+            const auto hex_keys{std::ranges::count_if(keys.getValues(), [](const UniValue& key) { return IsHex(key.get_str()); })};
+            if (hex_keys == 0 && !keys.empty()) {
+                return CreateMultisigFromKeyExpressions(required, keys, self.Arg<std::string_view>("address_type"));
+            }
+            if (static_cast<size_t>(hex_keys) != keys.size()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Keys must be all hex-encoded public keys or all key expressions");
+            }
+
             std::vector<CPubKey> pubkeys;
             pubkeys.reserve(keys.size());
             for (unsigned int i = 0; i < keys.size(); ++i) {
