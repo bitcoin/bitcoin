@@ -13,8 +13,6 @@ from test_framework.util import (
     assert_equal,
 )
 
-from test_framework.descriptors import descsum_create
-
 
 class WalletMultisigDescriptorPSBTTest(BitcoinTestFramework):
     def set_test_params(self):
@@ -33,7 +31,7 @@ class WalletMultisigDescriptorPSBTTest(BitcoinTestFramework):
         hdkey_info = wallet.derivehdkey("m/44h/1h/0h")
         # Keep all key origin information (master key fingerprint and all derivation steps) for proper support of hardware devices
         # See section 'Key origin identification' in 'doc/descriptors.md' for more details...
-        return f"{hdkey_info['origin']}{hdkey_info['xpub']}/<0;1>/*"
+        return f"{hdkey_info['origin']}{hdkey_info['xpub']}"
 
     @staticmethod
     def _check_psbt(psbt, to, value, multisig):
@@ -52,7 +50,7 @@ class WalletMultisigDescriptorPSBTTest(BitcoinTestFramework):
         for i in range(self.N):
             self.node.createwallet(wallet_name=f"{self.name}_{i}", blank=True, disable_private_keys=True)
             multisig = self.node.get_wallet_rpc(f"{self.name}_{i}")
-            desc = descsum_create(f"wsh(sortedmulti({self.M},{','.join(xpubs)}))")
+            desc = self.node.createmultisig(self.M, xpubs, "bech32")["descriptor"]
             self.log.debug(desc)
             result = multisig.importdescriptors([
                 {
