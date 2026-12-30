@@ -738,7 +738,8 @@ class HTTPBasicsTest (BitcoinTestFramework):
 
             # Connections all succeed up to the limit
             with self.node.assert_debug_log(
-                expected_msgs = [f"method=invalidrpc_{i} " for i in range(1, MAX_HTTP_CONNECTIONS + 1)]
+                expected_msgs = [f"method=invalidrpc_{i} " for i in range(1, MAX_HTTP_CONNECTIONS + 1)],
+                unexpected_msgs = ["HTTP connection limit reached"]
             ):
                 for i in range(1, MAX_HTTP_CONNECTIONS + 1):
                     conn = BitcoinHTTPConnection(self.node)
@@ -746,9 +747,10 @@ class HTTPBasicsTest (BitcoinTestFramework):
                     conn.post('/', f'{{"method": "invalidrpc_{i}"}}', connection_header='keep-alive').read()
                     connections.append(conn)
 
-            # The next connection is over the limit, expect it to timeout
+            # The next connection is over the limit, expect it to timeout.
+            # As it is waiting for a free slot, a warning is logged.
             with self.node.assert_debug_log(
-                expected_msgs = [],
+                expected_msgs = [f"[warning] HTTP connection limit reached ({MAX_HTTP_CONNECTIONS} connections) and at least one new connection is waiting"],
                 unexpected_msgs = ["method=never_accepted"]
             ):
                 conn = BitcoinHTTPConnection(self.node)
@@ -794,27 +796,40 @@ class HTTPBasicsTest (BitcoinTestFramework):
         self.node._rpc = self.node.create_new_rpc_connection(mode="AUTHPROXY")
 
         GENESIS_HASH = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
+        WARNING = f"[warning] HTTP connection limit reached ({LIMIT} connections) and at least one new connection is waiting"
         connections = []
-        for _ in range(LIMIT):
-            conn = BitcoinHTTPConnection(self.node)
-            # Keep-alive client: the connection stays open after the reply.
-            assert GENESIS_HASH in conn.get('/rest/blockhashbyheight/0.json', connection_header='keep-alive').read().decode()
-            connections.append(conn)
+        # Reaching the limit alone is not logged.
+        with self.node.assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING]):
+            for _ in range(LIMIT):
+                conn = BitcoinHTTPConnection(self.node)
+                # Keep-alive client: the connection stays open after the reply.
+                assert GENESIS_HASH in conn.get('/rest/blockhashbyheight/0.json', connection_header='keep-alive').read().decode()
+                connections.append(conn)
 
-        # Let all clients be idle for a while.
-        time.sleep(1)
+            # Let all clients be idle for a while.
+            time.sleep(1)
 
         # A new connection is over the limit. The idle clients keep their
-        # slots, so it is not accepted.
-        conn = BitcoinHTTPConnection(self.node)
-        conn.set_timeout(5)
-        assert_raises(TimeoutError, lambda: conn.get('/rest/blockhashbyheight/0.json').read())
+        # slots, so it is not accepted. A warning is logged, with the default
+        # log settings, as it is waiting for a free slot.
+        with self.node.assert_debug_log(expected_msgs=[WARNING]):
+            conn = BitcoinHTTPConnection(self.node)
+            conn.set_timeout(5)
+            assert_raises(TimeoutError, lambda: conn.get('/rest/blockhashbyheight/0.json').read())
 
         for client in connections:
             assert not client.sock_closed()
 
+        # Another waiting connection shortly after: the warning is not
+        # repeated (at most once per HTTP_CONNECTION_LIMIT_WARNING_INTERVAL,
+        # 1 minute).
+        with self.node.assert_debug_log(expected_msgs=[], unexpected_msgs=[WARNING]):
+            conn2 = BitcoinHTTPConnection(self.node)
+            conn2.set_timeout(3)
+            assert_raises(TimeoutError, lambda: conn2.get('/rest/blockhashbyheight/0.json').read())
+
         # Clean up
-        for client in connections + [conn]:
+        for client in connections + [conn, conn2]:
             client.close_sock()
 
 
