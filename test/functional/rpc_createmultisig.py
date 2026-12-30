@@ -10,6 +10,7 @@ import os
 
 from test_framework.address import address_to_scriptpubkey
 from test_framework.descriptors import descsum_create
+from test_framework.extendedkey import ExtendedPrivateKey
 from test_framework.key import ECPubKey
 from test_framework.messages import COIN
 from test_framework.script_util import keys_to_multisig_script
@@ -54,6 +55,7 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
         self.test_multisig_script_limit()
         self.test_mixing_uncompressed_and_compressed_keys(node0)
         self.test_sortedmulti_descriptors_bip67()
+        self.test_key_expressions()
 
         # Check that bech32m is currently not allowed
         assert_raises_rpc_error(-5, "createmultisig cannot create bech32m multisig addresses", self.nodes[0].createmultisig, 2, self.pub, "bech32m")
@@ -222,6 +224,34 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
             sorted_key_str = ','.join(t['sorted_keys'])
             sorted_key_desc = descsum_create('sh(multi(2,{}))'.format(sorted_key_str))
             assert_equal(self.nodes[0].deriveaddresses(sorted_key_desc)[0], t['address'])
+
+    def test_key_expressions(self):
+        self.log.info('Testing createmultisig with key expressions')
+        node = self.nodes[0]
+
+        def key_expression(master):
+            account = master.derive_path("m/48h/1h/0h/2h").pubkey()
+            return f"[{master.pubkey()._fingerprint().hex()}/48h/1h/0h/2h]{account.to_string()}"
+
+        keys = [key_expression(ExtendedPrivateKey.generate()) for _ in range(3)]
+
+        self.log.info('Check key expressions return only a descriptor')
+        sorted_keys = ",".join(f"{k}/<0;1>/*" for k in sorted(keys))
+        res = node.createmultisig(2, keys, "bech32")
+        assert_equal(set(res), {"descriptor"})
+        assert_equal(res["descriptor"], descsum_create(f"wsh(sortedmulti(2,{sorted_keys}))"))
+        assert node.createmultisig(2, keys, "bech32m")["descriptor"].startswith("tr(musig(")
+
+        self.log.info('Check key expressions require bech32 or bech32m')
+        assert_raises_rpc_error(-8, 'Key expressions require address_type "bech32" or "bech32m"', node.createmultisig, 2, keys)
+        assert_raises_rpc_error(-8, 'Key expressions require address_type "bech32" or "bech32m"', node.createmultisig, 2, keys, "p2sh-segwit")
+
+        self.log.info('Check hex keys and key expressions cannot be mixed')
+        assert_raises_rpc_error(-8, "Keys must be all hex-encoded public keys or all key expressions", node.createmultisig, 2, [keys[0], keys[1], self.pub[0]], "bech32")
+
+        self.log.info('Check errors from CreateMultisigDescriptor() are reported')
+        assert_raises_rpc_error(-5, "Key at index 2: Duplicate", node.createmultisig, 2, [keys[0], keys[1], keys[0]], "bech32")
+        assert_raises_rpc_error(-8, "The threshold must be between 1 and 3", node.createmultisig, 4, keys, "bech32")
 
 
 if __name__ == '__main__':
