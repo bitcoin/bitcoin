@@ -2,8 +2,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/consensus.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
+#include <script/script.h>
+#include <serialize.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
@@ -54,8 +57,12 @@ FUZZ_TARGET(sighash_cache)
 
     // Get inputs to the sighash function that won't change across types.
     const auto scriptcode{ConsumeScript(provider)};
+    // EvalScript() rejects larger scripts, and hashing them 200 times is slow.
+    if (scriptcode.size() > MAX_SCRIPT_SIZE) return;
     const auto tx{ConsumeTransaction(provider, std::nullopt)};
     if (tx.vin.empty()) return;
+    // Consensus rejects larger transactions.
+    if (GetSerializeSize(TX_NO_WITNESS(tx)) * WITNESS_SCALE_FACTOR > MAX_BLOCK_WEIGHT) return;
     const auto in_index{provider.ConsumeIntegralInRange<uint32_t>(0, tx.vin.size() - 1)};
     const auto amount{ConsumeMoney(provider)};
     const auto sigversion{(SigVersion)provider.ConsumeIntegralInRange(0, 1)};
