@@ -21,7 +21,7 @@ Date:   Thu Mar 26 07:09:43 2026 +0100
 
 --- a/qtbase/src/corelib/thread/qyieldcpu.h
 +++ b/qtbase/src/corelib/thread/qyieldcpu.h
-@@ -31,7 +31,9 @@ void qYieldCpu(void)
+@@ -32,7 +32,9 @@ void qYieldCpu(void)
      noexcept
  #endif
  {
@@ -32,7 +32,7 @@ Date:   Thu Mar 26 07:09:43 2026 +0100
      __yield();              // Generic
  #elif defined(_YIELD_PROCESSOR) && defined(Q_CC_MSVC)
      _YIELD_PROCESSOR();     // Generic; MSVC's <atomic>
-@@ -45,9 +47,6 @@ void qYieldCpu(void)
+@@ -46,9 +48,6 @@ void qYieldCpu(void)
      _mm_pause();
  #elif defined(Q_PROCESSOR_X86)
      __asm__("pause");           // hopefully asm() works in this compiler

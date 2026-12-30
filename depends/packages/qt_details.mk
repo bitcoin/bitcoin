@@ -1,15 +1,15 @@
-qt_details_version := 6.8.4
+qt_details_version := 6.8.6
 qt_details_download_path := https://download.qt.io/archive/qt/6.8/$(qt_details_version)/submodules
 qt_details_suffix := everywhere-opensource-src-$(qt_details_version).tar.xz
 
 qt_details_qtbase_file_name := qtbase-$(qt_details_suffix)
-qt_details_qtbase_sha256_hash := 532dfbf3fa3cbc68fa37441ea9e81c5009da044eaecda78ffaeafd8bd125532f
+qt_details_qtbase_sha256_hash := 6bfa041753e7106174ea0863c39e010f9adda2b49753896b47136fd752e7d893
 
 qt_details_qttranslations_file_name := qttranslations-$(qt_details_suffix)
-qt_details_qttranslations_sha256_hash := 33b1fd1d75598cbf54da12263957f18292c9fb01e42fcc3ab9bd2f8ac79763b7
+qt_details_qttranslations_sha256_hash := f934894cf304a5eb5887dc2d84678dcff3e3ec10a891bdd1587f9705ac4effe5
 
 qt_details_qttools_file_name := qttools-$(qt_details_suffix)
-qt_details_qttools_sha256_hash := c6030ea66d7be1ca7e3b40578beb35b0f4ff4014277d8e051d3219759f6ab399
+qt_details_qttools_sha256_hash := f9d04ce3aada2230073ed914897553895234193f0a2947627ceb2dffd3c2677a
 
 qt_details_patches_path := $(PATCHES_PATH)/qt
 
