@@ -14,8 +14,11 @@
 #include <txmempool.h>
 #include <util/check.h>
 
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 
@@ -128,3 +131,52 @@ static void MempoolEviction(benchmark::Bench& bench)
 }
 
 BENCHMARK(MempoolEviction);
+
+static void MempoolTrimWithOutpoints(benchmark::Bench& bench)
+{
+    const auto setup = MakeNoLogFileContext<const ChainTestingSetup>(ChainType::REGTEST, {.setup_validation_interface = false});
+    CTxMemPool& pool = *Assert(setup->m_node.mempool);
+    LOCK2(cs_main, pool.cs);
+
+    // Each higher-fee child pays for its parent, so the pair forms one eviction chunk.
+    // Increase the child fee with each pair to evict the oldest pairs first.
+    uint32_t index{0};
+    const auto add_pairs = [&](size_t count) EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs) {
+        for (size_t i{0}; i < count; ++i) {
+            CMutableTransaction tx;
+            tx.vin.emplace_back(COutPoint{Txid{}, index++});
+            tx.vin.back().scriptWitness = CScriptWitness{{std::vector<unsigned char>(72), std::vector<unsigned char>(33)}};
+            tx.vout.emplace_back(COIN, CScript{} << OP_1);
+            const auto parent{MakeTransactionRef(tx)};
+            AddTx(parent, /*nFee=*/1000, pool);
+
+            const CAmount child_fee{10'000 + index};
+            tx.vin.front().prevout = COutPoint{parent->GetHash(), 0};
+            tx.vout.front().nValue -= child_fee;
+            AddTx(MakeTransactionRef(std::move(tx)), child_fee, pool);
+        }
+    };
+
+    // -asymptote sets the number of pairs kept in the pool between epochs.
+    constexpr size_t BATCH{512};
+    const double n{bench.complexityN()};
+    assert(n < COIN - 10'000 - BATCH * bench.epochs());
+    const size_t pairs{n >= 1 ? static_cast<size_t>(n) : 8192};
+    add_pairs(pairs);
+    bench.batch(BATCH).unit("pair").setup([&]() NO_THREAD_SAFETY_ANALYSIS {
+        add_pairs(BATCH);
+        assert(pool.size() == 2 * (pairs + BATCH));
+    }).run([&]() NO_THREAD_SAFETY_ANALYSIS {
+        // NANOBENCH_ENDLESS repeats the timed operation without repeating setup.
+        if (pool.size() == 2 * pairs) add_pairs(BATCH);
+        for (size_t i{0}; i < BATCH; ++i) {
+            std::vector<COutPoint> outpoints;
+            // Set the limit just below current usage to evict a single chunk.
+            pool.TrimToSize(pool.DynamicMemoryUsage() - 1, &outpoints);
+            assert(outpoints.size() == 2);
+        }
+        assert(pool.size() == 2 * pairs);
+    });
+}
+
+BENCHMARK(MempoolTrimWithOutpoints);
