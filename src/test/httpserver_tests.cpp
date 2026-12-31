@@ -15,6 +15,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <array>
 #include <memory>
 #include <string_view>
 
@@ -649,6 +650,24 @@ BOOST_AUTO_TEST_CASE(http_request_state_tests)
         BOOST_CHECK_EQUAL(client->GetRecvBuffer().size(), 21);
         BOOST_CHECK(!HTTPRemoteClient::TryReadRequest(client));
         BOOST_CHECK_EQUAL(client->GetRecvBuffer().size(), 21);
+    }
+    {
+        // Reject unsupported or duplicate Transfer-Encoding headers and bare CR in request line.
+        constexpr std::array<std::string_view, 5> bad_requests{{
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: identity\r\nContent-Length: 2\r\n\r\n{}",
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n0\r\n\r\n",
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "GET /\rbad HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        }};
+        for (const auto raw : bad_requests) {
+            std::shared_ptr<DummyClient> client{std::make_shared<DummyClient>()};
+            client->Receive(raw);
+            BOOST_CHECK(!HTTPRemoteClient::TryReadRequest(client));
+            BOOST_REQUIRE(client->GetRequest());
+            BOOST_CHECK_EQUAL(client->GetRequest()->GetState(), Error);
+            BOOST_CHECK(client->GetRecvBuffer().empty());
+        }
     }
     {
         // Headers sent in batches that are below MAX_HEADERS_SIZE but the total is excessive

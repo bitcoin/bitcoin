@@ -384,10 +384,10 @@ bool HTTPRequest::LoadControlData(LineReader& reader)
     // Three words separated by spaces, terminated by \n or \r\n
     if (request_line.length() < MIN_REQUEST_LINE_LENGTH) throw std::runtime_error("HTTP request line too short");
 
-    // NUL is not a valid tchar and would silently truncate
-    // C-string-based parsers rather than being rejected as malformed.
+    // NUL and bare CR are not valid in a request line and could cause parser
+    // desynchronization with downstream C-string or line-oriented parsers.
     // tchar: https://www.rfc-editor.org/info/rfc7230/#section-3.2.6
-    if (request_line.find('\0') != std::string_view::npos) throw std::runtime_error("Invalid request line contains NUL");
+    if (request_line.find_first_of("\r\0", 0, 2) != std::string_view::npos) throw std::runtime_error("Invalid request line contains invalid character");
 
     const std::vector<std::string_view> parts{Split<std::string_view>(request_line, " ")};
     if (parts.size() != 3) throw std::runtime_error("HTTP request line malformed");
@@ -430,8 +430,14 @@ bool HTTPRequest::LoadHeaders(LineReader& reader)
 bool HTTPRequest::LoadBody(LineReader& reader)
 {
     // https://httpwg.org/specs/rfc9112.html#message.body
-    auto transfer_encoding_header = m_headers.FindFirst("Transfer-Encoding");
-    if (transfer_encoding_header && ToLower(transfer_encoding_header.value()) == "chunked") {
+    auto transfer_encoding_headers{m_headers.FindAll("Transfer-Encoding")};
+    if (!transfer_encoding_headers.empty()) {
+        // Reject multiple or unsupported Transfer-Encoding values instead of
+        // falling through to Content-Length or treating the request as bodyless,
+        // which can enable HTTP request smuggling (RFC 9112 §6.1 / §6.3).
+        if (transfer_encoding_headers.size() != 1 || ToLower(transfer_encoding_headers[0]) != "chunked") {
+            throw std::runtime_error("Unsupported Transfer-Encoding");
+        }
         // Transfer-Encoding: https://datatracker.ietf.org/doc/html/rfc7230.html#section-3.3.1
         // Chunked Transfer Coding: https://datatracker.ietf.org/doc/html/rfc7230.html#section-4.1
         // see evhttp_handle_chunked_read() in libevent http.c
