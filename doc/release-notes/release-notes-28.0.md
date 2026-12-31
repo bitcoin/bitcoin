@@ -226,7 +226,7 @@ Wallet
 
 - A new `max_tx_weight` option has been added to the RPCs `fundrawtransaction`, `walletcreatefundedpsbt`, and `send`.
 It specifies the maximum transaction weight. If the limit is exceeded during funding, the transaction will not be built.
-The default value is 4,000,000 WU. (#29523)
+The default value is 400,000 WU. (#29523)
 
 - A new `createwalletdescriptor` RPC allows users to add new automatically generated
   descriptors to their wallet. This can be used to upgrade wallets created prior to the
