@@ -417,11 +417,35 @@ def verify_shasums_signature(
     return (ReturnCode.SUCCESS, good_trusted, good_untrusted, unknown, bad, expired)
 
 
+def is_safe_filename(filename: str) -> bool:
+    """Return whether a filename from SHA256SUMS is a single safe basename."""
+    return (
+        bool(filename)
+        and not filename.startswith('-')
+        and filename not in ('.', '..')
+        and '/' not in filename
+        and '\\' not in filename
+        and '\x00' not in filename
+        and PurePath(filename).name == filename
+    )
+
+
 def parse_sums_file(sums_file_path: str, filename_filter: list[str]) -> list[list[str]]:
     # extract hashes/filenames of binaries to verify from hash file;
     # each line has the following format: "<hash> <binary_filename>"
+    entries: list[list[str]] = []
     with open(sums_file_path, 'r') as hash_file:
-        return [line.split()[:2] for line in hash_file if len(filename_filter) == 0 or any(f in line for f in filename_filter)]
+        for line in hash_file:
+            if len(filename_filter) != 0 and not any(f in line for f in filename_filter):
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            file_hash, filename = parts[:2]
+            if not is_safe_filename(filename):
+                raise ValueError(f"Unsafe filename in {sums_file_path}: {filename!r}")
+            entries.append([file_hash, filename])
+    return entries
 
 
 def verify_binary_hashes(hashes_to_verify: list[list[str]]) -> tuple[ReturnCode, dict[str, str]]:

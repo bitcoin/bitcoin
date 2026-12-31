@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import subprocess
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -16,6 +17,7 @@ import verify
 def main():
     """Tests ordered roughly from faster to slower."""
     test_inactive_signature_quorum()
+    test_reject_unsafe_sum_filenames()
     expect_code(run_verify("", "pub", '0.32'), 4, "Nonexistent version should fail")
     expect_code(run_verify("", "pub", '0.32.awefa.12f9h'), 11, "Malformed version should fail")
     expect_code(run_verify('--min-good-sigs 20', "pub", "22.0"), 9, "--min-good-sigs 20 should fail")
@@ -117,6 +119,34 @@ def test_inactive_signature_quorum():
         assert result == verify.ReturnCode.NOT_ENOUGH_GOOD_SIGS
 
     print("✓ 'Inactive signature quorum' passed")
+
+
+def test_reject_unsafe_sum_filenames():
+    unsafe_names = [
+        "../../evil.tar.gz",
+        "/etc/passwd",
+        "subdir/bitcoin.tar.gz",
+        "subdir\\bitcoin.tar.gz",
+        "-O/tmp/pwn",
+        ".",
+        "..",
+    ]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        sums_path = Path(tmpdir) / "SHA256SUMS"
+        for name in unsafe_names:
+            sums_path.write_text(f"{'0' * 64}  {name}\n")
+            try:
+                verify.parse_sums_file(str(sums_path), [])
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"Expected unsafe filename {name!r} to be rejected")
+
+        valid_name = "bitcoin-22.0-x86_64-linux-gnu.tar.gz"
+        sums_path.write_text(f"{'0' * 64}  {valid_name}\n")
+        assert verify.parse_sums_file(str(sums_path), []) == [['0' * 64, valid_name]]
+
+    print("✓ 'Reject unsafe SHA256SUMS filenames' passed")
 
 
 def run_verify(global_args: str, command: str, command_args: str) -> subprocess.CompletedProcess:
