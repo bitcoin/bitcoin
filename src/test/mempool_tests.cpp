@@ -7,11 +7,15 @@
 #include <test/util/time.h>
 #include <test/util/txmempool.h>
 #include <txmempool.h>
+#include <util/task_runner.h>
 #include <util/time.h>
+#include <util/translation.h>
+#include <validationinterface.h>
 
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
+#include <memory>
 #include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(mempool_tests, TestingSetup)
@@ -139,6 +143,65 @@ BOOST_AUTO_TEST_CASE(MempoolRemoveTest)
     testPool.removeRecursive(CTransaction(txParent), REMOVAL_REASON_DUMMY);
     BOOST_CHECK_EQUAL(testPool.size(), poolSize - 6);
     BOOST_CHECK_EQUAL(testPool.size(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(MempoolTrimUncache)
+{
+    struct Subscriber final : CValidationInterface {
+        std::vector<Txid> evicted;
+        void TransactionRemovedFromMempool(const CTransactionRef& tx, MemPoolRemovalReason reason, uint64_t) override
+        {
+            if (reason == MemPoolRemovalReason::SIZELIMIT) evicted.push_back(tx->GetHash());
+        }
+    };
+    // Deliver notifications immediately so queued callbacks cannot keep removed transactions alive.
+    ValidationSignals signals{std::make_unique<util::ImmediateTaskRunner>()};
+    const auto sub{std::make_shared<Subscriber>()};
+    signals.RegisterSharedValidationInterface(sub);
+    auto opts{MemPoolOptionsForTest(m_node)};
+    opts.signals = &signals;
+    bilingual_str error;
+    CTxMemPool pool{opts, error};
+    BOOST_REQUIRE(error.empty());
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    CMutableTransaction keep;
+    keep.vin.emplace_back(COutPoint{Txid{}, 0});
+    keep.vout.emplace_back(COIN, CScript{} << OP_1);
+    TryAddToMempool(pool, entry.Fee(1'000'000).FromTx(keep));
+
+    CMutableTransaction parent;
+    parent.vin.emplace_back(COutPoint{Txid{}, 1});
+    parent.vout.emplace_back(COIN, CScript{} << OP_1);
+    TryAddToMempool(pool, entry.Fee(1000).FromTx(parent));
+
+    // The child pays for the low-fee parent. The other parent stays in the pool.
+    CMutableTransaction child;
+    child.vin.emplace_back(COutPoint{keep.GetHash(), 0});
+    child.vin.emplace_back(COutPoint{parent.GetHash(), 0});
+    child.vin.emplace_back(COutPoint{Txid{}, 2});
+    child.vin.back().scriptWitness = CScriptWitness{{{1, 2, 3}}};
+    child.vout.emplace_back(COIN, CScript{} << OP_1);
+    TryAddToMempool(pool, entry.Fee(40'000).FromTx(child));
+    BOOST_REQUIRE_EQUAL(pool.size(), 3U);
+    const std::weak_ptr<const CTransaction> child_ref{pool.get(child.GetHash())};
+    BOOST_REQUIRE(!child_ref.expired());
+
+    // Choose transactions whose txid order differs from the chunk's reverse topological order.
+    BOOST_REQUIRE(parent.GetHash() < child.GetHash());
+    const COutPoint sentinel{Txid{}, 3};
+    std::vector<COutPoint> uncache{sentinel};
+    pool.TrimToSize(pool.DynamicMemoryUsage() - 1, &uncache);
+    BOOST_REQUIRE_EQUAL(pool.size(), 1U);
+    BOOST_CHECK(pool.exists(keep.GetHash()));
+    BOOST_CHECK(child_ref.expired());
+
+    const std::vector<Txid> expected_evictions{parent.GetHash(), child.GetHash()};
+    BOOST_CHECK(sub->evicted == expected_evictions);
+    // Check inputs after the whole chunk has left, in child-first order.
+    const std::vector<COutPoint> expected{sentinel, child.vin[1].prevout, child.vin[2].prevout, parent.vin[0].prevout};
+    BOOST_CHECK(uncache == expected);
 }
 
 BOOST_AUTO_TEST_CASE(MempoolSizeLimitTest)
