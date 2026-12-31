@@ -914,7 +914,7 @@ void CTxMemPool::TrimToSize(size_t sizelimit, std::vector<COutPoint>* pvNoSpends
     CFeeRate maxFeeRateRemoved(0);
 
     while (!mapTx.empty() && DynamicMemoryUsage() > sizelimit) {
-        const auto &[worst_chunk, feeperweight] = m_txgraph->GetWorstMainChunk();
+        auto [worst_chunk, feeperweight] = m_txgraph->GetWorstMainChunk();
         FeePerVSize feerate = ToFeePerVSize(feeperweight);
         CFeeRate removed{feerate.fee, feerate.size};
 
@@ -937,12 +937,14 @@ void CTxMemPool::TrimToSize(size_t sizelimit, std::vector<COutPoint>* pvNoSpends
             }
         }
 
-        setEntries stage;
+        // Keep removal notifications in txid order without allocating a set.
+        // The input scan below still uses the original reverse-topological order.
+        std::ranges::sort(worst_chunk, CompareIteratorByHash{}, [](const TxGraph::Ref* ref) {
+            return static_cast<const CTxMemPoolEntry*>(ref);
+        });
         for (auto ref : worst_chunk) {
-            stage.insert(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ref)));
-        }
-        for (auto e : stage) {
-            removeUnchecked(e, MemPoolRemovalReason::SIZELIMIT);
+            auto it = mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ref));
+            removeUnchecked(it, MemPoolRemovalReason::SIZELIMIT);
         }
         if (pvNoSpendsRemaining) {
             for (const auto& tx : txn) {
