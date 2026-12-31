@@ -162,6 +162,35 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.test_outputs_above_max_money()
         self.test_watchonly_cannot_grind_r()
         self.test_cannot_cover_fees()
+        self.test_large_input_and_output_counts()
+
+    def test_large_input_and_output_counts(self):
+        self.log.info("Test the fee estimate when the input or output count needs a 3 byte CompactSize")
+        default_wallet = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
+        self.nodes[0].createwallet("compactsize_keys")
+        keys = self.nodes[0].get_wallet_rpc("compactsize_keys")
+        # Without private keys the signature size cannot be ground, so a P2WPKH input is exactly
+        # 68 vbytes and rounding it up leaves no slack that could hide an underestimate
+        self.nodes[0].createwallet(wallet_name="compactsize", disable_private_keys=True)
+        wallet = self.nodes[0].get_wallet_rpc("compactsize")
+        wallet.importdescriptors(keys.listdescriptors()["descriptors"])
+
+        default_wallet.sendmany("", {wallet.getnewaddress(address_type="bech32"): 0.01 for _ in range(253)})
+        self.generate(self.nodes[0], 1)
+        inputs = [{"txid": utxo["txid"], "vout": utxo["vout"]} for utxo in wallet.listunspent()]
+        assert_equal(len(inputs), 253)
+
+        ret_addr = default_wallet.getnewaddress()
+        for preset_inputs in (inputs, []):
+            rawtx = wallet.createrawtransaction(preset_inputs, [{ret_addr: Decimal("2.525")}])
+            funded = wallet.fundrawtransaction(rawtx, fee_rate=10, add_inputs=not preset_inputs, change_type="bech32")
+            assert_equal(len(wallet.decoderawtransaction(funded["hex"])["vin"]), 253)
+
+        # 252 payments and the change output
+        outputs = [{default_wallet.getnewaddress(): Decimal("0.00001")} for _ in range(252)]
+        rawtx = wallet.createrawtransaction(inputs[:1], outputs)
+        funded = wallet.fundrawtransaction(rawtx, fee_rate=10, add_inputs=False, change_type="bech32")
+        assert_equal(len(wallet.decoderawtransaction(funded["hex"])["vout"]), 253)
 
     def test_outputs_above_max_money(self):
         self.log.info("Test funding a transaction whose outputs exceed MAX_MONEY")
