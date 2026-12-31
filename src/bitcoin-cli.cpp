@@ -189,8 +189,8 @@ std::optional<std::string> RpcWalletName(const ArgsManager& args)
 }
 
 //
-// Exception thrown on connection error.  This error is used to determine
-// when to wait if -rpcwait is given.
+// Exception thrown on connection error before the request is sent.  This error
+// is used to determine when to wait if -rpcwait is given.
 //
 struct CConnectionFailed : std::runtime_error {
     explicit inline CConnectionFailed(const std::string& msg) :
@@ -846,7 +846,7 @@ public:
 
 private:
     // Signal that the peer closed the connection cleanly. Used in the read-until-close fallback.
-    struct RecvEOF : CConnectionFailed { using CConnectionFailed::CConnectionFailed; };
+    struct RecvEOF : std::runtime_error { using std::runtime_error::runtime_error; };
 
     std::unique_ptr<Sock> m_socket;
     std::string m_host;
@@ -896,13 +896,15 @@ HTTPResponse HTTPClient::Post(const std::string& endpoint,
         request += "\r\n";
         request += body;
 
+        // Failures after connecting must not throw CConnectionFailed, because the
+        // server may have already received and executed the request.
         if (!SendRequest(request)) {
-            throw CConnectionFailed("Failed to send HTTP request");
+            throw std::runtime_error("Failed to send HTTP request");
         }
 
         return ReadResponse();
     } catch (const HTTPError& e) {
-        throw CConnectionFailed(strprintf("HTTP error: %s", e.what()));
+        throw std::runtime_error(strprintf("HTTP error: %s", e.what()));
     }
 }
 
@@ -1126,7 +1128,7 @@ std::optional<std::string> HTTPClient::Recv()
     }};
 
     if (!wait_for_readable(m_timeout)) {
-        throw CConnectionFailed{"timeout"};
+        throw std::runtime_error{"timeout"};
     }
 
     char recv_buf[4096];
@@ -1137,7 +1139,7 @@ std::optional<std::string> HTTPClient::Recv()
         if (!IOErrorIsPermanent(err)) {
             return std::nullopt;
         }
-        throw CConnectionFailed{strprintf("Read error: %s", NetworkErrorString(err))};
+        throw std::runtime_error{strprintf("Read error: %s", NetworkErrorString(err))};
     }
 
     if (nrecv == 0) {
@@ -1218,15 +1220,23 @@ static UniValue CallRPC(BaseRequestHandler* rh, const std::string& strMethod, co
     std::string strRequest = rh->PrepareRequest(strMethod, args).write() + "\n";
 
     HTTPResponse response;
-    try {
-        HTTPClient client{HTTPClient::Connect(host, port, timeout_duration)};
-        response = client.Post(endpoint, headers, strRequest);
-    } catch (const CConnectionFailed& e) {
-        const std::string formatted_error{*e.what() ? strprintf(" (%s)", e.what()) : ""};
-        throw CConnectionFailed(strprintf("Error while attempting to communicate with server %s:%d%s\n\n"
+    const auto format_error{[&](const char* what) {
+        const std::string formatted_error{*what ? strprintf(" (%s)", what) : ""};
+        return strprintf("Error while attempting to communicate with server %s:%d%s\n\n"
                     "Make sure the bitcoind server is running and that you are connecting to the correct RPC port.\n"
                     "Use \"bitcoin-cli -help\" for more info.",
-                    host, port, formatted_error));
+                    host, port, formatted_error);
+    }};
+    std::optional<HTTPClient> client;
+    try {
+        client.emplace(HTTPClient::Connect(host, port, timeout_duration));
+    } catch (const CConnectionFailed& e) {
+        throw CConnectionFailed(format_error(e.what()));
+    }
+    try {
+        response = client->Post(endpoint, headers, strRequest);
+    } catch (const std::runtime_error& e) {
+        throw std::runtime_error(format_error(e.what()));
     }
 
     if (response.status == HTTP_UNAUTHORIZED) {

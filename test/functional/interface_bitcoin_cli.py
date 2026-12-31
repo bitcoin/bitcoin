@@ -141,6 +141,95 @@ class TestBitcoinCli(BitcoinTestFramework):
                 1, 'Authorization failed',
                 self.nodes[0].cli(f'-rpcport={listener.getsockname()[1]}', '-rpcclienttimeout=10').echo)
 
+    def test_rpcwait_no_retry_after_connect(self):
+        self.log.info("Test -rpcwait does not retry after connecting, except on RPC_IN_WARMUP")
+
+        def read_http_request(conn):
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            header_part, body = buf.split(b"\r\n\r\n", 1)
+            content_length = 0
+            for line in header_part.split(b"\r\n")[1:]:
+                if line.lower().startswith(b"content-length:"):
+                    content_length = int(line.split(b":", 1)[1].strip())
+            while len(body) < content_length:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                body += chunk
+
+        def run_mock_server(handler):
+            requests = []
+            stop = threading.Event()
+            listener = socket.socket()
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(4)
+            listener.settimeout(0.2)
+
+            def serve():
+                with listener:
+                    while not stop.is_set():
+                        try:
+                            conn, _ = listener.accept()
+                        except socket.timeout:
+                            continue
+                        with conn:
+                            conn.settimeout(5)
+                            read_http_request(conn)
+                            requests.append(1)
+                            handler(conn, len(requests), stop)
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            return listener.getsockname()[1], requests, stop, thread
+
+        cases = [
+            ("timeout", lambda conn, count, stop: stop.wait(timeout=10), "(timeout)"),
+            ("eof", lambda conn, count, stop: None, "(EOF)"),
+            ("invalid_status", lambda conn, count, stop: conn.sendall(b"not http\r\n\r\n"), "(HTTP error: Invalid status line)"),
+            ("truncated_body", lambda conn, count, stop: conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{}"), "(EOF)"),
+        ]
+        for name, handler, expected_error in cases:
+            self.log.debug(f"Testing -rpcwait does not retry on {name}")
+            port, requests, stop, thread = run_mock_server(handler)
+            try:
+                assert_raises_process_error(
+                    1, expected_error,
+                    self.nodes[0].cli(f'-rpcport={port}', '-rpcwait', '-rpcwaittimeout=5', '-rpcclienttimeout=1').echo)
+            finally:
+                stop.set()
+                thread.join(timeout=5)
+            assert_equal(len(requests), 1)
+
+        def warmup_handler(conn, count, stop):
+            if count == 1:
+                body = b'{"result":null,"error":{"code":-28,"message":"Loading..."},"id":"1"}\n'
+                status = b"500 Internal Server Error"
+            else:
+                body = b'{"result":42,"error":null,"id":"1"}\n'
+                status = b"200 OK"
+            conn.sendall(
+                b"HTTP/1.1 " + status + b"\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                b"Connection: close\r\n\r\n" + body
+            )
+
+        self.log.debug("Testing -rpcwait still retries on RPC_IN_WARMUP")
+        port, requests, stop, thread = run_mock_server(warmup_handler)
+        try:
+            assert_equal(
+                self.nodes[0].cli(f'-rpcport={port}', '-rpcwait', '-rpcwaittimeout=5', '-rpcclienttimeout=1').send_cli('getblockcount'),
+                42)
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+        assert_equal(len(requests), 2)
+
     def run_test(self):
         """Main test logic"""
         self.test_echojson_positional_equals()
@@ -178,6 +267,7 @@ class TestBitcoinCli(BitcoinTestFramework):
         assert_raises_process_error(1, "Could not connect to the server", self.nodes[0].cli('-rpcport=1').echo)
 
         self.test_empty_response_body()
+        self.test_rpcwait_no_retry_after_connect()
 
         self.log.info("Test handling of invalid ports in rpcconnect")
         assert_raises_process_error(1, "Invalid port provided in -rpcconnect: 127.0.0.1:notaport", self.nodes[0].cli("-rpcconnect=127.0.0.1:notaport").echo)
