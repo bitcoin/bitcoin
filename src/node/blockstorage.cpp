@@ -410,15 +410,16 @@ void BlockManager::FindFilesToPrune(
              min_block_to_prune, last_block_can_prune, count);
 }
 
-void BlockManager::UpdatePruneLock(const std::string& name, const PruneLockInfo& lock_info) {
-    AssertLockHeld(::cs_main);
-    m_prune_locks[name] = lock_info;
-}
-
-bool BlockManager::DeletePruneLock(const std::string& name)
+void BlockManager::UpdatePruneLock(PruneLockType type, const std::string& name, const PruneLockInfo& lock_info)
 {
     AssertLockHeld(::cs_main);
-    return m_prune_locks.erase(name) > 0;
+    m_prune_locks[PruneLockKey{type, name}] = lock_info;
+}
+
+bool BlockManager::DeletePruneLock(PruneLockType type, const std::string& name)
+{
+    AssertLockHeld(::cs_main);
+    return m_prune_locks.erase(PruneLockKey{type, name}) > 0;
 }
 
 CBlockIndex* BlockManager::InsertBlockIndex(const uint256& hash)
@@ -1238,6 +1239,11 @@ BlockManager::BlockManager(const util::SignalInterrupt& interrupt, Options opts)
       m_undo_file_seq{FlatFileSeq{m_opts.blocks_dir, "rev", UNDOFILE_CHUNK_SIZE}},
       m_interrupt{interrupt}
 {
+    for (const auto& [id, height] : m_opts.user_prune_locks) {
+        m_prune_locks[PruneLockKey{PruneLockType::USER, id}] = PruneLockInfo{.height_first = height};
+        LogInfo("Initial prune lock \"%s\" set at height %d", id, height);
+    }
+
     m_block_tree_db = std::make_unique<BlockTreeDB>(m_opts.block_tree_db_params);
 
     if (m_opts.block_tree_db_params.wipe_data) {
