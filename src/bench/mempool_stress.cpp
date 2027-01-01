@@ -13,6 +13,8 @@
 #include <txmempool.h>
 #include <validation.h>
 
+#include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -65,20 +67,26 @@ static std::vector<CTransactionRef> CreateCoinCluster(FastRandomContext& det_ran
         size_t n_ancestors = det_rand.randrange(10)+1;
         for (size_t ancestor = 0; ancestor < n_ancestors && !available_coins.empty(); ++ancestor){
             size_t idx = det_rand.randrange(available_coins.size());
-            Available coin = available_coins[idx];
+            Available& coin = available_coins[idx];
             Txid hash = coin.ref->GetHash();
+            assert(coin.vin_left < coin.ref->vout.size());
+            const size_t n_unspent{coin.ref->vout.size() - coin.vin_left};
             // biased towards taking min_ancestors parents, but maybe more
             size_t n_to_take = det_rand.randrange(2) == 0 ?
-                               min_ancestors :
-                               min_ancestors + det_rand.randrange(coin.ref->vout.size() - coin.vin_left);
+                               size_t(min_ancestors) :
+                               size_t(min_ancestors) + det_rand.randrange(n_unspent);
+            // Never spend more outputs than are left, otherwise vin_left
+            // overshoots vout.size(), the coin is never removed and the
+            // subtraction above underflows on its next pick.
+            n_to_take = std::min(n_to_take, n_unspent);
             for (size_t i = 0; i < n_to_take; ++i) {
                 tx.vin.emplace_back();
                 tx.vin.back().prevout = COutPoint(hash, coin.vin_left++);
                 tx.vin.back().scriptSig = CScript() << coin.tx_count;
                 tx.vin.back().scriptWitness = CScriptWitness{{CScriptNum(coin.tx_count).getvch()}};
             }
-            if (coin.vin_left == coin.ref->vin.size()) {
-                coin = available_coins.back();
+            if (coin.vin_left == coin.ref->vout.size()) {
+                available_coins[idx] = available_coins.back();
                 available_coins.pop_back();
             }
             tx.vout.resize(det_rand.randrange(10)+2);
