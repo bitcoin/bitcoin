@@ -204,12 +204,7 @@ class ListDescriptorsTest(BitcoinTestFramework):
         wallet.importdescriptors(descs_to_import)
         result = wallet.listdescriptors(True)
         actual_descs = [d['desc'] for d in result['descriptors']]
-
-        assert_equal(len(actual_descs), len(expected_descs))
-        for desc in actual_descs:
-            if desc not in expected_descs:
-                raise AssertionError(f"{desc} missing")
-
+        assert_equal(actual_descs, sorted(expected_descs))
 
 
 if __name__ == '__main__':
