@@ -418,6 +418,25 @@ std::vector<RPCResult> TxDoc(const TxDocOptions& opts)
         }
     }
 
+    if (opts.script_options) {
+        vin_inner.emplace_back(
+            RPCResult::Type::OBJ, "redeemScript", /*optional=*/true, "The decoded redeem script (only for P2SH, P2SH-P2WPKH and P2SH-P2WSH inputs, omitted if block undo data is not available)",
+            std::vector<RPCResult>{
+                {RPCResult::Type::STR, "asm", "Human readable disassembly of the redeem script"},
+                {RPCResult::Type::STR_HEX, "hex", "The raw redeem script bytes, hex-encoded"},
+            },
+            *opts.script_options
+        );
+        vin_inner.emplace_back(
+            RPCResult::Type::OBJ, "witnessScript", /*optional=*/true, "The decoded witness script (only for P2WSH and P2SH-P2WSH inputs, omitted if block undo data is not available)",
+            std::vector<RPCResult>{
+                {RPCResult::Type::STR, "asm", "Human readable disassembly of the witness script"},
+                {RPCResult::Type::STR_HEX, "hex", "The raw witness script bytes, hex-encoded"},
+            },
+            *opts.script_options
+        );
+    }
+
     auto fields = std::vector<RPCResult>{
         {RPCResult::Type::STR_HEX, "txid", opts.txid_field_doc},
         {RPCResult::Type::STR_HEX, "hash", "The transaction hash (differs from txid for witness transactions)"},

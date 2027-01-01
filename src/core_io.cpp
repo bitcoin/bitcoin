@@ -463,10 +463,10 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
             o.pushKV("hex", HexStr(txin.scriptSig));
             in.pushKV("scriptSig", std::move(o));
         }
-        if (!tx.vin[i].scriptWitness.empty()) {
+        if (!txin.scriptWitness.empty()) {
             UniValue txinwitness(UniValue::VARR);
-            txinwitness.reserve(tx.vin[i].scriptWitness.size());
-            for (const auto item : tx.vin[i].scriptWitness) {
+            txinwitness.reserve(txin.scriptWitness.size());
+            for (const auto item : txin.scriptWitness) {
                 txinwitness.push_back(HexStr(item));
             }
             in.pushKV("txinwitness", std::move(txinwitness));
@@ -476,6 +476,24 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
             const CTxOut& prev_txout = prev_coin.out;
 
             amt_total_in += prev_txout.nValue;
+
+            // A redeem or witness script can match a scriptPubKey pattern without sharing its spending rules.
+            const auto inner_script_to_univ = [](const CScript& script) {
+                UniValue out{UniValue::VOBJ};
+                out.pushKV("asm", ScriptToAsmStr(script));
+                out.pushKV("hex", HexStr(script));
+                return out;
+            };
+
+            // Extract redeem and witness scripts from the input when undo data is available,
+            // as the previous output's scriptPubKey is needed to identify the script type.
+            auto scripts = GetRedeemAndWitnessScripts(prev_txout.scriptPubKey, txin);
+            if (scripts.redeem_script.has_value()) {
+                in.pushKV("redeemScript", inner_script_to_univ(*scripts.redeem_script));
+            }
+            if (scripts.witness_script.has_value()) {
+                in.pushKV("witnessScript", inner_script_to_univ(*scripts.witness_script));
+            }
 
             if (verbosity == TxVerbosity::SHOW_DETAILS_AND_PREVOUT) {
                 UniValue o_script_pub_key(UniValue::VOBJ);

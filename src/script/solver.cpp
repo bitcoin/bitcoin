@@ -6,9 +6,11 @@
 #include <script/solver.h>
 
 #include <prevector.h>
+#include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
 #include <script/script.h>
+#include <script/verify_flags.h>
 #include <util/check.h>
 
 #include <string>
@@ -225,4 +227,28 @@ CScript GetScriptForMultisig(int nRequired, const std::vector<CPubKey>& keys)
     script << keys.size() << OP_CHECKMULTISIG;
 
     return script;
+}
+
+RedeemAndWitnessScripts GetRedeemAndWitnessScripts(const CScript& prevScript, const CTxIn& txin)
+{
+    RedeemAndWitnessScripts result;
+    if (prevScript.IsPayToScriptHash()) {
+        // The last item pushed by the scriptSig is the redeem script (BIP16).
+        std::vector<std::vector<unsigned char>> stack;
+        if (!EvalScript(stack, txin.scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), SigVersion::BASE)) {
+            return result;
+        }
+        if (stack.empty()) {
+            return result;
+        }
+        result.redeem_script.emplace(stack.back().begin(), stack.back().end());
+    }
+
+    // The P2WSH program can be in the scriptPubKey or in a P2SH redeem script (BIP141).
+    const CScript& script = result.redeem_script.has_value() ? *result.redeem_script : prevScript;
+    if (script.IsPayToWitnessScriptHash() && !txin.scriptWitness.empty()) {
+        const auto script_data = txin.scriptWitness.back();
+        result.witness_script.emplace(script_data.begin(), script_data.end());
+    }
+    return result;
 }
