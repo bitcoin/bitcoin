@@ -302,6 +302,16 @@ Linux: `sudo apt install doxygen graphviz`
 
 MacOS: `brew install doxygen graphviz`
 
+## Coding Style (Cap'n Proto)
+
+- In field, parameter and result declarations, put the space before the colon
+  (`name :Type`).
+
+  ```capnp
+  getTip @2 (context :Proxy.Context) -> (result :Common.BlockRef, hasResult :Bool);
+  useMempool @0 :Bool = true;
+  ```
+
 ## Coding Style (Python)
 
 Refer to [/test/functional/README.md#style-guidelines](/test/functional/README.md#style-guidelines).
