@@ -474,6 +474,10 @@ public:
     bool ReadBlock(CBlock& block, const FlatFilePos& pos, const std::optional<uint256>& expected_hash) const;
     bool ReadBlock(CBlock& block, const CBlockIndex& index) const;
     ReadRawBlockResult ReadRawBlock(const FlatFilePos& pos, std::optional<std::pair<size_t, size_t>> block_part = std::nullopt) const;
+    //! Read the payload with ReadRawBlock, check proof of work and the expected hash, then strip witnesses.
+    //! Returns an error on Signet, where ReadBlock must verify the block solution.
+    //! Temporary serving payload. Must not be stored as block data.
+    ReadRawBlockResult ReadBlockWithoutWitness(const FlatFilePos& pos, const uint256& expected_hash) const;
 
     bool ReadBlockUndo(CBlockUndo& blockundo, const CBlockIndex& index) const;
 
