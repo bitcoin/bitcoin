@@ -2160,6 +2160,9 @@ void CWallet::CommitTransaction(
 
     if (!fBroadcastTransactions) {
         // Don't submit tx to the mempool
+        WalletLogPrintf("Warning: Transaction created but wallet broadcasting is disabled. "
+                        "It will not enter the mempool or propagate; submit it manually with sendrawtransaction "
+                        "or restart with -walletbroadcast=1.");
         return;
     }
 

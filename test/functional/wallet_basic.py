@@ -371,7 +371,12 @@ class WalletTest(BitcoinTestFramework):
         self.connect_nodes(0, 2)
         self.sync_all()
 
-        txid_not_broadcast = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 2)
+        # a warning must be logged when a transaction is created while broadcasting is disabled
+        broadcast_disabled_msg = ("Warning: Transaction created but wallet broadcasting is disabled. "
+                                  "It will not enter the mempool or propagate; submit it manually with sendrawtransaction "
+                                  "or restart with -walletbroadcast=1.")
+        with self.nodes[0].assert_debug_log(expected_msgs=[broadcast_disabled_msg], timeout=2):
+            txid_not_broadcast = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), 2)
         tx_obj_not_broadcast = self.nodes[0].gettransaction(txid_not_broadcast)
         self.generate(self.nodes[1], 1)  # mine a block, tx should not be in there
         assert_equal(self.nodes[2].getbalance(), node_2_bal)  # should not be changed because tx was not broadcasted
@@ -402,8 +407,10 @@ class WalletTest(BitcoinTestFramework):
         # tx should be added to balance because after restarting the nodes tx should be broadcast
         assert_equal(self.nodes[2].getbalance(), node_2_bal)
 
-        # send a tx with value in a string (PR#6380 +)
-        txid = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), "2")
+        # broadcasting is enabled again, so no broadcast warning must be logged
+        with self.nodes[0].assert_debug_log(expected_msgs=[], unexpected_msgs=[broadcast_disabled_msg]):
+            # send a tx with value in a string (PR#6380 +)
+            txid = self.nodes[0].sendtoaddress(self.nodes[2].getnewaddress(), "2")
         tx_obj = self.nodes[0].gettransaction(txid)
         assert_equal(tx_obj['amount'], Decimal('-2'))
 
