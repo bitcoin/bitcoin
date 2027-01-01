@@ -3,13 +3,16 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <pubkey.h>
+#include <key_io.h>
 #include <script/descriptor.h>
 #include <script/sign.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <util/check.h>
+#include <util/result.h>
 #include <util/strencodings.h>
 #include <util/string.h>
+#include <util/translation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -648,6 +651,19 @@ void CheckUnparsablePubkey(const std::string& expr, const std::string& expected_
     BOOST_CHECK_MESSAGE(ParsePubkey(expr, keys, error).empty(), expr);
     BOOST_CHECK(keys.keys.empty());
     BOOST_CHECK_EQUAL(error, expected_error);
+}
+
+const std::string MULTISIG_KEY_A{"[6738736c/48h/0h/0h/2h]xpub6FC1fXFP1GXLX5TKtcjHGT4q89SDRehkQLtbKJ2PzWcvbBHtyDsJPLtpLtkGqYNYZdVVAjRQ5kug9CsapegmmeRutpP7PW4u4wVF9JfkDhw"};
+const std::string MULTISIG_KEY_B{"[b2b1f0cf/48h/0h/0h/2h]xpub6EWhjpPa6FqrcaPBuGBZRJVjzGJ1ZsMygRF26RwN932Vfkn1gyCiTbECVitBjRCkexEvetLdiqzTcYimmzYxyR1BZ79KNevgt61PDcukmC7"};
+const std::string MULTISIG_KEY_C{"[a666a867/44h/0h/0h/100h]xpub6Dgsze3ujLi1EiHoCtHFMS9VLS1UheVqxrHGfP7sBJ2DBfChEUHV4MDwmxAXR2ayeytpwm3zJEU3H3pjCR6q6U5sP2p2qzAD71x9z5QShK2"};
+
+void CheckMultisigError(const util::Expected<std::string, MultisigError>& res, MultisigErrorCode code, std::optional<size_t> key_index = std::nullopt, std::string_view reason = {})
+{
+    BOOST_REQUIRE(!res);
+    BOOST_CHECK_EQUAL(res.error().code, code);
+    BOOST_CHECK_EQUAL(res.error().key_index, key_index);
+    const std::string& message{res.error().message.original};
+    BOOST_CHECK_MESSAGE(!message.empty() && message.find(reason) != std::string::npos, "expected '" << reason << "' in error: " << message);
 }
 
 }
@@ -1594,6 +1610,155 @@ BOOST_AUTO_TEST_CASE(unused_descriptor_test)
     CheckUnused("unused(xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc)", "unused(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL)");
     CheckUnused("unused(L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1)", "unused(03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd)");
     CheckUnused("unused(xprvA1RpRA33e1JQ7ifknakTFpgNXPmW2YvmhqLQYMmrj4xJXXWYpDPS3xz7iAxn8L39njGVyuoseXzU6rcxFLJ8HFsTjSyQbLYnMpCqE2VbFWc/0h/0h/1)", "unused(xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL/0h/0h/1)");
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_canonical)
+{
+    // Check that same keys in any order give the same descriptor and checksum.
+    for (const OutputType type : {OutputType::BECH32, OutputType::BECH32M}) {
+        std::vector<std::string> keys{MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C};
+        std::sort(keys.begin(), keys.end());
+        const auto first{CreateMultisigDescriptor(2, keys, type)};
+        BOOST_REQUIRE(first);
+        size_t orders{0};
+        do {
+            const auto res{CreateMultisigDescriptor(2, keys, type)};
+            BOOST_REQUIRE(res);
+            BOOST_CHECK_EQUAL(*res, *first);
+            ++orders;
+        } while (std::next_permutation(keys.begin(), keys.end()));
+        BOOST_CHECK_EQUAL(orders, 6U);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid)
+{
+    const std::string keys{
+        MULTISIG_KEY_A + "/<0;1>/*,"
+        + MULTISIG_KEY_C + "/<0;1>/*,"
+        + MULTISIG_KEY_B + "/<0;1>/*"};
+    const auto expected{[&](int k) {
+        const std::string inner{strprintf("wsh(sortedmulti(%d,%s))", k, keys)};
+        return inner + "#" + GetDescriptorChecksum(inner);
+    }};
+
+    {
+        const auto res{CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32)};
+        BOOST_REQUIRE(res);
+        BOOST_CHECK_EQUAL(*res, expected(2));
+
+        FlatSigningProvider provider;
+        std::string error;
+        const auto descs{Parse(*res, provider, error)};
+        BOOST_REQUIRE_EQUAL(descs.size(), 2U);
+        BOOST_CHECK(descs[0]->ToString().find("/0/*") != std::string::npos);
+        BOOST_CHECK(descs[1]->ToString().find("/1/*") != std::string::npos);
+    }
+
+    // Threshold = 1 and threshold = n are valid edge cases
+    for (int k : {1, 3}) {
+        const auto res{CreateMultisigDescriptor(k, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32)};
+        BOOST_REQUIRE(res);
+        BOOST_CHECK_EQUAL(*res, expected(k));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_valid_p2tr)
+{
+    const std::string keys{MULTISIG_KEY_A + "," + MULTISIG_KEY_C + "," + MULTISIG_KEY_B};
+    const std::string leaf{"sortedmulti_a(2,"
+        + MULTISIG_KEY_A + "/<0;1>/*,"
+        + MULTISIG_KEY_C + "/<0;1>/*,"
+        + MULTISIG_KEY_B + "/<0;1>/*)"};
+    const std::string inner{"tr(musig(" + keys + ")/<0;1>/*," + leaf + ")"};
+
+    const auto res{CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32M)};
+    BOOST_REQUIRE(res);
+    BOOST_CHECK_EQUAL(*res, inner + "#" + GetDescriptorChecksum(inner));
+
+    FlatSigningProvider provider;
+    std::string error;
+    BOOST_CHECK_EQUAL(Parse(*res, provider, error).size(), 2U);
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_invalid_policy)
+{
+    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::LEGACY), MultisigErrorCode::GENERIC_ERROR);
+    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::P2SH_SEGWIT), MultisigErrorCode::GENERIC_ERROR);
+    CheckMultisigError(CreateMultisigDescriptor(2, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::UNKNOWN), MultisigErrorCode::GENERIC_ERROR);
+
+    CheckMultisigError(CreateMultisigDescriptor(0, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32), MultisigErrorCode::THRESHOLD);
+    CheckMultisigError(CreateMultisigDescriptor(4, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C}, OutputType::BECH32), MultisigErrorCode::THRESHOLD);
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A}, OutputType::BECH32), MultisigErrorCode::KEY_COUNT);
+    CheckMultisigError(CreateMultisigDescriptor(1, {}, OutputType::BECH32), MultisigErrorCode::KEY_COUNT);
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_invalid_keys)
+{
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_A}, OutputType::BECH32), MultisigErrorCode::DUPLICATE, 1);
+
+    // The index is the input position of the rejected key.
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_C + "/0"}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 2, "derivation path");
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_B, MULTISIG_KEY_A}, OutputType::BECH32), MultisigErrorCode::DUPLICATE, 2);
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, "not a key"}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 1, "Invalid cosigner key");
+
+    // Keys carry no derivation or multipath of their own, for either output type
+    for (const OutputType type : {OutputType::BECH32, OutputType::BECH32M}) {
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0", MULTISIG_KEY_B}, type), MultisigErrorCode::INVALID_KEY, 0, "derivation path");
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/0/*", MULTISIG_KEY_B}, type), MultisigErrorCode::INVALID_KEY, 0, "derivation path");
+        CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A + "/<0;1>/*", MULTISIG_KEY_B}, type), MultisigErrorCode::INVALID_KEY, 0, "multipath");
+    }
+
+    CheckMultisigError(CreateMultisigDescriptor(1, {"L4rK1yDtCWekvXuE6oXD9jCYfFNV2cWRpVuPLBcCU2z8TrisoyY1", MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::PRIVATE_KEY, 0);
+    CheckMultisigError(CreateMultisigDescriptor(1, {"[6738736c/48h/0h/0h/2h]xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi", MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::PRIVATE_KEY, 0);
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_forms)
+{
+    const std::string bare_xpub{MULTISIG_KEY_A.substr(MULTISIG_KEY_A.find(']') + 1)};
+    const std::string pk1{"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"};
+    CheckMultisigError(CreateMultisigDescriptor(1, {bare_xpub, MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 0, "key origin");
+    CheckMultisigError(CreateMultisigDescriptor(1, {pk1, MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 0, "extended public key");
+
+    // Hardened markers in same key normalise to produce same descriptor.
+    std::string KEY_A{MULTISIG_KEY_A};
+    std::ranges::replace(KEY_A.begin(), KEY_A.begin() + KEY_A.find(']'), 'h', '\'');
+    const auto with_h{CreateMultisigDescriptor(1, {MULTISIG_KEY_A, MULTISIG_KEY_B}, OutputType::BECH32)};
+    const auto with_apostrophe{CreateMultisigDescriptor(1, {KEY_A, MULTISIG_KEY_B}, OutputType::BECH32)};
+
+    BOOST_REQUIRE(with_h && with_apostrophe);
+    BOOST_CHECK_EQUAL(*with_h, *with_apostrophe);
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, KEY_A}, OutputType::BECH32), MultisigErrorCode::DUPLICATE, 1);
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_create_multisig_key_limits)
+{
+    const size_t origin_end{MULTISIG_KEY_A.find(']') + 1};
+    const std::string origin{MULTISIG_KEY_A.substr(0, origin_end)};
+    const CExtPubKey xpub{DecodeExtPubKey(MULTISIG_KEY_A.substr(origin_end))};
+    BOOST_REQUIRE(xpub.pubkey.IsValid());
+
+    // The same key with different xpub metadata is still a duplicate.
+    CExtPubKey relabelled{xpub};
+    relabelled.nDepth = 1;
+    relabelled.fingerprint = {0xde, 0xad, 0xbe, 0xef};
+    relabelled.nChild = 7;
+    CheckMultisigError(CreateMultisigDescriptor(1, {MULTISIG_KEY_A, origin + EncodeExtPubKey(relabelled)}, OutputType::BECH32), MultisigErrorCode::DUPLICATE, 1);
+
+    // A key too deep to derive /<0;1>/* from is rejected.
+    CExtPubKey deep{xpub};
+    deep.nDepth = 254;
+    CheckMultisigError(CreateMultisigDescriptor(1, {origin + EncodeExtPubKey(deep), MULTISIG_KEY_B}, OutputType::BECH32), MultisigErrorCode::INVALID_KEY, 0, "too deep");
+
+    // P2WSH is limited to 20 keys.
+    std::vector<std::string> keys;
+    for (unsigned int i{0}; i < 21; ++i) {
+        CExtPubKey child;
+        BOOST_REQUIRE(xpub.Derive(child, i));
+        keys.push_back(strprintf("%s/%u]%s", origin.substr(0, origin.size() - 1), i, EncodeExtPubKey(child)));
+    }
+    CheckMultisigError(CreateMultisigDescriptor(1, keys, OutputType::BECH32), MultisigErrorCode::KEY_COUNT);
+    BOOST_CHECK(CreateMultisigDescriptor(1, keys, OutputType::BECH32M));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

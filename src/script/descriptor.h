@@ -10,6 +10,7 @@
 #include <script/keyorigin.h>
 #include <uint256.h>
 #include <util/expected.h>
+#include <util/translation.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -299,6 +300,40 @@ struct Descriptor {
     /** Get the number of key expressions in this descriptor. Used only for tests */
     virtual size_t GetKeyCount() const = 0;
 };
+
+/** A specific code is used only where callers can handle the condition differently;
+ * otherwise GENERIC_ERROR, with the reason in the message.
+ */
+enum class MultisigErrorCode {
+    GENERIC_ERROR, //!< Any other failure, e.g. an unsupported output type.
+    KEY_COUNT,     //!< Fewer than 2 keys, or more than the output type allows.
+    THRESHOLD,     //!< The threshold is not between 1 and the number of keys.
+    INVALID_KEY,   //!< The key at key_index can't be used; the message says why.
+    PRIVATE_KEY,   //!< The key at key_index contains a private key.
+    DUPLICATE,     //!< The key at key_index was already given.
+};
+
+struct MultisigError {
+    MultisigErrorCode code;
+    //! Input position of the rejected key, for INVALID_KEY, PRIVATE_KEY and DUPLICATE.
+    //! For DUPLICATE, the later occurrence.
+    std::optional<size_t> key_index;
+    //! Translated error message. Do not add key material.
+    bilingual_str message;
+};
+
+/** Assemble and validate a Multisig descriptor during the multisig wallet setup process.
+ * Keys are sorted so descriptor string produced doesn't vary with key input order.
+ * Key origin is mandatory and formatted [fingerprint/path]xpub.
+ *
+ * @param[in] threshold    Signatures required, 1 <= threshold <= keys.size().
+ * @param[in] keys         Key expressions, formatted [fingerprint/path]xpub.
+ * @param[in] output_type  BECH32 for wsh(sortedmulti(...)), or BECH32M for tr(musig(...),sortedmulti_a(...)).
+ *                         Other types return an error.
+ * @return The ranged, multipath descriptor with checksum, or a MultisigError saying what was rejected and,
+ *         for key errors, which key.
+ */
+util::Expected<std::string, MultisigError> CreateMultisigDescriptor(int threshold, const std::vector<std::string>& keys, OutputType output_type);
 
 /** Validate the numeric bounds of a descriptor key-expression range
  *  [low, high] (high inclusive). On success returns an Expected with no
