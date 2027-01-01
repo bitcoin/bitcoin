@@ -19,11 +19,12 @@
 #include <test/util/script.h>
 #include <test/util/setup_common.h>
 #include <txmempool.h>
+#include <util/check.h>
 #include <validation.h>
 
-#include <array>
-
 #include <boost/test/unit_test.hpp>
+
+#include <array>
 
 BOOST_AUTO_TEST_SUITE(txdownload_tests)
 
