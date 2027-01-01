@@ -1,4 +1,4 @@
-OSX_MIN_VERSION=14.0
+OSX_MIN_VERSION=14.4
 OSX_SDK_VERSION=15.0
 XCODE_VERSION=26.1.1
 XCODE_BUILD_ID=17B100
@@ -82,4 +82,4 @@ darwin_debug_CPPFLAGS=-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG
 darwin_cmake_system_name=Darwin
 # Darwin version, which corresponds to OSX_MIN_VERSION.
 # See https://en.wikipedia.org/wiki/Darwin_(operating_system)
-darwin_cmake_system_version=20.1
+darwin_cmake_system_version=23.4
