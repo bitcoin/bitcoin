@@ -113,6 +113,7 @@ FUZZ_TARGET(connman, .init = initialize_connman)
     std::string random_string;
     std::vector<NodeId> node_ids;
     std::vector<std::string> node_addr_names;
+    size_t added_nodes{0};
 
     LIMITED_WHILE (fuzzed_data_provider.ConsumeBool(), 100) {
         CNode& p2p_node{*ConsumeNodeAsUniquePtr(fuzzed_data_provider, steady_clock).release()};
@@ -142,20 +143,19 @@ FUZZ_TARGET(connman, .init = initialize_connman)
                 const std::string& node_str = (!node_addr_names.empty() && fuzzed_data_provider.ConsumeBool())
                     ? PickValue(fuzzed_data_provider, node_addr_names)
                     : random_string;
-                const auto added_node_info{connman.GetAddedNodeInfo(/*include_connected=*/true)};
                 const auto add_node{connman.AddNode({node_str, /*use_v2transport=*/fuzzed_data_provider.ConsumeBool()})};
                 if (add_node) {
                     assert(!connman.AddNode({node_str, /*use_v2transport=*/fuzzed_data_provider.ConsumeBool()}));
-                    assert(added_node_info.size() < connman.GetAddedNodeInfo(/*include_connected=*/true).size());
+                    ++added_nodes;
                     const auto remove{fuzzed_data_provider.ConsumeBool()};
                     if (remove) {
                         assert(connman.RemoveAddedNode(node_str));
-                        assert(added_node_info.size() == connman.GetAddedNodeInfo(/*include_connected=*/true).size());
+                        --added_nodes;
                     }
                 }
             },
             [&] {
-                (void)connman.RemoveAddedNode(random_string);
+                if (connman.RemoveAddedNode(random_string)) --added_nodes;
             },
             [&] {
                 connman.CheckIncomingNonce(fuzzed_data_provider.ConsumeIntegral<uint64_t>());
@@ -295,6 +295,7 @@ FUZZ_TARGET(connman, .init = initialize_connman)
         (void)pnode->IsFullOutboundConn();
         (void)pnode->ConnectionTypeAsString();
     });
+    assert(connman.GetAddedNodeInfo(/*include_connected=*/true).size() == added_nodes);
     (void)connman.GetAddedNodeInfo(/*include_connected=*/false);
     (void)connman.GetExtraFullOutboundCount();
     assert(connman.GetLocalServices() == local_services);
