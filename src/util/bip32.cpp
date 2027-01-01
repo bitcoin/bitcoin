@@ -44,7 +44,7 @@ bool ParseHDKeypath(const std::string& keypath_str, std::vector<uint32_t>& keypa
     std::string item;
     bool first = true;
     while (std::getline(ss, item, '/') || std::getline(ss, item, 'h')) {
-        if (item.compare("m") == 0) {
+        if (item == "m") {
             if (first) {
                 first = false;
                 continue;
