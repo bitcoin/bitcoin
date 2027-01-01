@@ -88,13 +88,18 @@ static void WalletMigration(benchmark::Bench& bench)
                 CTxDestination dest{PKHash(pubkey)};
                 Assert(wallet->SetAddressBook(dest, strprintf("legacy_%d", j), /*purpose=*/std::nullopt));
 
-                CMutableTransaction mtx;
-                mtx.vout.emplace_back(COIN, GetScriptForDestination(dest));
-                mtx.vout.emplace_back(COIN, scripts_watch_only.at(j % NUM_WATCH_ONLY_ADDR).first);
-                // Use distinct dummy prevouts so all txs don't appear to spend the same null outpoint
-                mtx.vin.emplace_back(COutPoint(Txid::FromUint256(uint256{uint8_t(j + 1)}), 0));
-                mtx.vin.emplace_back(COutPoint(Txid::FromUint256(uint256{uint8_t(j + 1)}), 1));
-                wallet->AddToWallet(MakeTransactionRef(mtx), TxStateInactive{}, /*update_wtx=*/nullptr, /*rescanning_old_block=*/true);
+                const CTransactionRef tx{MakeTransactionRef(CTransaction{
+                    // Use distinct dummy prevouts so all txs don't appear to spend the same null outpoint
+                    /*inputs=*/{
+                        CTxIn{COutPoint{Txid::FromUint256(uint256{uint8_t(j + 1)}), 0}},
+                        CTxIn{COutPoint{Txid::FromUint256(uint256{uint8_t(j + 1)}), 1}},
+                    },
+                    /*outputs=*/{
+                        CTxOut{COIN, GetScriptForDestination(dest)},
+                        CTxOut{COIN, scripts_watch_only.at(j % NUM_WATCH_ONLY_ADDR).first},
+                    },
+                })};
+                wallet->AddToWallet(tx, TxStateInactive{}, /*update_wtx=*/nullptr, /*rescanning_old_block=*/true);
                 batch.WriteKey(pubkey, key.GetPrivKey(), CKeyMetadata());
             }
         })
