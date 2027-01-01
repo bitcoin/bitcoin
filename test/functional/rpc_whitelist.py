@@ -6,6 +6,7 @@
 A test for RPC users with restricted permissions
 """
 from test_framework.netutil import HTTPConnection
+from test_framework.rpc_error_codes import RPC_INVALID_REQUEST
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -234,24 +235,24 @@ class RPCWhitelistTest(BitcoinTestFramework):
 
         self.log.info("A batch with a request missing its method, and a denied request")
         resp = rpcpost(self.nodes[0], self.users[0], '[{"id": 0}, {"method": "getnetworkinfo", "id": 1}]')
-        assert_equal(parse_response(resp), (200, [{"result": None, "error": {"code": -32600, "message": "Missing method"}, "id": 0},
+        assert_equal(parse_response(resp), (200, [{"result": None, "error": {"code": RPC_INVALID_REQUEST, "message": "Missing method"}, "id": 0},
                                                   {"result": None, "error": {"code": RPC_METHOD_NOT_PERMITTED, "message": "User is not permitted to call method 'getnetworkinfo'"}, "id": 1}]))
 
         self.log.info("A batch with a denied request that is also malformed")
         resp = rpcpost(self.nodes[0], self.users[0], '[{"jsonrpc": "3.0", "method": "getnetworkinfo", "id": 0}, {"method": "getblockcount", "id": 1}]')
         # It refuses the batch, but gets its parse error rather than -38.
-        assert_equal(parse_response(resp), (200, [{"result": None, "error": {"code": -32600, "message": "JSON-RPC version not supported"}, "id": 0},
+        assert_equal(parse_response(resp), (200, [{"result": None, "error": {"code": RPC_INVALID_REQUEST, "message": "JSON-RPC version not supported"}, "id": 0},
                                                   {"result": None, "error": {"code": RPC_REQUEST_NOT_EXECUTED, "message": NOT_EXECUTED + "'getnetworkinfo'"}, "id": 1}]))
 
         self.log.info("A batch with a request missing its method")
         resp = rpcpost(self.nodes[0], self.users[0], '[{"method": "getblockcount", "id": 0}, {"id": 1}]')
         assert_equal(parse_response(resp), (200, [{"result": self.nodes[0].getblockcount(), "error": None, "id": 0},
-                                                  {"result": None, "error": {"code": -32600, "message": "Missing method"}, "id": 1}]))
+                                                  {"result": None, "error": {"code": RPC_INVALID_REQUEST, "message": "Missing method"}, "id": 1}]))
 
         self.log.info("A batch with a request that is not an object")
         resp = rpcpost(self.nodes[0], self.users[0], '[{"method": "getblockcount", "id": 0}, "not an object"]')
         assert_equal(parse_response(resp), (200, [{"result": self.nodes[0].getblockcount(), "error": None, "id": 0},
-                                                  {"result": None, "error": {"code": -32600, "message": "Invalid Request object"}, "id": None}]))
+                                                  {"result": None, "error": {"code": RPC_INVALID_REQUEST, "message": "Invalid Request object"}, "id": None}]))
 
     def test_rejected_method_logging(self):
         """Test logging a method rejected by the RPC whitelist."""
