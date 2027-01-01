@@ -46,6 +46,14 @@
 //! the sleep time needs to be small to avoid new sockets stalling.
 static constexpr auto SELECT_TIMEOUT{50ms};
 
+//! While the server is at -rpcmaxconnections, minimum interval between two
+//! checks for new connections waiting for a free slot.
+static constexpr auto HTTP_WAITING_CHECK_INTERVAL{2s};
+
+//! Minimum interval between two warnings about a new connection waiting for a
+//! free slot at -rpcmaxconnections.
+static constexpr auto HTTP_CONNECTION_LIMIT_WARNING_INTERVAL{1min};
+
 //! Explicit alias for setting socket option methods.
 static constexpr int SOCKET_OPTION_TRUE{1};
 
@@ -1085,7 +1093,43 @@ void HTTPServer::ThreadSocketHandler()
 
         // Disconnect any clients that have been flagged.
         DisconnectClients();
+
+        // Tell the user if new connections are blocked by the connection limit.
+        MaybeWarnConnectionLimit();
     }
+}
+
+bool HTTPServer::HasPendingConnection() const
+{
+    for (const auto& sock : m_listen) {
+        Sock::Event occurred{0};
+        if (sock->Wait(/*timeout=*/0ms, Sock::RecvEvent, &occurred) && (occurred & Sock::RecvEvent)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void HTTPServer::MaybeWarnConnectionLimit()
+{
+    if (m_stop_accepting) return;
+    if (GetConnectionsCount() < static_cast<size_t>(m_rpcmaxconnections)) return;
+
+    const auto now{MockableSteadyClock::now()};
+    if (now < m_last_limit_warning_time + HTTP_CONNECTION_LIMIT_WARNING_INTERVAL) return;
+    if (now < m_last_waiting_check_time + HTTP_WAITING_CHECK_INTERVAL) return;
+    m_last_waiting_check_time = now;
+
+    // At the limit, the listening sockets are not part of the I/O loop's
+    // Wait(): a connection that can't be accepted would make it return
+    // immediately. Check them here without waiting instead.
+    if (!HasPendingConnection()) return;
+
+    m_last_limit_warning_time = now;
+    LogWarning("HTTP connection limit reached (%d connections) and at least one new connection is waiting. "
+               "New RPC/REST connections will be delayed until a slot is freed up, and may time out. "
+               "Consider increasing the limit with the -rpcmaxconnections= setting",
+               m_rpcmaxconnections);
 }
 
 std::unique_ptr<HTTPRequest> HTTPRemoteClient::TryReadRequest(const std::shared_ptr<HTTPRemoteClient>& client)

@@ -442,6 +442,20 @@ private:
     int m_rpcmaxconnections{DEFAULT_MAX_HTTP_CONNECTIONS};
 
     /**
+     * Time of the last check for new connections waiting for a free slot at
+     * -rpcmaxconnections, see MaybeWarnConnectionLimit(). Only accessed by
+     * the I/O thread.
+     */
+    MockableSteadyClock::time_point m_last_waiting_check_time{};
+
+    /**
+     * Time of the last warning about a new connection waiting for a free slot
+     * at -rpcmaxconnections, see MaybeWarnConnectionLimit(). Only accessed by
+     * the I/O thread.
+     */
+    MockableSteadyClock::time_point m_last_limit_warning_time{};
+
+    /**
      * Accept a connection.
      * @param[in] listen_sock Socket on which to accept the connection.
      * @param[out] addr Address of the peer that was accepted.
@@ -481,6 +495,20 @@ private:
      * corresponding HTTPRemoteClient given a socket.
      */
     IOReadiness GenerateWaitSockets() const;
+
+    /**
+     * Check, without waiting, whether a new connection is waiting to be
+     * accepted on any of the listening sockets.
+     */
+    bool HasPendingConnection() const;
+
+    /**
+     * Log a warning if the server is at -rpcmaxconnections and a new
+     * connection is waiting for a free slot. The listening sockets are checked
+     * at most every HTTP_WAITING_CHECK_INTERVAL, and the warning is logged at
+     * most every HTTP_CONNECTION_LIMIT_WARNING_INTERVAL.
+     */
+    void MaybeWarnConnectionLimit();
 
     /**
      * Check connected and listening sockets for IO readiness and process them accordingly.
