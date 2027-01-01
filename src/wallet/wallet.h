@@ -486,6 +486,8 @@ public:
 
     int64_t nOrderPosNext GUARDED_BY(cs_wallet) = 0;
 
+    int64_t m_max_tx_time GUARDED_BY(cs_wallet) = 0;
+
     std::map<CTxDestination, CAddressBookData> m_address_book GUARDED_BY(cs_wallet);
     const CAddressBookData* FindAddressBookEntry(const CTxDestination&, bool allow_change = false) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
@@ -584,7 +586,7 @@ public:
     util::Expected<void, WalletError> ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase);
     bool EncryptWallet(const SecureString& strWalletPassphrase);
 
-    unsigned int ComputeTimeSmart(const CWalletTx& wtx, bool rescanning_old_block) const;
+    unsigned int ComputeTimeSmart(const CWalletTx& wtx, bool rescanning_old_block) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /**
      * Increment the next transaction order id
