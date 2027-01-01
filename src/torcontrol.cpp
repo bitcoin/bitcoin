@@ -105,15 +105,16 @@ bool TorControlConnection::Connect(const std::string& tor_control_center, bool t
         return false;
     }
 
-    m_sock = ConnectDirectly(control_service.value(), /*manual_connection=*/false);
-    if (!m_sock) {
+    auto sock{ConnectDirectly(control_service.value())};
+    if (!sock) {
         if (tor_control_configured) {
-            LogWarnThenDebug(BCLog::TOR, "Error connecting to Tor control port %s", tor_control_center);
+            LogWarnThenDebug(BCLog::TOR, "Error connecting to Tor control port %s: %s", tor_control_center, sock.error());
         } else {
-            LogDebug(BCLog::TOR, "Error connecting to Tor control port %s", tor_control_center);
+            LogDebug(BCLog::TOR, "Error connecting to Tor control port %s: %s", tor_control_center, sock.error());
         }
         return false;
     }
+    m_sock = std::move(*sock);
 
     m_recv_buffer.clear();
     m_message.Clear();
