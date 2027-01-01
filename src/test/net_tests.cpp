@@ -1101,7 +1101,7 @@ CKey GenerateRandomTestKey(FastRandomContext& rng) noexcept
  * interact with it. To do so, it also encapsulates a BIP324Cipher to act as the other side. A
  * second V2Transport is not used, as doing so would not permit scenarios that involve sending
  * invalid data, or ones using BIP324 features that are not implemented on the sending
- * side (like decoy packets).
+ * side.
  */
 class V2TransportTester
 {
@@ -1116,6 +1116,8 @@ class V2TransportTester
     std::vector<uint8_t> m_received; //!< Bytes we have received from m_transport.
     std::deque<CSerializedNetMsg> m_msg_to_send; //!< Messages to be sent *by* m_transport to us.
     bool m_sent_aad{false};
+    /** Number of decoy packets we've received from m_transport. */
+    size_t m_decoys_received{0};
 
 public:
     /** Construct a tester object. test_initiator: whether the tested transport is initiator. */
@@ -1189,6 +1191,9 @@ public:
 
     /** Expose the cipher. */
     BIP324Cipher& GetCipher() { return m_cipher; }
+
+    /** Number of decoy packets received from the transport, and processed, so far. */
+    size_t GetDecoysReceived() const { return m_decoys_received; }
 
     /** Schedule bytes to be sent to the transport. */
     void Send(std::span<const uint8_t> data)
@@ -1320,6 +1325,8 @@ public:
             m_received.erase(m_received.begin(), m_received.begin() + size + BIP324Cipher::EXPANSION);
             // Stop if the ignore bit is not set on this packet.
             if (!ignore) break;
+            BOOST_CHECK(size <= V2Transport::MAX_DECOY_CONTENTS_LEN);
+            ++m_decoys_received;
         }
         return contents;
     }
@@ -1408,6 +1415,20 @@ public:
         auto info = m_transport.GetInfo();
         BOOST_CHECK(info.session_id);
         BOOST_CHECK(uint256(MakeUCharSpan(m_cipher.GetSessionID())) == *info.session_id);
+    }
+
+    /** Perform a complete handshake with the transport. */
+    void Handshake()
+    {
+        SendKey();
+        SendGarbage();
+        BOOST_REQUIRE(Interact());
+        ReceiveKey();
+        SendGarbageTerm();
+        SendVersion();
+        BOOST_REQUIRE(Interact());
+        ReceiveGarbage();
+        ReceiveVersion();
     }
 
     /** Introduce a bit error in the data scheduled to be sent. */
@@ -1674,6 +1695,48 @@ BOOST_AUTO_TEST_CASE(v2transport_test)
         tester.SendV1Version(CChainParams::Main()->MessageStart());
         auto ret = tester.Interact();
         BOOST_CHECK(!ret);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(v2transport_decoy_test)
+{
+    // Some handshakes, but not all, include a decoy packet. The probability that this fails for a
+    // correct implementation is below 2^-38.
+    constexpr size_t NUM_HANDSHAKES{200};
+    size_t handshakes_with_decoy{0};
+    for (size_t i{0}; i < NUM_HANDSHAKES; ++i) {
+        V2TransportTester tester(m_rng, /*test_initiator=*/m_rng.randbool());
+        tester.Handshake();
+        BOOST_REQUIRE(tester.GetDecoysReceived() <= 1);
+        handshakes_with_decoy += tester.GetDecoysReceived();
+    }
+    BOOST_CHECK(handshakes_with_decoy > 0);
+    BOOST_CHECK(handshakes_with_decoy < NUM_HANDSHAKES);
+
+    for (const bool initiator : {true, false}) {
+        V2TransportTester tester(m_rng, initiator);
+        tester.Handshake();
+
+        // Have the transport send enough messages for at least 3 decoys (and multiple rekeyings).
+        // Every message must arrive, with at most one decoy before it, and decoys must not be
+        // further apart than intended.
+        uint32_t messages_until_decoy{V2Transport::MAX_FIRST_DECOY_INTERVAL};
+        const size_t decoys_before{tester.GetDecoysReceived()};
+        for (uint32_t i{0}; i < V2Transport::MAX_FIRST_DECOY_INTERVAL + 2 * V2Transport::MAX_DECOY_INTERVAL; ++i) {
+            const auto payload{m_rng.randbytes<uint8_t>(m_rng.randrange(100))};
+            const size_t decoys_so_far{tester.GetDecoysReceived()};
+            tester.AddMessage("ping", payload);
+            BOOST_REQUIRE(tester.Interact());
+            tester.ReceiveMessage(uint8_t{18}, payload); // ping short id
+            const size_t new_decoys{tester.GetDecoysReceived() - decoys_so_far};
+            BOOST_REQUIRE(new_decoys <= 1);
+            if (new_decoys == 1) {
+                messages_until_decoy = V2Transport::MAX_DECOY_INTERVAL;
+            } else {
+                BOOST_REQUIRE(--messages_until_decoy > 0);
+            }
+        }
+        BOOST_CHECK(tester.GetDecoysReceived() - decoys_before >= 3);
     }
 }
 

@@ -179,6 +179,7 @@ class P2PConnection(asyncio.Protocol):
         self._send_lock = threading.Lock()
         self.v2_state = None  # EncryptedP2PState object needed for v2 p2p connections
         self.reconnect = False  # set if reconnection needs to happen
+        self.decoys_received = 0  # number of v2 decoy packets received after the handshake
 
     @property
     def is_connected(self):
@@ -341,7 +342,8 @@ class P2PConnection(asyncio.Protocol):
                     self.recvbuf = self.recvbuf[msglen:]
 
                     if msg is None:  # ignore decoy messages
-                        return
+                        self.decoys_received += 1
+                        continue
                     assert msg  # application layer messages (which aren't decoy messages) are non-empty
                     shortid = msg[0]  # 1-byte short message type ID
                     if shortid == 0:

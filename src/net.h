@@ -574,9 +574,9 @@ private:
         /** Normal sending state.
          *
          * In this state, the ciphers are initialized, so packets can be sent. When this state is
-         * entered, the garbage terminator and version packet are appended to the send buffer (in
-         * addition to the key and garbage which may still be there). In this state a message can be
-         * provided if the send buffer is empty. */
+         * entered, the garbage terminator, sometimes a decoy packet, and the version packet are
+         * appended to the send buffer (in addition to the key and garbage which may still be
+         * there). In this state a message can be provided if the send buffer is empty. */
         READY,
 
         /** This transport is using v1 fallback.
@@ -623,6 +623,11 @@ private:
     SendState m_send_state GUARDED_BY(m_send_mutex);
     /** Whether we've sent at least 24 bytes (which would trigger disconnect for V1 peers). */
     bool m_sent_v1_header_worth GUARDED_BY(m_send_mutex) {false};
+    /** Randomness for the timing and contents of decoy packets. */
+    FastRandomContext m_decoy_rng GUARDED_BY(m_send_mutex);
+    /** Number of messages until, and including, the one that the next decoy packet precedes
+     *  (nonzero in READY state). */
+    uint32_t m_messages_until_decoy GUARDED_BY(m_send_mutex){0};
 
     /** Change the receive state. */
     void SetReceiveState(RecvState recv_state) noexcept EXCLUSIVE_LOCKS_REQUIRED(m_recv_mutex);
@@ -634,6 +639,10 @@ private:
     size_t GetMaxBytesToProcess() noexcept EXCLUSIVE_LOCKS_REQUIRED(m_recv_mutex);
     /** Put our public key + garbage in the send buffer. */
     void StartSendingHandshake() noexcept EXCLUSIVE_LOCKS_REQUIRED(m_send_mutex);
+    /** Encrypt a packet and append it to the send buffer (READY state only). */
+    void AppendPacket(std::span<const std::byte> contents, std::span<const std::byte> aad, bool ignore_bit) noexcept EXCLUSIVE_LOCKS_REQUIRED(m_send_mutex);
+    /** Append a decoy packet with random contents to the send buffer (READY state only). */
+    void AppendDecoyPacket(std::span<const std::byte> aad) noexcept EXCLUSIVE_LOCKS_REQUIRED(m_send_mutex);
     /** Process bytes in m_recv_buffer, while in KEY_MAYBE_V1 state. */
     void ProcessReceivedMaybeV1Bytes() noexcept EXCLUSIVE_LOCKS_REQUIRED(m_recv_mutex, !m_send_mutex);
     /** Process bytes in m_recv_buffer, while in KEY state. */
@@ -646,6 +655,18 @@ private:
 public:
     static constexpr uint32_t MAX_GARBAGE_LEN = 4095;
 
+    // Decoy packets are sent rarely, to make sure that peers support receiving them. They precede
+    // randomly chosen messages, so no separate timer is needed.
+
+    /** One in this many handshakes includes a decoy packet, before the version packet. */
+    static constexpr uint32_t HANDSHAKE_DECOY_ODDS{8};
+    /** The first decoy packet after the handshake precedes one of this many first messages. */
+    static constexpr uint32_t MAX_FIRST_DECOY_INTERVAL{64};
+    /** After a decoy packet, the next one precedes one of this many next messages. */
+    static constexpr uint32_t MAX_DECOY_INTERVAL{2048};
+    /** Maximum length of the contents of the decoy packets we send. */
+    static constexpr size_t MAX_DECOY_CONTENTS_LEN{32};
+
     /** Construct a V2 transport with securely generated random keys.
      *
      * @param[in] nodeid      the node's NodeId (only for debug log output).
@@ -653,8 +674,9 @@ public:
      */
     V2Transport(NodeId nodeid, bool initiating) noexcept;
 
-    /** Construct a V2 transport with specified keys and garbage (test use only). */
-    V2Transport(NodeId nodeid, bool initiating, const CKey& key, std::span<const std::byte> ent32, std::vector<uint8_t> garbage) noexcept;
+    /** Construct a V2 transport with specified keys, garbage, and decoy seed (test use only).
+     *  Without `decoy_seed`, decoys use secure randomness. */
+    V2Transport(NodeId nodeid, bool initiating, const CKey& key, std::span<const std::byte> ent32, std::vector<uint8_t> garbage, const std::optional<uint256>& decoy_seed) noexcept;
 
     // Receive side functions.
     bool ReceivedMessageComplete() const noexcept override EXCLUSIVE_LOCKS_REQUIRED(!m_recv_mutex);
