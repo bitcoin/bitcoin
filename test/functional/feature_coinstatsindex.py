@@ -331,6 +331,14 @@ class CoinStatsIndexTest(BitcoinTestFramework):
         # Because of the unclean shutdown above, indexes reset to the point we last committed them to disk.
         assert_equal(index_node.getindexinfo()['coinstatsindex']['best_block_height'], committed_height)
 
+        self.log.info("Test index restart after a reorg")
+        index_node.invalidateblock(index_node.getblockhash(committed_height - 1))
+        replacement_tip = self.generatetoaddress(index_node, 2, getnewdestination()[2], sync_fun=self.no_op)[-1]
+        index_node.invalidateblock(replacement_tip)
+        index_node.syncwithvalidationinterfacequeue()
+        assert_equal(index_node.getindexinfo()['coinstatsindex']['best_block_height'], index_node.getblockcount() + 1)
+        self.restart_node(1, extra_args=self.extra_args[1])
+
 
 if __name__ == '__main__':
     CoinStatsIndexTest(__file__).main()
