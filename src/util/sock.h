@@ -156,9 +156,9 @@ public:
     static constexpr Event SendEvent = 0b010;
 
     /**
-     * Could be set in the occurred events. On Linux this happens when the
-     * socket has an error or has been disconnected, whichever events were
-     * requested. On other platforms (Windows, macOS, BSDs) this only happens
+     * Could be set in the occurred events. With `poll()` (Linux) this happens
+     * when the socket has an error or has been disconnected, whichever events
+     * were requested. With `select()` (Windows, macOS, BSDs) this only happens
      * when it was passed to `Wait()` and an exceptional condition has occurred
      * on the socket.
      *
