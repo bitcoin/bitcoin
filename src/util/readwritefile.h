@@ -5,12 +5,15 @@
 #ifndef BITCOIN_UTIL_READWRITEFILE_H
 #define BITCOIN_UTIL_READWRITEFILE_H
 
+#include <util/expected.h>
 #include <util/fs.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <utility>
+#include <vector>
 
 /** Read full contents of a file and return them in a std::string.
  * Returns a pair <status, string>.
@@ -25,5 +28,13 @@ std::pair<bool,std::string> ReadBinaryFile(const fs::path &filename, size_t maxs
  * @return true on success.
  */
 bool WriteBinaryFile(const fs::path &filename, const std::string &data);
+
+/**
+ * Read a file that has possibly been created by a malicious actor.
+ * @param[in] path Path to the file to read.
+ * @param[in] must_size The file must be exactly this number of bytes.
+ * @return The contents of the file (`must_size` bytes) or error string.
+ */
+util::Expected<std::vector<uint8_t>, std::string> ReadMaliciousFile(const fs::path& path, size_t must_size);
 
 #endif // BITCOIN_UTIL_READWRITEFILE_H

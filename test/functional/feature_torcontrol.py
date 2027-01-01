@@ -4,6 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test torcontrol functionality with a mock Tor control server."""
 from contextlib import contextmanager
+import os
 import socket
 import threading
 from test_framework.test_framework import BitcoinTestFramework
@@ -11,6 +12,7 @@ from test_framework.util import (
     assert_equal,
     ensure_for,
     p2p_port,
+    tor_port,
 )
 
 SERVICE_ID = "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd"
@@ -418,6 +420,34 @@ class TorControlTest(BitcoinTestFramework):
             assert not key_path.exists()
             mock_tor.stop()
 
+    def test_safecookie_file(self):
+        self.log.info("Test SAFECOOKIE file validation")
+        path = self.nodes[0].datadir_path / "tor_control_auth_cookie"
+        reply = f'250-AUTH METHODS=SAFECOOKIE COOKIEFILE="{path.as_posix()}"\r\n250 OK\r\n'
+
+        def check_file(error=None):
+            tor = MockTorControlServer(tor_port(self.num_nodes + 1), manual_mode=True)
+            self.restart_with_mock(tor)
+            if error:
+                with self.nodes[0].assert_debug_log([error], timeout=10):
+                    tor.send_raw(reply)
+            else:
+                tor.send_raw(reply)
+                self.wait_until(lambda: len(tor.received_commands) >= 2)
+                assert tor.received_commands[1].startswith("AUTHCHALLENGE SAFECOOKIE ")
+            tor.stop()
+
+        path.write_bytes(bytes(32))
+        check_file()
+        for size in (31, 33):
+            path.write_bytes(bytes(size))
+            check_file(f"file size is {size} bytes, expected 32 bytes")
+
+        if hasattr(os, "mkfifo"):
+            path.unlink()
+            os.mkfifo(path)
+            check_file("not a regular file")
+
     def run_test(self):
         self.test_basic()
         self.test_partial_data()
@@ -430,6 +460,7 @@ class TorControlTest(BitcoinTestFramework):
         self.test_reconnect_backoff()
         self.test_connect_failure_warning()
         self.test_lost_service()
+        self.test_safecookie_file()
 
 
 if __name__ == '__main__':
