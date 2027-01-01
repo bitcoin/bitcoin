@@ -107,7 +107,12 @@ using node::VerifyLoadedChainstate;
 
 const TranslateFn G_TRANSLATION_FUN{nullptr};
 
-constexpr inline auto TEST_DIR_PATH_ELEMENT{"test_common bitcoin"}; // Includes a space to catch possible path escape issues.
+static fs::path TestDirPath(std::string_view random)
+{
+    // Include spaces and unicode to catch possible path escape issues.
+    auto path_element{fs::PathFromString(tfm::format("testrun₿🏃 %s", random))};
+    return fs::path{fs::temp_directory_path()} / path_element;
+}
 /** Random context to get unique temp data dirs. Separate from m_rng, which can be seeded from a const env var */
 static FastRandomContext g_rng_temp_path;
 static const bool g_rng_temp_path_init{[] {
@@ -130,7 +135,9 @@ static NetworkSetup g_networksetup_instance;
 
 void SetupCommonTestArgs(ArgsManager& argsman)
 {
-    argsman.AddArg("-testdatadir", strprintf("Custom data directory (default: %s<random_string>)", fs::PathToString(fs::temp_directory_path() / TEST_DIR_PATH_ELEMENT / "")),
+    argsman.AddArg("-testdatadir",
+                   strprintf("Custom data directory (default: %s)",
+                             fs::PathToString(TestDirPath("<random_string>"))),
                    ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
 }
 
@@ -187,20 +194,18 @@ BasicTestingSetup::BasicTestingSetup(const ChainType chainType, TestOpts opts)
 
     const std::string test_name{G_TEST_GET_FULL_NAME ? G_TEST_GET_FULL_NAME() : ""};
     if (!m_node.args->IsArgSet("-testdatadir")) {
-        // To avoid colliding with a leftover prior datadir, and to allow
-        // tests, such as the fuzz tests to run in several processes at the
-        // same time, add a random element to the path. Keep it small enough to
-        // avoid a MAX_PATH violation on Windows.
+        // The random element allows multiple test processes to run in parallel.
+        // Keep it small enough to avoid a MAX_PATH violation on Windows.
         //
         // When fuzzing with AFL++, use the shared memory ID for a deterministic
         // path. This allows for cleanup of leftover directories from timed-out
         // or crashed iterations, preventing accumulation of stale datadirs.
         if (const char* shm_id = std::getenv("__AFL_SHM_ID"); shm_id && *shm_id) {
-            m_path_root = fs::temp_directory_path() / TEST_DIR_PATH_ELEMENT / test_name / shm_id;
+            m_path_root = TestDirPath(shm_id);
             fs::remove_all(m_path_root);
         } else {
             const auto rand{HexStr(g_rng_temp_path.randbytes(10))};
-            m_path_root = fs::temp_directory_path() / TEST_DIR_PATH_ELEMENT / test_name / rand;
+            m_path_root = TestDirPath(rand);
         }
         TryCreateDirectories(m_path_root);
     } else {
@@ -210,7 +215,7 @@ BasicTestingSetup::BasicTestingSetup(const ChainType chainType, TestOpts opts)
         if (root_dir.empty()) ExitFailure("-testdatadir argument is empty, please specify a path");
 
         root_dir = fs::absolute(root_dir);
-        m_path_lock = root_dir / TEST_DIR_PATH_ELEMENT / fs::PathFromString(test_name);
+        m_path_lock = root_dir / "test_common bitcoin" / fs::PathFromString(test_name);
         m_path_root = m_path_lock / "datadir";
 
         // Try to obtain the lock; if unsuccessful don't disturb the existing test.
