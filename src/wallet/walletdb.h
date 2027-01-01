@@ -35,7 +35,7 @@ void LogDBInfo();
 /**
  * Overview of wallet database classes:
  *
- * - WalletBatch is an abstract modifier object for the wallet database, and encapsulates a database
+ * - WalletDatastore is an abstract modifier object for the wallet database, and encapsulates a database
  *   batch update as well as methods to act on the database. It should be agnostic to the database implementation.
  */
 
@@ -85,6 +85,8 @@ extern const std::string TX;
 extern const std::string WTX_VARIANT;
 extern const std::string VERSION;
 extern const std::string WALLETDESCRIPTOR;
+extern const std::string WALLETDESCRIPTORCACHE;
+extern const std::string WALLETDESCRIPTORLHCACHE;
 extern const std::string WALLETDESCRIPTORCKEY;
 extern const std::string WALLETDESCRIPTORKEY;
 extern const std::string WATCHMETA;
@@ -93,47 +95,6 @@ extern const std::string WATCHS;
 // Keys in this set pertain only to legacy wallets and are removed during migration to descriptors.
 extern const std::unordered_set<std::string> LEGACY_TYPES;
 } // namespace DBKeys
-
-/* simple HD chain data model */
-class CHDChain
-{
-public:
-    uint32_t nExternalChainCounter;
-    uint32_t nInternalChainCounter;
-    CKeyID seed_id; //!< seed hash160
-
-    static constexpr int VERSION_HD_BASE{1};
-    static constexpr int VERSION_HD_CHAIN_SPLIT{2};
-    static constexpr int CURRENT_VERSION{VERSION_HD_CHAIN_SPLIT};
-    int nVersion;
-
-    CHDChain() { SetNull(); }
-
-    SERIALIZE_METHODS(CHDChain, obj)
-    {
-        READWRITE(obj.nVersion, obj.nExternalChainCounter, obj.seed_id);
-        if (obj.nVersion >= VERSION_HD_CHAIN_SPLIT) {
-            READWRITE(obj.nInternalChainCounter);
-        }
-    }
-
-    void SetNull()
-    {
-        nVersion = CHDChain::CURRENT_VERSION;
-        nExternalChainCounter = 0;
-        nInternalChainCounter = 0;
-        seed_id.SetNull();
-    }
-
-    bool operator==(const CHDChain& chain) const
-    {
-        return seed_id == chain.seed_id;
-    }
-    bool operator<(const CHDChain& chain) const
-    {
-        return seed_id < chain.seed_id;
-    }
-};
 
 class CKeyMetadata
 {
@@ -195,83 +156,67 @@ struct DbTxnListener
  * Optionally (on by default) it will flush to disk on close.
  * Every 1000 writes will automatically trigger a flush to disk.
  */
-class WalletBatch
+class WalletDatastore
 {
 private:
-    template <typename K, typename T>
-    bool WriteIC(const K& key, const T& value, bool fOverwrite = true)
-    {
-        if (!m_batch->Write(key, value, fOverwrite)) {
-            return false;
-        }
-        return true;
-    }
+    std::unique_ptr<WalletDatabase> m_database;
 
-    template <typename K>
-    bool EraseIC(const K& key)
-    {
-        if (!m_batch->Erase(key)) {
-            return false;
-        }
-        return true;
-    }
+protected:
+    virtual bool ReadKVRecord(DataStream&& key, DataStream& value);
+    virtual bool WriteKVRecord(DataStream&& key, DataStream&& value, bool overwrite = true);
+    virtual bool EraseKVRecord(DataStream&& key);
+    virtual bool HasKVRecord(DataStream&& key);
 
 public:
-    explicit WalletBatch(WalletDatabase &database) :
-        m_batch(database.MakeBatch())
-    {
-    }
-    WalletBatch(const WalletBatch&) = delete;
-    WalletBatch& operator=(const WalletBatch&) = delete;
+    explicit WalletDatastore(std::unique_ptr<WalletDatabase> database);
+    WalletDatastore(const WalletDatastore&) = delete;
+    WalletDatastore& operator=(const WalletDatastore&) = delete;
 
-    bool WriteName(const std::string& strAddress, const std::string& strName);
-    bool EraseName(const std::string& strAddress);
+    virtual ~WalletDatastore() = default;
 
-    bool WritePurpose(const std::string& strAddress, const std::string& purpose);
-    bool ErasePurpose(const std::string& strAddress);
+    [[nodiscard]] bool WriteName(const std::string& strAddress, const std::string& strName);
+    [[nodiscard]] bool EraseName(const std::string& strAddress);
+
+    [[nodiscard]] bool WritePurpose(const std::string& strAddress, const std::string& purpose);
+    [[nodiscard]] bool ErasePurpose(const std::string& strAddress);
 
     // Write a CWalletTx and all variant witness txs (single tx record and multiple wtxvariant records)
-    bool WriteFullTx(const CWalletTx& wtx);
-    bool EraseTx(Txid hash);
+    [[nodiscard]] bool WriteFullTx(const CWalletTx& wtx);
     // Write a single witness variant of CWalletTx (single wtxvariant record)
-    bool WriteWtxVariant(const Txid& txid, const CTransactionRef& tx);
+    [[nodiscard]] bool WriteWtxVariant(const Txid& txid, const CTransactionRef& tx);
     // Write only the canonical witness tx and all of the tx metadata (single tx record)
-    bool WriteTxMetadata(const CWalletTx& wtx);
+    [[nodiscard]] bool WriteTxMetadata(const CWalletTx& wtx);
 
-    bool WriteKeyMetadata(const CKeyMetadata& meta, const CPubKey& pubkey, bool overwrite);
-    bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta);
-    bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata &keyMeta);
-    bool WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey);
-    bool EraseMasterKey(unsigned int id);
+    [[nodiscard]] bool WriteKeyMetadata(const CKeyMetadata& meta, const CPubKey& pubkey, bool overwrite);
+    [[nodiscard]] bool WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey);
+    [[nodiscard]] bool EraseMasterKey(unsigned int id);
 
-    bool WriteWatchOnly(const CScript &script, const CKeyMetadata &keymeta);
-
-    bool WriteBestBlock(const CBlockLocator& locator);
-    bool ReadBestBlock(CBlockLocator& locator);
+    [[nodiscard]] bool WriteBestBlock(const CBlockLocator& locator);
+    [[nodiscard]] bool ReadBestBlock(CBlockLocator& locator);
 
     // Returns true if wallet stores encryption keys
     bool IsEncrypted();
 
-    bool WriteOrderPosNext(int64_t nOrderPosNext);
+    [[nodiscard]] bool WriteOrderPosNext(int64_t nOrderPosNext);
 
-    bool WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey);
-    bool WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret);
-    bool WriteDescriptor(const uint256& desc_id, const WalletDescriptor& descriptor);
-    bool WriteDescriptorDerivedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index);
-    bool WriteDescriptorParentCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index);
-    bool WriteDescriptorLastHardenedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index);
-    bool WriteDescriptorCacheItems(const uint256& desc_id, const DescriptorCache& cache);
+    [[nodiscard]] bool WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey);
+    [[nodiscard]] bool WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret);
+    [[nodiscard]] bool WriteDescriptor(const uint256& desc_id, const WalletDescriptor& descriptor);
+    [[nodiscard]] bool WriteDescriptorDerivedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index);
+    [[nodiscard]] bool WriteDescriptorParentCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index);
+    [[nodiscard]] bool WriteDescriptorLastHardenedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index);
+    [[nodiscard]] bool WriteDescriptorCacheItems(const uint256& desc_id, const DescriptorCache& cache);
 
-    bool WriteLockedUTXO(const COutPoint& output);
-    bool EraseLockedUTXO(const COutPoint& output);
+    [[nodiscard]] bool WriteLockedUTXO(const COutPoint& output);
+    [[nodiscard]] bool EraseLockedUTXO(const COutPoint& output);
 
-    bool WriteAddressPreviouslySpent(const CTxDestination& dest, bool previously_spent);
-    bool WriteAddressReceiveRequest(const CTxDestination& dest, const std::string& id, const std::string& receive_request);
-    bool EraseAddressReceiveRequest(const CTxDestination& dest, const std::string& id);
-    bool EraseAddressData(const CTxDestination& dest);
+    [[nodiscard]] bool WriteAddressPreviouslySpent(const CTxDestination& dest, bool previously_spent);
+    [[nodiscard]] bool WriteAddressReceiveRequest(const CTxDestination& dest, const std::string& id, const std::string& receive_request);
+    [[nodiscard]] bool EraseAddressReceiveRequest(const CTxDestination& dest, const std::string& id);
+    [[nodiscard]] bool EraseAddressData(const CTxDestination& dest);
 
-    bool WriteActiveScriptPubKeyMan(uint8_t type, const uint256& id, bool internal);
-    bool EraseActiveScriptPubKeyMan(uint8_t type, bool internal);
+    [[nodiscard]] bool WriteActiveScriptPubKeyMan(uint8_t type, const uint256& id, bool internal);
+    [[nodiscard]] bool EraseActiveScriptPubKeyMan(uint8_t type, bool internal);
 
     DBErrors LoadWallet(CWallet* pwallet);
 
@@ -282,25 +227,82 @@ public:
     //! Write the current wallet client features to the LAST_DECRYPTED_FEATURES record
     [[nodiscard]] bool WriteLastDecryptedFeatures();
 
-    //! Delete records of the given types
-    bool EraseRecords(const std::unordered_set<std::string>& types);
+    [[nodiscard]] std::optional<uint64_t> ReadWalletFlags();
+    [[nodiscard]] bool WriteWalletFlags(uint64_t flags);
 
-    bool WriteWalletFlags(uint64_t flags);
+    template <typename K, typename T>
+    bool ReadKV(const K& key, T& value)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
+
+        DataStream ssValue{};
+        if (!ReadKVRecord(std::move(ssKey), ssValue)) return false;
+        try {
+            ssValue >> value;
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    template <typename K, typename T>
+    bool WriteKV(const K& key, const T& value, bool fOverwrite = true)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
+
+        DataStream ssValue{};
+        ssValue.reserve(10000);
+        ssValue << value;
+
+        return WriteKVRecord(std::move(ssKey), std::move(ssValue), fOverwrite);
+    }
+
+    template <typename K>
+    bool EraseKV(const K& key)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
+
+        return EraseKVRecord(std::move(ssKey));
+    }
+
+    template <typename K>
+    bool ExistsKV(const K& key)
+    {
+        DataStream ssKey{};
+        ssKey.reserve(1000);
+        ssKey << key;
+
+        return HasKVRecord(std::move(ssKey));
+    }
+    bool EraseKVPrefix(std::span<const std::byte> prefix);
 
     //! Begin a new transaction
-    bool TxnBegin();
+    [[nodiscard]] virtual bool TxnBegin();
     //! Commit current transaction
-    bool TxnCommit();
+    [[nodiscard]] virtual bool TxnCommit();
     //! Abort current transaction
-    bool TxnAbort();
-    bool HasActiveTxn() { return m_batch->HasActiveTxn(); }
+    [[nodiscard]] virtual bool TxnAbort();
+    bool HasActiveTxn();
 
     //! Registers db txn callback functions
     void RegisterTxnListener(DbTxnListener l);
 
-private:
-    std::unique_ptr<DatabaseBatch> m_batch;
+    // Passthrough to the underlying database
+    bool Rewrite() { return m_database->Rewrite(); }
+    bool Backup(const std::string& dest) const { return m_database->Backup(dest); }
+    std::string Filename() { return m_database->Filename(); }
+    std::vector<fs::path> Files() { return m_database->Files(); }
+    std::string Format() { return m_database->Format(); }
 
+    WalletDatabase& GetDatabase() { return *m_database; }
+
+private:
     // External functions listening to the current db txn outcome.
     // Listeners are cleared at the end of the transaction.
     std::vector<DbTxnListener> m_txn_listeners;
@@ -313,22 +315,16 @@ private:
  * atomically committed to the db at the end of the process. And, in case of a
  * failure during execution, all performed changes are rolled back.
  *
- * @param database The db connection instance to perform the transaction on.
+ * @param datastore The data storage manager instance to perform the transaction on.
  * @param process_desc A description of the process being executed, used for logging purposes in the event of a failure.
  * @param func The function to be executed within the db txn context. It returns a boolean indicating whether to commit or roll back the txn.
  * @return true if the db txn executed successfully, false otherwise.
  */
-bool RunWithinTxn(WalletDatabase& database, std::string_view process_desc, const std::function<bool(WalletBatch&)>& func);
-bool RunWithinTxn(WalletDatabase& database, std::string_view process_desc, const std::function<bool(DatabaseBatch&)>& func);
+bool RunWithinTxn(WalletDatastore& datastore, std::string_view process_desc, const std::function<bool(WalletDatastore&)>& func);
 
-bool LoadKey(CWallet* pwallet, DataStream& ssKey, DataStream& ssValue, std::string& strErr);
-bool LoadCryptedKey(CWallet* pwallet, DataStream& ssKey, DataStream& ssValue, std::string& strErr);
-bool LoadEncryptionKey(CWallet* pwallet, DataStream& ssKey, DataStream& ssValue, std::string& strErr);
-bool LoadHDChain(CWallet* pwallet, DataStream& ssValue, std::string& strErr);
+std::unique_ptr<WalletDatabase> MakeDatabase(const fs::path& path, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error);
 
-//! Returns true if there are any DBKeys::LEGACY_TYPES record in the wallet db
-bool HasLegacyRecords(CWallet& wallet);
-bool HasLegacyRecords(CWallet& wallet, DatabaseBatch& batch);
+std::unique_ptr<WalletDatastore> MakeInMemoryWalletDatastore();
 } // namespace wallet
 
 #endif // BITCOIN_WALLET_WALLETDB_H
