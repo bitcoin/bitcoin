@@ -28,6 +28,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -191,6 +192,12 @@ public:
         m_flags = 0;
         m_prev = m_next = nullptr;
     }
+    //! Clear FRESH, leaving the entry DIRTY and in its place in the linked list.
+    void ClearFresh() noexcept
+    {
+        Assume(IsDirty());
+        m_flags &= ~FRESH;
+    }
     bool IsDirty() const noexcept { return m_flags & DIRTY; }
     bool IsFresh() const noexcept { return m_flags & FRESH; }
 
@@ -217,6 +224,9 @@ public:
         // Set sentinel to DIRTY so we can call Next on it
         m_flags = DIRTY;
     }
+
+    // Move the elements in source to the beginning of the destination; arguments are sentinels.
+    static void Merge(CoinsCachePair& source, CoinsCachePair& dest) noexcept;
 };
 
 /**
@@ -292,6 +302,20 @@ private:
     uint256 block_hash;
 };
 
+//! The sentinels of the two circular doubly-linked lists of flagged cache
+//! entries: unspent (DIRTY and/or FRESH) and spent (always DIRTY, never
+//! FRESH). Spent entries are kept on their own list so that they can be
+//! enumerated separately (without the unspents). Grouped in one struct
+//! because the two lists are always passed around together.
+struct CoinsSentinel {
+    CoinsCachePair unspent;
+    CoinsCachePair spent;
+    CoinsSentinel() {
+        unspent.second.SelfRef(unspent);
+        spent.second.SelfRef(spent);
+    }
+};
+
 /**
  * Cursor for iterating over the linked list of flagged entries in CCoinsViewCache.
  *
@@ -315,17 +339,53 @@ struct CoinsViewCacheCursor
     //! Calling CCoinsMap::clear() afterwards is faster because a CoinsCachePair cannot be coerced back into a
     //! CCoinsMap::iterator to be erased, and must therefore be looked up again by key in the CCoinsMap before being erased.
     CoinsViewCacheCursor(size_t& dirty_count LIFETIMEBOUND,
-                         CoinsCachePair& sentinel LIFETIMEBOUND,
+                         CoinsSentinel& sentinel LIFETIMEBOUND,
                          CCoinsMap& map LIFETIMEBOUND,
                          bool will_erase) noexcept
-        : m_dirty_count(dirty_count), m_sentinel(sentinel), m_map(map), m_will_erase(will_erase) {}
+        : m_dirty_count(dirty_count), m_sentinel(sentinel), m_map(map), m_will_erase(will_erase)
+    {
+        // Combine the two lists so one iteration covers every flagged entry.
+        CCoinsCacheEntry::Merge(m_sentinel.spent, m_sentinel.unspent);
+    }
 
-    inline CoinsCachePair* Begin() const noexcept { return m_sentinel.second.Next(); }
-    inline CoinsCachePair* End() const noexcept { return &m_sentinel; }
+    //! Iterate the given outpoints first, each presented as a DIRTY spent
+    //! entry, then the map's flagged entries. Call before Begin(). Used by
+    //! CoinsViewSpents to add its compacted spents to a flush.
+    //!
+    //! Outpoints that are also in the map (coins re-created in a reorg) are
+    //! removed from spents. If both the erase and the write were presented, a
+    //! crash between them could lose the coin, as ReplayBlocks() wouldn't
+    //! necessarily restore it.
+    void PrependSpents(std::vector<COutPoint>& spents)
+    {
+        std::erase_if(spents, [this](const COutPoint& outpoint) {
+            const auto it{m_map.find(outpoint)};
+            if (it == m_map.end()) return false;
+            // Without the erase, the base may still have this coin.
+            it->second.ClearFresh();
+            return true;
+        });
+        if (spents.empty()) return;
+        m_prefix = std::make_unique<SpentsPrefix>();
+        m_prefix->spents = spents;
+    }
+
+    inline CoinsCachePair* Begin() const noexcept
+    {
+        if (m_prefix) return m_prefix->MakeSpentEntry();
+        return m_sentinel.unspent.second.Next();
+    }
+    inline CoinsCachePair* End() const noexcept { return &m_sentinel.unspent; }
 
     //! Return the next entry after current, possibly erasing current
     inline CoinsCachePair* NextAndMaybeErase(CoinsCachePair& current) noexcept
     {
+        if (m_prefix && &current == &m_prefix->entry) {
+            if (++m_prefix->pos < m_prefix->spents.size()) {
+                return m_prefix->MakeSpentEntry();
+            }
+            return m_sentinel.unspent.second.Next();
+        }
         const auto next_entry{current.second.Next()};
         Assume(TrySub(m_dirty_count, current.second.IsDirty()));
         // If we are not going to erase the cache, we must still erase spent entries.
@@ -342,13 +402,35 @@ struct CoinsViewCacheCursor
     }
 
     inline bool WillErase(CoinsCachePair& current) const noexcept { return m_will_erase || current.second.coin.IsSpent(); }
-    size_t GetDirtyCount() const noexcept { return m_dirty_count; }
-    size_t GetTotalCount() const noexcept { return m_map.size(); }
+    size_t GetDirtyCount() const noexcept { return m_dirty_count + (m_prefix ? m_prefix->Remaining() : 0); }
+    size_t GetTotalCount() const noexcept { return m_map.size() + (m_prefix ? m_prefix->Remaining() : 0); }
 private:
+    //! The prepended spents, and a scratch entry that presents the current one.
+    //! On the heap because the sentinel points to itself, so it can't be moved.
+    struct SpentsPrefix {
+        CoinsCachePair sentinel;
+        CoinsCachePair entry;
+        std::span<const COutPoint> spents;
+        size_t pos{0};
+        SpentsPrefix() noexcept { sentinel.second.SelfRef(sentinel); }
+        //! Make entry a spent map entry for spents[pos], replacing the previous one.
+        CoinsCachePair* MakeSpentEntry() noexcept
+        {
+            // The key is const, so replace the whole entry (its destructor unlinks it).
+            // A default-constructed coin is spent.
+            std::destroy_at(&entry);
+            CoinsCachePair* p{std::construct_at(&entry, std::piecewise_construct, std::forward_as_tuple(spents[pos]), std::forward_as_tuple())};
+            CCoinsCacheEntry::SetDirty(*p, sentinel);
+            return p;
+        }
+        size_t Remaining() const noexcept { return spents.size() - pos; }
+    };
+
     size_t& m_dirty_count;
-    CoinsCachePair& m_sentinel;
+    CoinsSentinel& m_sentinel;
     CCoinsMap& m_map;
     bool m_will_erase;
+    std::unique_ptr<SpentsPrefix> m_prefix;
 };
 
 /** Pure abstract view on the open txout dataset. */
@@ -431,6 +513,19 @@ public:
     size_t EstimateSize() const override { return base->EstimateSize(); }
 };
 
+/** Interface of a base view that a cache can move its spent coins to (see CoinsViewSpents). */
+class CompactSpentsView : public CCoinsViewBacked
+{
+public:
+    using CCoinsViewBacked::CCoinsViewBacked;
+
+    virtual void AddSpents(std::vector<COutPoint> outpoints) = 0;
+    virtual void Clear() noexcept = 0;
+    virtual size_t Size() const = 0;
+    virtual size_t DynamicMemoryUsage() const = 0;
+    virtual void SanityCheck() const = 0;
+};
+
 
 /** CCoinsView that adds a memory cache for transactions to another CCoinsView */
 class CCoinsViewCache : public CCoinsViewBacked
@@ -451,6 +546,33 @@ private:
      */
     CCoinsMap::iterator FetchCoin(const COutPoint &outpoint) const;
 
+    //! Mark a map entry as a spent coin: DIRTY, linked on the spent list, and
+    //! counted in m_spent_count. The caller must already have accounted for the
+    //! entry's previous state (dirty/spent counts).
+    void SetSpent(CoinsCachePair& pair) {
+        CCoinsCacheEntry& ce{pair.second};
+        ce.SetClean();
+        CCoinsCacheEntry::SetDirty(pair, m_sentinel.spent);
+        ++m_dirty_count;
+        ++m_spent_count;
+    }
+
+    //! Move all spent map entries to m_spents_view.
+    void CompactSpents();
+
+    //! Compact if there are many spent map entries. May invalidate
+    //! iterators/references to spent map entries. Call whenever there may be
+    //! a new spent map entry (okay to call unnecessarily).
+    void MaybeCompactSpents()
+    {
+        if (m_spents_view && m_spent_count >= m_spents_limit) CompactSpents();
+    }
+
+    //! Number of spent map entries that triggers the first compaction after a flush or sync.
+    size_t m_compact_spents_threshold{0};
+    //! Compact when the number of spent map entries reaches this value.
+    size_t m_spents_limit{0};
+
 protected:
     /**
      * Make mutable so that we can "fill the cache" even from Get-methods
@@ -458,14 +580,20 @@ protected:
      */
     mutable uint256 m_block_hash;
     mutable CCoinsMapMemoryResource m_cache_coins_memory_resource{};
-    /* The starting sentinel of the flagged entry circular doubly linked list. */
-    mutable CoinsCachePair m_sentinel;
+    /* Sentinels of the unspent and spent flagged entry circular doubly linked lists. */
+    mutable CoinsSentinel m_sentinel;
     mutable CCoinsMap cacheCoins;
 
     /* Cached dynamic memory usage for the inner Coin objects. */
     mutable size_t cachedCoinsUsage{0};
     /* Running count of dirty Coin cache entries. */
     mutable size_t m_dirty_count{0};
+
+    /* Running count of spent entries in cacheCoins (they are all on the spent list). */
+    mutable size_t m_spent_count{0};
+
+    //! The base view that compacted spents are moved to, if enabled.
+    CompactSpentsView* m_spents_view{nullptr};
 
     /**
      * Discard all modifications made to this cache without flushing to the base view.
@@ -478,6 +606,10 @@ protected:
 
 public:
     CCoinsViewCache(CCoinsView* in_base, bool deterministic = false);
+
+    //! Move spent map entries to spents_view, which must be this cache's base
+    //! view, whenever there are about threshold of them. Pass nullptr to disable.
+    void ConfigureCompactSpents(CompactSpentsView* spents_view, size_t threshold);
 
     /**
      * By deleting the copy constructor, we prevent accidentally using it when one intends to create a cache on top of a base cache.
@@ -559,11 +691,14 @@ public:
     //! Size of the cache (in number of transaction outputs)
     unsigned int GetCacheSize() const;
 
-    //! Number of dirty cache entries (transaction outputs)
-    size_t GetDirtyCount() const noexcept { return m_dirty_count; }
+    //! Number of dirty cache entries (transaction outputs), including compacted spents
+    size_t GetDirtyCount() const noexcept;
 
-    //! Calculate the size of the cache (in bytes)
+    //! Calculate the size of the cache (in bytes), including compacted spents
     size_t DynamicMemoryUsage() const;
+
+    //! Estimate the memory in use (in bytes), excluding pool memory on the free lists
+    size_t UsedMemoryUsage() const;
 
     //! Check whether all prevouts of the transaction are present in the UTXO set represented by this view
     bool HaveInputs(const CTransaction& tx) const;
