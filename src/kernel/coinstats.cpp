@@ -60,14 +60,14 @@ void ApplyCoinHash(MuHash3072& muhash, const COutPoint& outpoint, const Coin& co
 {
     DataStream ss{};
     TxOutSer(ss, outpoint, coin);
-    muhash.Insert(MakeUCharSpan(ss));
+    muhash.Insert(UCharCast(MakeByteSpan(ss)));
 }
 
 void RemoveCoinHash(MuHash3072& muhash, const COutPoint& outpoint, const Coin& coin)
 {
     DataStream ss{};
     TxOutSer(ss, outpoint, coin);
-    muhash.Remove(MakeUCharSpan(ss));
+    muhash.Remove(UCharCast(MakeByteSpan(ss)));
 }
 
 static void ApplyCoinHash(std::nullptr_t, const COutPoint& outpoint, const Coin& coin) {}

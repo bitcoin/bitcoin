@@ -215,11 +215,11 @@ BOOST_AUTO_TEST_CASE(bip32_deserialize_invalid)
     {
         DataStream ss{};
         ss << master;
-        const auto ss_span{MakeUCharSpan(ss)};
+        const auto ss_span{UCharCast(MakeByteSpan(ss))};
         key_bytes.assign(ss_span.begin(), ss_span.end());
         DataStream sp{};
         sp << master_pub;
-        const auto sp_span{MakeUCharSpan(sp)};
+        const auto sp_span{UCharCast(MakeByteSpan(sp))};
         pubkey_bytes.assign(sp_span.begin(), sp_span.end());
     }
     BOOST_CHECK_EQUAL(key_bytes.size(), BIP32_EXTKEY_SIZE);

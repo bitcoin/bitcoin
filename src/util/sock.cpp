@@ -301,7 +301,7 @@ void Sock::SendComplete(std::span<const char> data,
                         std::chrono::milliseconds timeout,
                         CThreadInterrupt& interrupt) const
 {
-    SendComplete(MakeUCharSpan(data), timeout, interrupt);
+    SendComplete(UCharCast(MakeByteSpan(data)), timeout, interrupt);
 }
 
 std::string Sock::RecvUntilTerminator(uint8_t terminator,

@@ -50,7 +50,7 @@ struct SourceLocationHasher {
         // Use CSipHasher(0, 0) as a simple way to get uniform distribution.
         return size_t(CSipHasher(0, 0)
                       .Write(s.line())
-                      .Write(MakeUCharSpan(std::string_view{s.file_name()}))
+                      .Write(UCharCast(MakeByteSpan(std::string_view{s.file_name()})))
                       .Finalize());
     }
 };

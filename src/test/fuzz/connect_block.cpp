@@ -46,7 +46,7 @@ static std::vector<CTxIn> g_spend_candidate_txins;
 /** Static P2SH_OP_TRUE script */
 static const CScript P2SH_OP_TRUE = CScript() << OP_HASH160 << ToByteVector(ScriptHash(CScript() << OP_TRUE)) << OP_EQUAL;
 /** Static P2SH_OP_TRUE unlock script */
-static const CScript P2SH_OP_TRUE_UNLOCK = CScript() << MakeUCharSpan(CScript() << OP_TRUE);
+static const CScript P2SH_OP_TRUE_UNLOCK = CScript() << UCharCast(MakeByteSpan(CScript() << OP_TRUE));
 /** Static TAPROOT_OP_TRUE script and its witness */
 static CScript TAPROOT_OP_TRUE;
 static std::vector<std::vector<uint8_t>> TAPROOT_OP_TRUE_WITNESS;
@@ -56,7 +56,7 @@ static std::vector<std::vector<uint8_t>> TAPROOT_OP_TRUE_WITNESS;
  */
 static void InitTaprootScript()
 {
-    uint256 merkle_tree_hash = ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, MakeUCharSpan(CScript() << OP_TRUE));
+    uint256 merkle_tree_hash = ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, UCharCast(MakeByteSpan(CScript() << OP_TRUE)));
     uint256 internal_key{std::vector<uint8_t>(32, 1)};
     auto res = XOnlyPubKey(internal_key).CreateTapTweak(&merkle_tree_hash);
     Assert(res.has_value());
