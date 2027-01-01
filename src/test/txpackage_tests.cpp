@@ -32,15 +32,16 @@ struct TxPackageTest : TestChain100Setup {
 // Create placeholder transactions that have no meaning.
 inline CTransactionRef create_placeholder_tx(size_t num_inputs, size_t num_outputs)
 {
-    CMutableTransaction mtx = CMutableTransaction();
     auto random_script = CScript() << ToByteVector(m_rng.rand256()) << ToByteVector(m_rng.rand256());
+    std::vector<CTxIn> inputs;
     for (size_t i{0}; i < num_inputs; ++i) {
-        mtx.vin.emplace_back(COutPoint{Txid::FromUint256(m_rng.rand256()), 0}, random_script);
+        inputs.emplace_back(COutPoint{Txid::FromUint256(m_rng.rand256()), 0}, random_script);
     }
+    std::vector<CTxOut> outputs;
     for (size_t o{0}; o < num_outputs; ++o) {
-        mtx.vout.emplace_back(1 * CENT, random_script);
+        outputs.emplace_back(1 * CENT, random_script);
     }
-    return MakeTransactionRef(mtx);
+    return MakeTransactionRef(CTransaction{std::move(inputs), std::move(outputs)});
 }
 }; // struct TxPackageTest
 
@@ -158,8 +159,7 @@ BOOST_AUTO_TEST_CASE(package_sanitization_tests)
     // Packages can't contain transactions with the same txid.
     Package package_duplicate_txids_empty;
     for (auto i{0}; i < 3; ++i) {
-        CMutableTransaction empty_tx;
-        package_duplicate_txids_empty.emplace_back(MakeTransactionRef(empty_tx));
+        package_duplicate_txids_empty.emplace_back(MakeTransactionRef(CTransaction{/*inputs=*/{}, /*outputs=*/{}}));
     }
     PackageValidationState state_duplicates;
     BOOST_CHECK(!IsWellFormedPackage(package_duplicate_txids_empty, state_duplicates));
@@ -168,15 +168,18 @@ BOOST_AUTO_TEST_CASE(package_sanitization_tests)
     BOOST_CHECK(!IsConsistentPackage(package_duplicate_txids_empty));
 
     // Packages can't have transactions spending the same prevout
-    CMutableTransaction tx_zero_1;
-    CMutableTransaction tx_zero_2;
     COutPoint same_prevout{Txid::FromUint256(m_rng.rand256()), 0};
-    tx_zero_1.vin.emplace_back(same_prevout);
-    tx_zero_2.vin.emplace_back(same_prevout);
     // Different vouts (not the same tx)
-    tx_zero_1.vout.emplace_back(CENT, P2WSH_OP_TRUE);
-    tx_zero_2.vout.emplace_back(2 * CENT, P2WSH_OP_TRUE);
-    Package package_conflicts{MakeTransactionRef(tx_zero_1), MakeTransactionRef(tx_zero_2)};
+    Package package_conflicts{
+        MakeTransactionRef(CTransaction{
+            /*inputs=*/{CTxIn{same_prevout}},
+            /*outputs=*/{CTxOut{CENT, P2WSH_OP_TRUE}},
+        }),
+        MakeTransactionRef(CTransaction{
+            /*inputs=*/{CTxIn{same_prevout}},
+            /*outputs=*/{CTxOut{2 * CENT, P2WSH_OP_TRUE}},
+        }),
+    };
     BOOST_CHECK(!IsConsistentPackage(package_conflicts));
     // Transactions are considered sorted when they have no dependencies.
     BOOST_CHECK(IsTopoSortedPackage(package_conflicts));
@@ -187,11 +190,11 @@ BOOST_AUTO_TEST_CASE(package_sanitization_tests)
 
     // IsConsistentPackage only cares about conflicts between transactions, not about a transaction
     // conflicting with itself (i.e. duplicate prevouts in vin).
-    CMutableTransaction dup_tx;
     const COutPoint rand_prevout{Txid::FromUint256(m_rng.rand256()), 0};
-    dup_tx.vin.emplace_back(rand_prevout);
-    dup_tx.vin.emplace_back(rand_prevout);
-    Package package_with_dup_tx{MakeTransactionRef(dup_tx)};
+    Package package_with_dup_tx{MakeTransactionRef(CTransaction{
+        /*inputs=*/{CTxIn{rand_prevout}, CTxIn{rand_prevout}},
+        /*outputs=*/{},
+    })};
     BOOST_CHECK(IsConsistentPackage(package_with_dup_tx));
     package_with_dup_tx.emplace_back(create_placeholder_tx(1, 1));
     BOOST_CHECK(IsConsistentPackage(package_with_dup_tx));
@@ -287,14 +290,13 @@ BOOST_AUTO_TEST_CASE(noncontextual_package_tests)
     // 24 Parents and 1 Child
     {
         Package package;
-        CMutableTransaction child;
+        std::vector<CTxIn> child_inputs;
         for (int i{0}; i < 24; ++i) {
             auto parent = MakeTransactionRef(CreateValidMempoolTransaction(m_coinbase_txns[i + 1],
                                              0, 0, coinbaseKey, spk, CAmount(48 * COIN), false));
             package.emplace_back(parent);
-            child.vin.emplace_back(COutPoint(parent->GetHash(), 0));
+            child_inputs.emplace_back(COutPoint{parent->GetHash(), 0});
         }
-        child.vout.emplace_back(47 * COIN, spk2);
 
         // The child must be in the package.
         BOOST_CHECK(!IsChildWithParents(package));
@@ -302,7 +304,10 @@ BOOST_AUTO_TEST_CASE(noncontextual_package_tests)
         // The parents can be in any order.
         FastRandomContext rng;
         std::shuffle(package.begin(), package.end(), rng);
-        package.push_back(MakeTransactionRef(child));
+        package.push_back(MakeTransactionRef(CTransaction{
+            /*inputs=*/std::move(child_inputs),
+            /*outputs=*/{CTxOut{47 * COIN, spk2}},
+        }));
 
         PackageValidationState state;
         BOOST_CHECK(IsWellFormedPackage(package, state));
@@ -319,22 +324,23 @@ BOOST_AUTO_TEST_CASE(noncontextual_package_tests)
 
     // 2 Parents and 1 Child where one parent depends on the other.
     {
-        CMutableTransaction mtx_parent;
-        mtx_parent.vin.emplace_back(COutPoint(m_coinbase_txns[0]->GetHash(), 0));
-        mtx_parent.vout.emplace_back(20 * COIN, spk);
-        mtx_parent.vout.emplace_back(20 * COIN, spk2);
-        CTransactionRef tx_parent = MakeTransactionRef(mtx_parent);
+        CTransactionRef tx_parent = MakeTransactionRef(CTransaction{
+            /*inputs=*/{CTxIn{COutPoint{m_coinbase_txns[0]->GetHash(), 0}}},
+            /*outputs=*/{CTxOut{20 * COIN, spk}, CTxOut{20 * COIN, spk2}},
+        });
 
-        CMutableTransaction mtx_parent_also_child;
-        mtx_parent_also_child.vin.emplace_back(COutPoint(tx_parent->GetHash(), 0));
-        mtx_parent_also_child.vout.emplace_back(20 * COIN, spk);
-        CTransactionRef tx_parent_also_child = MakeTransactionRef(mtx_parent_also_child);
+        CTransactionRef tx_parent_also_child = MakeTransactionRef(CTransaction{
+            /*inputs=*/{CTxIn{COutPoint{tx_parent->GetHash(), 0}}},
+            /*outputs=*/{CTxOut{20 * COIN, spk}},
+        });
 
-        CMutableTransaction mtx_child;
-        mtx_child.vin.emplace_back(COutPoint(tx_parent->GetHash(), 1));
-        mtx_child.vin.emplace_back(COutPoint(tx_parent_also_child->GetHash(), 0));
-        mtx_child.vout.emplace_back(39 * COIN, spk);
-        CTransactionRef tx_child = MakeTransactionRef(mtx_child);
+        CTransactionRef tx_child = MakeTransactionRef(CTransaction{
+            /*inputs=*/{
+                CTxIn{COutPoint{tx_parent->GetHash(), 1}},
+                CTxIn{COutPoint{tx_parent_also_child->GetHash(), 0}},
+            },
+            /*outputs=*/{CTxOut{39 * COIN, spk}},
+        });
 
         PackageValidationState state;
         BOOST_CHECK(IsChildWithParents({tx_parent, tx_parent_also_child}));
@@ -650,21 +656,15 @@ BOOST_AUTO_TEST_CASE(package_witness_swap_tests)
 
     CKey child_key = GenerateRandomKey();
     CScript child_locking_script = GetScriptForDestination(WitnessV0KeyHash(child_key.GetPubKey()));
-    CMutableTransaction mtx_child1;
-    mtx_child1.version = 1;
-    mtx_child1.vin = {
-        CTxIn{COutPoint{ptx_parent->GetHash(), 0}},
-    };
-    mtx_child1.vin[0].scriptWitness = witness1;
-    mtx_child1.vout = {
-        CTxOut{48 * COIN, child_locking_script},
-    };
-
-    CMutableTransaction mtx_child2{mtx_child1};
-    mtx_child2.vin[0].scriptWitness = witness2;
-
-    CTransactionRef ptx_child1 = MakeTransactionRef(mtx_child1);
-    CTransactionRef ptx_child2 = MakeTransactionRef(mtx_child2);
+    const auto make_child{[&](const CScriptWitness& witness) {
+        return MakeTransactionRef(CTransaction{
+            /*inputs=*/{CTxIn{COutPoint{ptx_parent->GetHash(), 0}, /*scriptSigIn=*/{}, CTxIn::SEQUENCE_FINAL, witness}},
+            /*outputs=*/{CTxOut{48 * COIN, child_locking_script}},
+            /*version=*/1,
+        });
+    }};
+    CTransactionRef ptx_child1{make_child(witness1)};
+    CTransactionRef ptx_child2{make_child(witness2)};
 
     // child1 and child2 have the same txid
     BOOST_CHECK_EQUAL(ptx_child1->GetHash(), ptx_child2->GetHash());
@@ -772,21 +772,15 @@ BOOST_AUTO_TEST_CASE(package_witness_swap_tests)
                                                           /*output_amount=*/CAmount(49 * COIN), /*submit=*/true);
     CTransactionRef ptx_grandparent2 = MakeTransactionRef(mtx_grandparent2);
 
-    CMutableTransaction mtx_parent2_v1;
-    mtx_parent2_v1.version = 1;
-    mtx_parent2_v1.vin = {
-        CTxIn{COutPoint{ptx_grandparent2->GetHash(), 0}},
-    };
-    mtx_parent2_v1.vin[0].scriptWitness = parent2_witness1;
-    mtx_parent2_v1.vout = {
-        CTxOut{48 * COIN, acs_spk},
-    };
-
-    CMutableTransaction mtx_parent2_v2{mtx_parent2_v1};
-    mtx_parent2_v2.vin[0].scriptWitness = parent2_witness2;
-
-    CTransactionRef ptx_parent2_v1 = MakeTransactionRef(mtx_parent2_v1);
-    CTransactionRef ptx_parent2_v2 = MakeTransactionRef(mtx_parent2_v2);
+    const auto make_parent2{[&](const CScriptWitness& witness) {
+        return MakeTransactionRef(CTransaction{
+            /*inputs=*/{CTxIn{COutPoint{ptx_grandparent2->GetHash(), 0}, /*scriptSigIn=*/{}, CTxIn::SEQUENCE_FINAL, witness}},
+            /*outputs=*/{CTxOut{48 * COIN, acs_spk}},
+            /*version=*/1,
+        });
+    }};
+    CTransactionRef ptx_parent2_v1{make_parent2(parent2_witness1)};
+    CTransactionRef ptx_parent2_v2{make_parent2(parent2_witness2)};
     // Put parent2_v1 in the package, submit parent2_v2 to the mempool.
     const MempoolAcceptResult parent2_v2_result = m_node.chainman->ProcessTransaction(ptx_parent2_v2);
     BOOST_CHECK(parent2_v2_result.m_result_type == MempoolAcceptResult::ResultType::VALID);
@@ -806,15 +800,14 @@ BOOST_AUTO_TEST_CASE(package_witness_swap_tests)
     CKey mixed_grandchild_key = GenerateRandomKey();
     CScript mixed_child_spk = GetScriptForDestination(WitnessV0KeyHash(mixed_grandchild_key.GetPubKey()));
 
-    CMutableTransaction mtx_mixed_child;
-    mtx_mixed_child.vin.emplace_back(COutPoint(ptx_parent1->GetHash(), 0));
-    mtx_mixed_child.vin.emplace_back(COutPoint(ptx_parent2_v1->GetHash(), 0));
-    mtx_mixed_child.vin.emplace_back(COutPoint(ptx_parent3->GetHash(), 0));
-    mtx_mixed_child.vin[0].scriptWitness = acs_witness;
-    mtx_mixed_child.vin[1].scriptWitness = acs_witness;
-    mtx_mixed_child.vin[2].scriptWitness = acs_witness;
-    mtx_mixed_child.vout.emplace_back((48 + 49 + 50 - 1) * COIN, mixed_child_spk);
-    CTransactionRef ptx_mixed_child = MakeTransactionRef(mtx_mixed_child);
+    CTransactionRef ptx_mixed_child = MakeTransactionRef(CTransaction{
+        /*inputs=*/{
+            CTxIn{COutPoint{ptx_parent1->GetHash(), 0}, /*scriptSigIn=*/{}, CTxIn::SEQUENCE_FINAL, acs_witness},
+            CTxIn{COutPoint{ptx_parent2_v1->GetHash(), 0}, /*scriptSigIn=*/{}, CTxIn::SEQUENCE_FINAL, acs_witness},
+            CTxIn{COutPoint{ptx_parent3->GetHash(), 0}, /*scriptSigIn=*/{}, CTxIn::SEQUENCE_FINAL, acs_witness},
+        },
+        /*outputs=*/{CTxOut{(48 + 49 + 50 - 1) * COIN, mixed_child_spk}},
+    });
     package_mixed.push_back(ptx_mixed_child);
 
     // Submit package:
