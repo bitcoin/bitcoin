@@ -21,8 +21,12 @@
 #include <util/time.h>
 #include <util/translation.h>
 
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <optional>
+#include <string>
+#include <string_view>
 
 using common::PSBTError;
 using util::ToString;
@@ -839,13 +843,50 @@ std::unique_ptr<DescriptorScriptPubKeyMan> DescriptorScriptPubKeyMan::CreateFrom
     return spkm;
 }
 
+/**
+ * Whether a descriptor has the same maximum satisfaction size as the descriptor that
+ * InferDescriptor() returns for any of its scripts, given the solving data for that script.
+ *
+ * This is an allowlist of top level descriptor functions, so that any other (e.g. newly added)
+ * descriptor is inferred, which is always correct.
+ */
+static bool InferencePreservesSatisfactionSize(const Descriptor& desc)
+{
+    static constexpr std::array<std::string_view, 9> SIZE_PRESERVING{
+        // Inferred as the same function, with the same number and size of keys.
+        "pk", "pkh", "wpkh", "multi", "rawtr",
+        // Inferred as multi(), which only differs in key order.
+        "sortedmulti",
+        // May be inferred with reordered branches or as rawtr(), but a key path spend is always assumed.
+        "tr",
+        // Same size as long as this holds for the script inside, which is the case for everything
+        // that is currently allowed there. Miniscript may be regrouped, but its script is unchanged.
+        "sh", "wsh",
+    };
+    // Notably missing are:
+    // - combo(): has no satisfaction size as it covers several scripts, but each of those has one.
+    // - addr() and raw(): not solvable, but the script itself may reveal the keys (P2PK, bare multisig, P2TR).
+    const std::string str{desc.ToString()};
+    const auto name{std::string_view{str}.substr(0, str.find('('))};
+    return std::ranges::find(SIZE_PRESERVING, name) != SIZE_PRESERVING.end();
+}
+
+DescriptorScriptPubKeyMan::DescriptorScriptPubKeyMan(WalletStorage& storage, WalletDescriptor& descriptor, int64_t keypool_size)
+    : ScriptPubKeyMan(storage),
+    m_keypool_size(keypool_size),
+    m_id(CompatDescriptorHash(*descriptor.descriptor)),
+    m_wallet_descriptor(descriptor),
+    m_has_satisfaction_size(InferencePreservesSatisfactionSize(*descriptor.descriptor))
+{}
+
 DescriptorScriptPubKeyMan::DescriptorScriptPubKeyMan(WalletStorage& storage, const uint256& id, WalletDescriptor& descriptor, int64_t keypool_size, const KeyMap& keys, const CryptedKeyMap& ckeys)
     : ScriptPubKeyMan(storage),
     m_map_keys(keys),
     m_map_crypted_keys(ckeys),
     m_keypool_size(keypool_size),
     m_id(id),
-    m_wallet_descriptor(descriptor)
+    m_wallet_descriptor(descriptor),
+    m_has_satisfaction_size(InferencePreservesSatisfactionSize(*descriptor.descriptor))
 {
     if (!keys.empty() && !ckeys.empty()) {
         throw std::runtime_error("Wallet contains both unencrypted and encrypted keys");
@@ -1350,6 +1391,17 @@ std::unique_ptr<FlatSigningProvider> DescriptorScriptPubKeyMan::GetSigningProvid
 std::unique_ptr<SigningProvider> DescriptorScriptPubKeyMan::GetSolvingProvider(const CScript& script) const
 {
     return GetSigningProvider(script, false);
+}
+
+std::shared_ptr<const Descriptor> DescriptorScriptPubKeyMan::GetSolvingDescriptor(const CScript& script) const
+{
+    LOCK(cs_desc_man);
+    if (!m_map_script_pub_keys.contains(script)) return nullptr;
+    if (m_has_satisfaction_size) return m_wallet_descriptor.descriptor;
+
+    auto& inferred{m_map_inferred_descriptors[script]};
+    if (!inferred) inferred = InferDescriptor(script, *Assert(GetSolvingProvider(script)));
+    return inferred;
 }
 
 bool DescriptorScriptPubKeyMan::CanProvide(const CScript& script, SignatureData& sigdata)

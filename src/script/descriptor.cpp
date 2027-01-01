@@ -2182,6 +2182,10 @@ std::unique_ptr<PubkeyProvider> InferPubkey(const CPubKey& pubkey, ParseScriptCo
     if (ctx != ParseScriptContext::TOP && ctx != ParseScriptContext::P2SH && !pubkey.IsCompressed()) {
         return nullptr;
     }
+    // Descriptor parsing rejects keys that are not on the curve
+    if (!pubkey.IsFullyValid()) {
+        return nullptr;
+    }
     std::unique_ptr<PubkeyProvider> key_provider = std::make_unique<ConstPubkeyProvider>(0, pubkey, false);
     KeyOriginInfo info;
     if (provider.GetKeyOrigin(pubkey.GetID(), info)) {
@@ -2193,6 +2197,10 @@ std::unique_ptr<PubkeyProvider> InferPubkey(const CPubKey& pubkey, ParseScriptCo
 std::unique_ptr<PubkeyProvider> InferXOnlyPubkey(const XOnlyPubKey& xkey, const SigningProvider& provider)
 {
     CPubKey pubkey{xkey.GetEvenCorrespondingCPubKey()};
+    // Descriptor parsing rejects keys that are not on the curve
+    if (!pubkey.IsFullyValid()) {
+        return nullptr;
+    }
     std::unique_ptr<PubkeyProvider> key_provider = std::make_unique<ConstPubkeyProvider>(0, pubkey, true);
     KeyOriginInfo info;
     if (provider.GetKeyOriginByXOnly(xkey, info)) {
@@ -2755,7 +2763,9 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
 {
     if (ctx == ParseScriptContext::P2TR && script.size() == 34 && script[0] == 32 && script[33] == OP_CHECKSIG) {
         XOnlyPubKey key{std::span{script}.subspan(1, 32)};
-        return std::make_unique<PKDescriptor>(InferXOnlyPubkey(key, provider), true);
+        if (auto key_provider = InferXOnlyPubkey(key, provider)) {
+            return std::make_unique<PKDescriptor>(std::move(key_provider), true);
+        }
     }
 
     if (ctx == ParseScriptContext::P2TR) {
@@ -2851,17 +2861,15 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
                     }
                 }
                 if (ok) {
-                    auto key = InferXOnlyPubkey(tap.internal_key, provider);
-                    return std::make_unique<TRDescriptor>(std::move(key), std::move(subscripts), std::move(depths));
+                    if (auto key = InferXOnlyPubkey(tap.internal_key, provider)) {
+                        return std::make_unique<TRDescriptor>(std::move(key), std::move(subscripts), std::move(depths));
+                    }
                 }
             }
         }
         // If the above doesn't work, construct a rawtr() descriptor with just the encoded x-only pubkey.
-        if (pubkey.IsFullyValid()) {
-            auto key = InferXOnlyPubkey(pubkey, provider);
-            if (key) {
-                return std::make_unique<RawTRDescriptor>(std::move(key));
-            }
+        if (auto key = InferXOnlyPubkey(pubkey, provider)) {
+            return std::make_unique<RawTRDescriptor>(std::move(key));
         }
     }
 
