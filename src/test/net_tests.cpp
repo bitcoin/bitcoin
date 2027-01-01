@@ -8,12 +8,14 @@
 #include <clientversion.h>
 #include <common/args.h>
 #include <compat/compat.h>
+#include <consensus/params.h>
 #include <net.h>
 #include <net_processing.h>
 #include <netaddress.h>
 #include <netbase.h>
 #include <netmessagemaker.h>
 #include <node/protocol_version.h>
+#include <protocol.h>
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
@@ -21,19 +23,24 @@
 #include <test/util/net.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
+#include <test/util/time.h>
 #include <test/util/validation.h>
+#include <uint256.h>
 #include <util/strencodings.h>
 #include <util/string.h>
+#include <util/time.h>
 #include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <ios>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 using namespace std::literals;
 using namespace util::hex_literals;
@@ -138,6 +145,41 @@ BOOST_AUTO_TEST_CASE(cnode_simple_test)
     BOOST_CHECK(pnode4->IsInboundConn() == true);
     BOOST_CHECK(pnode4->m_inbound_onion == true);
     BOOST_CHECK_EQUAL(pnode4->ConnectedThroughNetwork(), Network::NET_ONION);
+}
+
+BOOST_AUTO_TEST_CASE(cnode_pause_send)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    FakeNodeClock clock{1s};
+    auto& connman{static_cast<ConnmanTestMsg&>(*m_node.connman)};
+    CNode peer{/*id=*/0, /*sock=*/nullptr, CAddress{}, /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0, CService{}, /*addrNameIn=*/"", ConnectionType::INBOUND, /*inbound_onion=*/false, /*network_key=*/0};
+    BOOST_CHECK(!peer.IsSendPaused());
+    constexpr ServiceFlags services{NODE_NETWORK | NODE_WITNESS};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.FlushSendBuffer(peer);
+
+    CInv block{MSG_WITNESS_BLOCK, m_node.chainman->GetConsensus().hashGenesisBlock}, missing_tx{MSG_WTX, uint256::ONE};
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, NetMsg::Make(NetMsgType::GETDATA, std::vector{block, block, missing_tx})));
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, NetMsg::Make(NetMsgType::PING, uint64_t{0})));
+
+    // Each reply fills the zero-byte send buffer, so a second pass must not queue another
+    for (auto expected : {NetMsgType::BLOCK, NetMsgType::BLOCK, NetMsgType::NOTFOUND, NetMsgType::PONG}) {
+        clock += 1s; // Give each pause a distinct start time
+        connman.ProcessMessagesOnce(peer);
+        connman.ProcessMessagesOnce(peer, /*resume_send=*/false);
+        BOOST_REQUIRE_MESSAGE(connman.FlushSendBuffer(peer, expected), "Expected one " << expected << " reply");
+    }
+
+    auto timed_out{[&] { return connman.InactivityCheck(peer, NodeClock::now()); }};
+    clock += TIMEOUT_INTERVAL;
+    connman.PushMessage(&peer, NetMsg::Make(NetMsgType::PING, uint64_t{0})); // Keep the original pause deadline
+    peer.m_last_send = peer.m_last_recv = NodeClock::now();
+    BOOST_CHECK(!timed_out());
+    clock += 1s;
+    BOOST_CHECK( timed_out());
+    BOOST_CHECK(!connman.ProcessMessagesOnce(peer));
+    BOOST_CHECK(!timed_out());
+    m_node.peerman->FinalizeNode(peer);
 }
 
 BOOST_AUTO_TEST_CASE(cnetaddr_basic)
@@ -933,7 +975,6 @@ BOOST_AUTO_TEST_CASE(initial_advertise_from_version_message)
     auto msg_version_receive =
         NetMsg::Make(NetMsgType::VERSION, PROTOCOL_VERSION, services, time, services, CAddress::V1_NETWORK(peer_us));
     Assert(connman.ReceiveMsgFrom(peer, std::move(msg_version_receive)));
-    peer.fPauseSend = false;
     bool more_work{connman.ProcessMessagesOnce(peer)};
     Assert(!more_work);
 
@@ -941,7 +982,6 @@ BOOST_AUTO_TEST_CASE(initial_advertise_from_version_message)
     connman.FlushSendBuffer(peer); // Drop sent verack message
 
     Assert(connman.ReceiveMsgFrom(peer, NetMsg::Make(NetMsgType::VERACK)));
-    peer.fPauseSend = false;
     // Will set peer.fSuccessfullyConnected to true (necessary in SendMessages()).
     more_work = connman.ProcessMessagesOnce(peer);
     Assert(!more_work);
