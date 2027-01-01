@@ -202,6 +202,11 @@ public:
     /**
      * Fetch raw transactions from the mempool by txid.
      *
+     * Throws if more ids are requested than transactions could fit in a block
+     * (MAX_BLOCK_WEIGHT / MIN_TRANSACTION_WEIGHT), or if the transactions found
+     * are larger in total than MAX_BLOCK_SERIALIZED_SIZE. Callers looking up
+     * more transactions than that need to split them across calls.
+     *
      * @param[in] txids   transaction ids to look up
      * @returns           one entry per requested txid containing the
      *                    transaction if found, otherwise nullptr
@@ -210,6 +215,8 @@ public:
 
     /**
      * Fetch raw transactions from the mempool by wtxid.
+     *
+     * Same limits as getTransactionsByTxID().
      *
      * @param[in] wtxids   witness transaction ids to look up
      * @returns            one entry per requested wtxid containing the

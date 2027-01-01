@@ -1011,4 +1011,43 @@ BOOST_AUTO_TEST_CASE(block_template_manager)
     BOOST_CHECK(block_template->vTxSigOpsCost.empty());
 }
 
+
+//! Check that getTransactionsByTxID() and getTransactionsByWitnessID() refuse
+//! requests asking for more than a block could contain, including requests
+//! that repeat the id of one transaction.
+BOOST_AUTO_TEST_CASE(transaction_lookup_limits)
+{
+    CTxMemPool& tx_mempool{MakeMempool()};
+    auto mining{MakeMining()};
+    LOCK2(cs_main, tx_mempool.cs);
+
+    // Add a transaction with a witness and enough outputs that the size limit
+    // is reached before the count limit.
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(m_rng.rand256()), 0});
+    mtx.vin[0].scriptWitness = CScriptWitness{std::vector<std::vector<unsigned char>>{std::vector<unsigned char>(32, 0x01)}};
+    mtx.vout.resize(100, CTxOut{1000, CScript() << OP_TRUE});
+    const CTransactionRef tx{MakeTransactionRef(mtx)};
+    TryAddToMempool(tx_mempool, TestMemPoolEntryHelper{}.FromTx(tx));
+    const size_t allowed{MAX_BLOCK_SERIALIZED_SIZE / tx->ComputeTotalSize()};
+    BOOST_REQUIRE_LT(allowed, MAX_BLOCK_WEIGHT / MIN_TRANSACTION_WEIGHT);
+
+    const std::vector<Txid> txids(allowed, tx->GetHash());
+    const std::vector<Wtxid> wtxids(allowed, tx->GetWitnessHash());
+    BOOST_CHECK_EQUAL(mining->getTransactionsByTxID(txids).size(), allowed);
+    BOOST_CHECK_EQUAL(mining->getTransactionsByWitnessID(wtxids).size(), allowed);
+    const std::vector<Txid> too_large_txids(allowed + 1, tx->GetHash());
+    const std::vector<Wtxid> too_large_wtxids(allowed + 1, tx->GetWitnessHash());
+    BOOST_CHECK_EXCEPTION(mining->getTransactionsByTxID(too_large_txids), std::runtime_error, HasReason("Requested transactions are too large"));
+    BOOST_CHECK_EXCEPTION(mining->getTransactionsByWitnessID(too_large_wtxids), std::runtime_error, HasReason("Requested transactions are too large"));
+
+    // Ids that are not found count toward the count limit, but not the size
+    // limit.
+    const size_t max_count{MAX_BLOCK_WEIGHT / MIN_TRANSACTION_WEIGHT};
+    BOOST_CHECK_EQUAL(mining->getTransactionsByTxID(std::vector<Txid>(max_count, Txid{})).size(), max_count);
+    BOOST_CHECK_EQUAL(mining->getTransactionsByWitnessID(std::vector<Wtxid>(max_count, Wtxid{})).size(), max_count);
+    BOOST_CHECK_EXCEPTION(mining->getTransactionsByTxID(std::vector<Txid>(max_count + 1, Txid{})), std::runtime_error, HasReason("Too many transactions requested"));
+    BOOST_CHECK_EXCEPTION(mining->getTransactionsByWitnessID(std::vector<Wtxid>(max_count + 1, Wtxid{})), std::runtime_error, HasReason("Too many transactions requested"));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

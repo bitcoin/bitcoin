@@ -12,6 +12,7 @@
 #include <common/args.h>
 #include <common/settings.h>
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <external_signer.h>
@@ -949,6 +950,36 @@ public:
     const NodeContext& m_node;
 };
 
+//! Look up mempool transactions for the Mining interface. Requests and
+//! results are limited to what a single block could contain, so a request
+//! repeating the id of a large transaction can't make callers (in particular
+//! the IPC server, which serializes the result) build an arbitrarily large
+//! reply.
+template <typename Id>
+std::vector<CTransactionRef> GetMempoolTransactions(const CTxMemPool* mempool, const std::vector<Id>& ids)
+{
+    if (ids.size() > MAX_BLOCK_WEIGHT / MIN_TRANSACTION_WEIGHT) {
+        throw std::runtime_error("Too many transactions requested: more than fit in a block");
+    }
+    if (!mempool) return {};
+
+    std::vector<CTransactionRef> results;
+    results.reserve(ids.size());
+    size_t total_size{0};
+    LOCK(mempool->cs);
+    for (const auto& id : ids) {
+        CTransactionRef tx{mempool->get(id)};
+        if (tx) {
+            total_size += tx->ComputeTotalSize();
+            if (total_size > MAX_BLOCK_SERIALIZED_SIZE) {
+                throw std::runtime_error("Requested transactions are too large: more than fit in a block");
+            }
+        }
+        results.emplace_back(std::move(tx));
+    }
+    return results;
+}
+
 class MinerImpl : public Mining
 {
 public:
@@ -1022,28 +1053,12 @@ public:
 
     std::vector<CTransactionRef> getTransactionsByTxID(const std::vector<Txid>& txids) override
     {
-        if (!m_node.mempool) return {};
-
-        std::vector<CTransactionRef> results;
-        results.reserve(txids.size());
-        LOCK(m_node.mempool->cs);
-        for (const auto& txid : txids) {
-            results.emplace_back(m_node.mempool->get(txid));
-        }
-        return results;
+        return GetMempoolTransactions(m_node.mempool.get(), txids);
     }
 
     std::vector<CTransactionRef> getTransactionsByWitnessID(const std::vector<Wtxid>& wtxids) override
     {
-        if (!m_node.mempool) return {};
-
-        std::vector<CTransactionRef> results;
-        results.reserve(wtxids.size());
-        LOCK(m_node.mempool->cs);
-        for (const auto& wtxid : wtxids) {
-            results.emplace_back(m_node.mempool->get(wtxid));
-        }
-        return results;
+        return GetMempoolTransactions(m_node.mempool.get(), wtxids);
     }
 
     const NodeContext* context() override { return &m_node; }
