@@ -1265,7 +1265,12 @@ public:
     bool AddOutput(const PSBTOutput& psbtout);
     std::optional<uint32_t> ComputeTimeLock() const;
     std::optional<CMutableTransaction> GetUnsignedTx() const;
+    //! Txid of the unsigned transaction, but with PSBTv2 input sequences set
+    //! to 0 (BIP 370).
     std::optional<Txid> GetUniqueID() const;
+    //! Txid of the unsigned transaction. Unlike GetUniqueID(), this commits to
+    //! PSBTv2 input sequences.
+    std::optional<Txid> GetUnsignedTxid() const;
     explicit PartiallySignedTransaction(const CMutableTransaction& tx, uint32_t version);
 
     template <typename Stream>
