@@ -1323,12 +1323,18 @@ private:
                     for (size_t i = 0; i < subres.size(); ++i) {
                         // Introduce an alias for the i'th last satisfaction/dissatisfaction.
                         auto& res = subres[subres.size() - i - 1];
+                        // A skipped unsigned satisfaction could replace a signed one, even when estimating size.
+                        const bool nsat_malleable{res.sat.available != Availability::NO && !res.sat.has_sig};
                         // Compute the next sats vector: next_sats[0] is sats[0] plus res.nsat (thus containing all dissatisfactions
                         // so far. next_sats[j] is either sats[j] + res.nsat (reusing j earlier satisfactions) or sats[j-1] + res.sat
                         // (reusing j-1 earlier satisfactions plus a new one). The very last next_sats[j] is all satisfactions.
                         std::vector<InputStack> next_sats;
                         next_sats.push_back(sats[0] + res.nsat);
-                        for (size_t j = 1; j < sats.size(); ++j) next_sats.push_back((sats[j] + res.nsat) | (std::move(sats[j - 1]) + res.sat));
+                        for (size_t j = 1; j < sats.size(); ++j) {
+                            auto without{sats[j] + res.nsat};
+                            if (nsat_malleable) without.SetMalleable();
+                            next_sats.push_back(std::move(without) | (std::move(sats[j - 1]) + res.sat));
+                        }
                         next_sats.push_back(std::move(sats[sats.size() - 1]) + std::move(res.sat));
                         // Switch over.
                         sats = std::move(next_sats);
