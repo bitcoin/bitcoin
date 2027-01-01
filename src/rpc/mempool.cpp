@@ -353,7 +353,7 @@ static RPCMethod testmempoolaccept()
                         }},
                     }},
                     {RPCResult::Type::STR, "reject-reason", /*optional=*/true, "Rejection reason (only present when 'allowed' is false)"},
-                    {RPCResult::Type::STR, "reject-details", /*optional=*/true, "Rejection details (only present when 'allowed' is false and rejection details exist)"},
+                    {RPCResult::Type::STR, "reject-details", /*optional=*/true, "Rejection reason, followed by the debug message if present"},
                 }},
             }
         },
