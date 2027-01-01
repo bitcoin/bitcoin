@@ -127,6 +127,8 @@ class ZMQTest (BitcoinTestFramework):
             self.test_mempool_sync()
             self.test_reorg()
             self.test_multiple_interfaces()
+            self.test_failed_notifier_does_not_disable_others()
+            self.test_address_aliases_share_socket()
             self.test_ipv6()
         finally:
             # Destroy the ZMQ context.
@@ -569,6 +571,49 @@ class ZMQTest (BitcoinTestFramework):
         # Should receive the same block hash on both subscribers
         assert_equal(self.nodes[0].getbestblockhash(), subscribers[0].receive().hex())
         assert_equal(self.nodes[0].getbestblockhash(), subscribers[1].receive().hex())
+
+        # Both addresses should be reported as active.
+        assert_equal(self.nodes[0].getzmqnotifications(), [
+            {"type": "pubhashblock", "address": f"tcp://127.0.0.1:{self.zmq_port_base + 1}", "hwm": 1000},
+            {"type": "pubhashblock", "address": f"tcp://127.0.0.1:{self.zmq_port_base + 2}", "hwm": 1000},
+        ])
+
+    def test_failed_notifier_does_not_disable_others(self):
+        self.log.info("Test that a single invalid ZMQ address only disables that notifier")
+        address = f"tcp://127.0.0.1:{self.zmq_port_base + 3}"
+        with self.nodes[0].assert_debug_log(expected_msgs=[
+            "Initialized 2 of 3 ZMQ notifier(s); 1 failed",
+            "Failed to initialize ZMQ notifier pubhashtx at address foo; it will be disabled",
+            "Failed to bind ZMQ address foo for pubhashtx notifier",
+        ]):
+            self.restart_node(0, [
+                f"-zmqpubhashblock={address}",
+                "-zmqpubhashtx=foo",
+                f"-zmqpubrawtx={address}",
+            ])
+
+        # The valid notifiers must remain active despite the failed one.
+        assert_equal(self.nodes[0].getzmqnotifications(), [
+            {"type": "pubhashblock", "address": address, "hwm": 1000},
+            {"type": "pubrawtx", "address": address, "hwm": 1000},
+        ])
+
+    def test_address_aliases_share_socket(self):
+        self.log.info("Test that equivalent addresses share a ZMQ socket")
+        port = self.zmq_port_base + 4
+        with self.nodes[0].assert_debug_log(expected_msgs=[
+            f"Reusing socket for address tcp://localhost:{port} (key 127.0.0.1:{port})",
+        ]):
+            self.restart_node(0, [
+                "-debug=zmq",
+                f"-zmqpubhashblock=tcp://127.0.0.1:{port}",
+                f"-zmqpubhashtx=tcp://localhost:{port}",
+            ])
+
+        assert_equal(self.nodes[0].getzmqnotifications(), [
+            {"type": "pubhashblock", "address": f"tcp://127.0.0.1:{port}", "hwm": 1000},
+            {"type": "pubhashtx", "address": f"tcp://localhost:{port}", "hwm": 1000},
+        ])
 
     def test_ipv6(self):
         if not test_ipv6_local():

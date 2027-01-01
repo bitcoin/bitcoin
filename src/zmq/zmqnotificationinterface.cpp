@@ -102,16 +102,28 @@ bool CZMQNotificationInterface::Initialize()
         return false;
     }
 
-    for (auto& notifier : notifiers) {
+    size_t num_failed{0};
+    for (auto it{notifiers.begin()}; it != notifiers.end();) {
+        CZMQAbstractNotifier* notifier{it->get()};
         if (notifier->Initialize(pcontext)) {
             LogDebug(BCLog::ZMQ, "Notifier %s ready (address = %s)\n", notifier->GetType(), notifier->GetAddress());
+            ++it;
         } else {
-            LogDebug(BCLog::ZMQ, "Notifier %s failed (address = %s)\n", notifier->GetType(), notifier->GetAddress());
-            return false;
+            LogError("Failed to initialize ZMQ notifier %s at address %s; it will be disabled\n",
+                     notifier->GetType(), notifier->GetAddress());
+            ++num_failed;
+            it = notifiers.erase(it);
         }
     }
 
-    return true;
+    if (num_failed > 0) {
+        LogError("Initialized %u of %u ZMQ notifier(s); %u failed\n",
+                 static_cast<unsigned>(notifiers.size()),
+                 static_cast<unsigned>(notifiers.size() + num_failed),
+                 static_cast<unsigned>(num_failed));
+    }
+
+    return !notifiers.empty();
 }
 
 // Called during shutdown sequence
