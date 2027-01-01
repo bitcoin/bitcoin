@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -152,6 +153,11 @@ public:
      */
     virtual std::optional<KeyOriginInfo> GetOriginInfo() const { return std::nullopt; }
 
+    /** The extended public keys this provider is built from, each keyed by the origin
+     *  that leads to it: the key at the deepest hardened step when the cache holds it,
+     *  and the root otherwise. */
+    virtual std::map<KeyOriginInfo, std::set<CExtPubKey>> GetExtPubKeysWithOrigins(const DescriptorCache* cache) const = 0;
+
     /** Make a deep copy of this PubkeyProvider */
     virtual std::unique_ptr<PubkeyProvider> Clone() const = 0;
 
@@ -286,6 +292,14 @@ struct Descriptor {
      * @param[out] ext_pubs Any extended public keys
      */
     virtual void GetPubKeys(std::set<CPubKey>& pubkeys, std::set<CExtPubKey>& ext_pubs) const = 0;
+
+    /** The extended public keys this descriptor is built from, each keyed by the origin
+     *  that leads to it: the key at the deepest hardened step when the cache holds it, so
+     *  that the unhardened children can be derived from it, and the root otherwise.
+     *
+     * @param[in] cache Descriptor cache holding the already derived hardened keys.
+     */
+    virtual std::map<KeyOriginInfo, std::set<CExtPubKey>> GetExtPubKeysWithOrigins(const DescriptorCache* cache) const = 0;
 
     /** Whether this descriptor produces any scripts with the Expand functions */
     virtual bool HasScripts() const = 0;
