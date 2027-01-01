@@ -84,11 +84,12 @@ void AutoFile::ignore(size_t nSize)
     unsigned char data[4096];
     while (nSize > 0) {
         size_t nNow = std::min<size_t>(nSize, sizeof(data));
-        if (std::fread(data, 1, nNow, m_file) != nNow) {
+        size_t bytes_read{std::fread(data, 1, nNow, m_file)};
+        if (m_position) *m_position += bytes_read;
+        if (bytes_read != nNow) {
             throw std::ios_base::failure(feof() ? "AutoFile::ignore: end of file" : "AutoFile::ignore: fread failed");
         }
         nSize -= nNow;
-        if (m_position.has_value()) *m_position += nNow;
     }
 }
 
