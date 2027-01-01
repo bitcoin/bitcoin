@@ -10,6 +10,8 @@
 #include <uint256.h>
 #include <util/check.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -20,9 +22,12 @@ FUZZ_TARGET(rolling_bloom_filter)
     SeedRandomStateForTest(SeedRand::ZEROS);
     FuzzedDataProvider fuzzed_data_provider(buffer.data(), buffer.size());
 
+    const auto elements{fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(1, 1000)};
     CRollingBloomFilter rolling_bloom_filter{
-        fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(1, 1000),
+        elements,
         0.999 / fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(1, std::numeric_limits<unsigned int>::max())};
+    // The elements inserted since the last reset, in order.
+    std::vector<std::vector<unsigned char>> inserted;
     LIMITED_WHILE (fuzzed_data_provider.remaining_bytes() > 0, 3000) {
         CallOneOf(
             fuzzed_data_provider,
@@ -32,6 +37,7 @@ FUZZ_TARGET(rolling_bloom_filter)
                 rolling_bloom_filter.insert(b);
                 const bool present = rolling_bloom_filter.contains(b);
                 assert(present);
+                inserted.push_back(b);
             },
             [&] {
                 const uint256 u256{ConsumeUInt256(fuzzed_data_provider)};
@@ -39,9 +45,18 @@ FUZZ_TARGET(rolling_bloom_filter)
                 rolling_bloom_filter.insert(u256);
                 const bool present = rolling_bloom_filter.contains(u256);
                 assert(present);
+                inserted.emplace_back(u256.begin(), u256.end());
             },
             [&] {
                 rolling_bloom_filter.reset();
+                inserted.clear();
+            },
+            [&] {
+                // Each of the last `elements` inserted elements is still present.
+                if (inserted.empty()) return;
+                const auto age{fuzzed_data_provider.ConsumeIntegralInRange<size_t>(0, std::min<size_t>(elements, inserted.size()) - 1)};
+                const bool present = rolling_bloom_filter.contains(inserted[inserted.size() - 1 - age]);
+                assert(present);
             });
     }
 }
