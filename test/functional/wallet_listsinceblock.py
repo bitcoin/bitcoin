@@ -227,10 +227,10 @@ class ListSinceBlockTest(BitcoinTestFramework):
         address = key_to_p2wpkh(pubkey)
         self.nodes[2].sendtoaddress(address, 10)
         self.generate(self.nodes[2], 6)
-        wallet_importprivkey(self.nodes[2], privkey, "now")
+        wallet_importprivkey(self.nodes[2], privkey, 0)
         utxos = self.nodes[2].listunspent()
         utxo = [u for u in utxos if u["address"] == address][0]
-        wallet_importprivkey(self.nodes[1], privkey, "now")
+        wallet_importprivkey(self.nodes[1], privkey, 0)
 
         # Split network into two
         self.split_network()

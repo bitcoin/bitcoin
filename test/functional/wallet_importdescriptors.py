@@ -834,8 +834,11 @@ class ImportDescriptorsTest(BitcoinTestFramework):
                             "timestamp": "now"},
                             success=True,
                             wallet=wmulti_pub)
-
-        assert_equal(wmulti_pub.getwalletinfo()['keypoolsize'], 1000) # The first one was already consumed by previous import and is detected as used
+        # Although the first one was already consumed by a previous import in wmulti_priv wallet,
+        # but will not be detected as used until a rescan happens in this wallet
+        assert_equal(wmulti_pub.getwalletinfo()['keypoolsize'], 1001)
+        wmulti_pub.rescanblockchain()
+        assert_equal(wmulti_pub.getwalletinfo()['keypoolsize'], 1000) # The previously used key/address/transaction has been detected now
         addr = wmulti_pub.getnewaddress('', 'bech32') # uses receive 1
         expected_addr = script_to_p2wsh(keys_to_multisig_script([k.derive_path("m/1").pubkey.get_bytes() for k in [acc_xpub1_key, acc_xpub2_key, acc_xpub3_key]], k=2))
         assert_equal(addr, expected_addr) # Derived at m/84'/0'/0'/1

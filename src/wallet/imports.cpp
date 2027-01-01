@@ -266,16 +266,15 @@ std::vector<ImportResult> ProcessDescriptorsImport(CWallet& wallet,
         CHECK_NONFATAL(wallet.chain().findBlock(wallet.GetLastBlockHash(), interfaces::FoundBlock().time(lowest_timestamp).mtpTime(now)));
 
         for (ImportDescriptorRequest& request : requests) {
+            bool rescan_descriptor = request.timestamp.has_value();
             request.timestamp = request.timestamp.value_or(now);
             const ImportResult& import_result = ImportDescriptor(wallet, request);
 
             if (lowest_timestamp > request.timestamp.value()) {
                 lowest_timestamp = request.timestamp.value();
             }
-            if (!import_result.has_error()) {
-                // At least one request succeeded, so we need to rescan
-                rescan = true;
-            }
+            // At least one request succeeded, so we need to rescan if descriptor timestamp is not "now"
+            rescan = rescan || (!import_result.has_error() && rescan_descriptor);
             response.push_back(import_result);
         }
         wallet.ConnectScriptPubKeyManNotifiers();
