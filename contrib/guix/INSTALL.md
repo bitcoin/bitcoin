@@ -69,9 +69,9 @@ distros, please see: https://repology.org/project/guix/versions
 
 ### Debian / Ubuntu
 
-Currently, the `guix` package is no longer present in recent Debian or Ubuntu
-repositories. Any other installation option mentioned in this document may be
-used.
+The `guix` package is not present in all recent Debian or Ubuntu releases.
+Where it is unavailable, or only an old version is packaged, any other
+installation option mentioned in this document may be used.
 
 If you previously installed `guix` via `apt`, you can remove it with:
 ```sh
@@ -87,19 +87,6 @@ link](https://wiki.archlinux.org/index.php/Guix#AUR_Package_Installation),
 [2021/03/30
 permalink](https://wiki.archlinux.org/index.php?title=Guix&oldid=637559#AUR_Package_Installation))
 to install Guix.
-
-At the time of writing (2021/03/30), the `check` phase will fail if the path to
-guix's build directory is longer than 36 characters due to an anachronistic
-character limit on the shebang line. Since the `check` phase happens after the
-`build` phase, which may take quite a long time, it is recommended that users
-either:
-
-1. Skip the `check` phase
-    - For `makepkg`: `makepkg --nocheck ...`
-    - For `yay`: `yay --mflags="--nocheck" ...`
-    - For `paru`: `paru --nocheck ...`
-2. Or, check their build directory's length beforehand
-    - For those building with `makepkg`: `pwd | wc -c`
 
 ## Option 5: Building from source
 
@@ -213,7 +200,7 @@ the environment variables of your current shell session.
 ```sh
 # Help Guile v3.0.x find packages in /usr/local
 export GUILE_LOAD_PATH="/usr/local/share/guile/site/3.0${GUILE_LOAD_PATH:+:}$GUILE_LOAD_PATH"
-export GUILE_LOAD_COMPILED_PATH="/usr/local/lib/guile/3.0/site-ccache${GUILE_LOAD_COMPILED_PATH:+:}$GUILE_COMPILED_LOAD_PATH"
+export GUILE_LOAD_COMPILED_PATH="/usr/local/lib/guile/3.0/site-ccache${GUILE_LOAD_COMPILED_PATH:+:}$GUILE_LOAD_COMPILED_PATH"
 ```
 
 Note that these environment variables are used to check for packages during
@@ -291,51 +278,30 @@ packages in Debian at the time of writing.
 | guile-sqlite3         | libsqlite3-dev      |
 | guile-zlib            | zlib1g-dev          |
 
-##### `guile-git` actually depends on `libgit2 >= 1.1`
-
-Relevant for:
-- Those building `guile-git` from source against `libgit2 < 1.1`
-- Those installing `guile-git` from their distribution where `guile-git` is
-  built against `libgit2 < 1.1`
-
-As of v0.5.2, `guile-git` claims to only require `libgit2 >= 0.28.0`, however,
-it actually requires `libgit2 >= 1.1`, otherwise, it will be confused by a
-reference of `origin/keyring`: instead of interpreting the reference as "the
-'keyring' branch of the 'origin' remote", the reference is interpreted as "the
-branch literally named 'origin/keyring'"
-
-This is especially notable because Ubuntu Focal packages `libgit2 v0.28.4`, and
-`guile-git` is built against it.
-
-Should you be in this situation, you need to build both `libgit2 v1.1.x` and
-`guile-git` from source.
-
-Source: https://logs.guix.gnu.org/guix/2020-11-12.log#232527
-
 ### Building and Installing Guix itself
 
 Start by cloning Guix:
 
-```
+```sh
 git clone https://codeberg.org/guix/guix.git
 cd guix
 ```
 
 You will likely want to build the latest release.
-At the time of writing (November 2023), the latest release was `v1.4.0`.
+At the time of writing (December 2026), the latest release was `v1.5.0`.
 
-```
+```sh
 git branch -a -l 'origin/version-*'  # check for the latest release
 git checkout <latest-release>
 ```
 
 Bootstrap the build system:
-```
+```sh
 ./bootstrap
 ```
 
 Configure with the recommended `--localstatedir` flag:
-```
+```sh
 ./configure --localstatedir=/var
 ```
 
@@ -346,13 +312,13 @@ the last paragraph of this
 details.
 
 Build Guix (this will take a while):
-```
+```sh
 make -j$(nproc)
 ```
 
 Install Guix:
 
-```
+```sh
 sudo make install
 ```
 
@@ -443,7 +409,7 @@ goes for `$HOME/.guix-profile/bin`, `guix install`, and installed packages.
 Helpfully, after a `guix pull` or `guix install`, a message will be printed like
 so:
 
-```
+```sh
 hint: Consider setting the necessary environment variables by running:
 
      GUIX_PROFILE="$HOME/.guix-profile"
@@ -602,7 +568,7 @@ checklist.
 2. `guix describe` should not print `guix describe: error: failed to determine
    origin`, but rather something like:
 
-   ```
+   ```sh
    Generation 38   Feb 22 2021 16:39:31    (current)
      guix f350df4
        repository URL: https://codeberg.org/guix/guix.git
@@ -618,7 +584,7 @@ checklist.
 
 When you see a build failure like below:
 
-```
+```sh
 building /gnu/store/...-foo-3.6.12.drv...
 / 'check' phasenote: keeping build directory `/tmp/guix-build-foo-3.6.12.drv-0'
 builder for `/gnu/store/...-foo-3.6.12.drv' failed with exit code 1
@@ -664,102 +630,33 @@ is ZFS with the utf8only=on option set.
 
 More information: https://github.com/python/cpython/issues/81765
 
-### openssl-1.1.1l and openssl-1.1.1n
+### Test failures due to expired certificates
 
-OpenSSL includes tests that will fail once some certificate has expired.
-The workarounds from the GnuTLS section immediately below can be used.
+Some packages (e.g. OpenSSL and GnuTLS) include tests that use hardcoded
+certificates, and will fail once those certificates have expired. This mostly
+affects those building with `--no-substitutes`. Possible workarounds:
 
-For openssl-1.1.1l use 2022-05-01 as the date.
+1. Use substitutes for just the failing derivation (see [authorizing the signing
+   keys](./README.md#step-1-authorize-the-signing-keys)):
 
-### GnuTLS: test-suite FAIL: status-request-revoked
+   ```sh
+   guix build --substitute-urls="https://bordeaux.guix.gnu.org https://ci.guix.gnu.org" /gnu/store/...-foo-3.6.12.drv
+   ```
 
-*The derivation is likely identified by: `/gnu/store/vhphki5sg9xkdhh2pbc8gi6vhpfzryf0-gnutls-3.6.12.drv`*
+2. Temporarily set the system clock back to before the certificate expired, and
+   build just the failing derivation:
 
-This unfortunate error is most common for non-substitute builders who installed
-Guix v1.2.0. The problem stems from the fact that one of GnuTLS's tests uses a
-hardcoded certificate which expired on 2020-10-24.
+   ```sh
+   sudo timedatectl set-ntp no
+   sudo date --set "<date before expiry>"
+   guix build /gnu/store/...-foo-3.6.12.drv
+   sudo timedatectl set-ntp yes
+   ```
 
-What's more unfortunate is that this GnuTLS derivation is somewhat special in
-Guix's dependency graph and is not affected by the package transformation flags
-like `--without-tests=`.
-
-The easiest solution for those encountering this problem is to install a newer
-version of Guix. However, there are ways to work around this issue:
-
-#### Workaround 1: Using substitutes for this single derivation
-
-If you've authorized the official Guix build farm's key (more info
-[here](./README.md#step-1-authorize-the-signing-keys)), then you can use
-substitutes just for this single derivation by invoking the following:
-
-```sh
-guix build --substitute-urls="https://ci.guix.gnu.org" /gnu/store/vhphki5sg9xkdhh2pbc8gi6vhpfzryf0-gnutls-3.6.12.drv
-```
-
-See [this section](./README.md#removing-authorized-keys) for instructions on how
-to remove authorized keys if you don't want to keep the build farm's key
-authorized.
-
-#### Workaround 2: Temporarily setting the system clock back
-
-This workaround was described [here](https://issues.guix.gnu.org/44559#5).
-
-Basically:
-
-1. Turn off NTP
-2. Set system time to 2020-10-01
-3. guix build --no-substitutes /gnu/store/vhphki5sg9xkdhh2pbc8gi6vhpfzryf0-gnutls-3.6.12.drv
-4. Set system time back to accurate current time
-5. Turn NTP back on
-
-For example,
-
-```sh
-sudo timedatectl set-ntp no
-sudo date --set "01 oct 2020 15:00:00"
-guix build /gnu/store/vhphki5sg9xkdhh2pbc8gi6vhpfzryf0-gnutls-3.6.12.drv
-sudo timedatectl set-ntp yes
-```
-
-#### Workaround 3: Disable the tests in the Guix source code for this single derivation
-
-If all of the above workarounds fail, you can also disable the `tests` phase of
-the derivation via the `arguments` option, as described in the official
-[`package`
-reference](https://guix.gnu.org/manual/en/html_node/package-Reference.html).
-
-For example, to disable the openssl-1.1 check phase:
-
-```diff
-diff --git a/gnu/packages/tls.scm b/gnu/packages/tls.scm
-index f1e844b..1077c4b 100644
---- a/gnu/packages/tls.scm
-+++ b/gnu/packages/tls.scm
-@@ -494,4 +494,5 @@ (define-public openssl-1.1
-     (arguments
-      `(#:parallel-tests? #f
-+       #:tests? #f
-        #:test-target "test"
-```
-
-### coreutils: FAIL: tests/tail-2/inotify-dir-recreate
-
-The inotify-dir-create test fails on "remote" filesystems such as overlayfs
-(Docker's default filesystem) due to the filesystem being mistakenly recognized
-as non-remote.
-
-A relatively easy workaround to this is to make sure that a somewhat traditional
-filesystem is mounted at `/tmp` (where `guix-daemon` performs its builds). For
-Docker users, this might mean [using a volume][docker/volumes], [binding
-mounting][docker/bind-mnt] from host, or (for those with enough RAM and swap)
-[mounting a tmpfs][docker/tmpfs] using the `--tmpfs` flag.
-
-Please see the following links for more details:
-
-- An upstream coreutils bug has been filed: [debbugs#47940](https://debbugs.gnu.org/cgi/bugreport.cgi?bug=47940)
-- A Guix bug detailing the underlying problem has been filed: [guix-issues#47935](https://issues.guix.gnu.org/47935), [guix-issues#49985](https://issues.guix.gnu.org/49985#5)
-- A commit to skip this test is included since Guix 1.4.0:
-[codeberg/guix@6ba1058](https://codeberg.org/guix/guix/commit/6ba1058df0c4ce5611c2367531ae5c3cdc729ab4)
+3. As a last resort, disable the package's tests (`#:tests? #f` in its
+   `arguments`) in a local Guix checkout, and point `guix time-machine` at it.
+   Note that this changes the derivations of the package and everything that
+   depends on it.
 
 ## zdiff3
 
@@ -786,10 +683,6 @@ git config --global merge.conflictstyle diff3
 [fix-argv0]: #creating-and-starting-a-guix-daemon-original-service-with-a-fixed-argv0
 [security-model]: ./README.md#choosing-your-security-model
 
-[docker/volumes]: https://docs.docker.com/storage/volumes/
-[docker/bind-mnt]: https://docs.docker.com/storage/bind-mounts/
-[docker/tmpfs]: https://docs.docker.com/storage/tmpfs/
-
 # Purging/Uninstalling Guix
 
 In the extraordinarily rare case where you messed up your Guix installation in
@@ -804,14 +697,14 @@ start over.
 
    You may check for relevant users and groups using:
 
-   ```
+   ```sh
    getent passwd | grep guix
    getent group | grep guix
    ```
 
    Then, you may remove users and groups using:
 
-   ```
+   ```sh
    sudo userdel <user>
    sudo groupdel <group>
    ```
