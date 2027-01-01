@@ -34,8 +34,8 @@ inline constexpr DatabaseFormat DATABASE_FORMATS[] = {
 
 inline const std::string ADDRESS_BCRT1_UNSPENDABLE = "bcrt1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3xueyj";
 
-std::unique_ptr<CWallet> NewWallet(const node::NodeContext& node);
-std::unique_ptr<CWallet> CreateSyncedWallet(const node::NodeContext& node, const CKey& key);
+std::shared_ptr<CWallet> NewWallet(WalletContext& node);
+std::shared_ptr<CWallet> CreateSyncedWallet(WalletContext& chain, const CKey& key);
 
 void AddKey(CWallet& wallet, const CKey& key);
 
