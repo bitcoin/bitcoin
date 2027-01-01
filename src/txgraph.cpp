@@ -3383,7 +3383,7 @@ std::vector<TxGraph::Ref*> TxGraphImpl::Trim() noexcept
 
     /** Get iterator to TrimTxData entry for a given index. */
     auto locate_fn = [&](GraphIndex index) noexcept {
-        auto it = std::lower_bound(trim_data.begin(), trim_data.end(), index, [](TrimTxData& elem, GraphIndex idx) noexcept {
+        auto it = std::lower_bound(trim_data.begin(), trim_data.end(), index, [](const TrimTxData& elem, GraphIndex idx) noexcept {
             return elem.m_index < idx;
         });
         Assume(it != trim_data.end() && it->m_index == index);

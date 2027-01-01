@@ -680,4 +680,13 @@ BOOST_AUTO_TEST_CASE(rpc_arg_helper)
     CheckRpc(params, UniValue{JSON(R"([5, "hello", 4, "test", true, 1.23, "world"])")}, check_positional);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_result_optional)
+{
+    const RPCResult result{RPCResult::Type::OBJ, "key", "description", {}};
+
+    BOOST_CHECK(!result.m_optional);
+    BOOST_CHECK_EQUAL(result.m_description, "description");
+    BOOST_CHECK(result.m_inner.empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

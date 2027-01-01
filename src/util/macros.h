@@ -8,7 +8,10 @@
 #define PASTE(x, y) x ## y
 #define PASTE2(x, y) PASTE(x, y)
 
-#define BITCOIN_UNIQUE_NAME(name) PASTE2(name, __COUNTER__)
+// Use __LINE__ to keep generated identifiers in header definitions
+// consistent across translation units. Invocations with the same
+// prefix in the same scope must expand on distinct lines.
+#define BITCOIN_UNIQUE_NAME(name) PASTE2(name, __LINE__)
 
 /**
  * Converts the parameter X to a string after macro replacement on X has been performed.
