@@ -2951,7 +2951,6 @@ std::shared_ptr<CWallet> CWallet::CreateNew(WalletContext& context, const std::s
     walletInstance->TopUpKeyPool();
 
     if (chain && !AttachChain(walletInstance, *chain, /*rescan_required=*/false, error, warnings)) {
-        walletInstance->DisconnectChainNotifications();
         return nullptr;
     }
 
@@ -2992,7 +2991,6 @@ std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std
     walletInstance->TopUpKeyPool();
 
     if (chain && !AttachChain(walletInstance, *chain, rescan_required, error, warnings)) {
-        walletInstance->DisconnectChainNotifications();
         return nullptr;
     }
 
@@ -3004,7 +3002,22 @@ std::shared_ptr<CWallet> CWallet::LoadExisting(WalletContext& context, const std
 
 bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interfaces::Chain& chain, const bool rescan_required, bilingual_str& error, std::vector<bilingual_str>& warnings)
 {
-    LOCK(walletInstance->cs_wallet);
+    // If attaching fails or throws after registering for notifications,
+    // disconnect them. This has to happen after cs_wallet is released,
+    // because disconnecting waits for pending notifications, which may need
+    // cs_wallet.
+    try {
+        if (WITH_LOCK(walletInstance->cs_wallet, return AttachChainLocked(walletInstance, chain, rescan_required, error, warnings))) return true;
+    } catch (...) {
+        walletInstance->DisconnectChainNotifications();
+        throw;
+    }
+    walletInstance->DisconnectChainNotifications();
+    return false;
+}
+
+bool CWallet::AttachChainLocked(const std::shared_ptr<CWallet>& walletInstance, interfaces::Chain& chain, const bool rescan_required, bilingual_str& error, std::vector<bilingual_str>& warnings)
+{
     // allow setting the chain if it hasn't been set already but prevent changing it
     assert(!walletInstance->m_chain || walletInstance->m_chain == &chain);
     walletInstance->m_chain = &chain;
