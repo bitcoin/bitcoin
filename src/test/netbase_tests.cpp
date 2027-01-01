@@ -640,9 +640,15 @@ BOOST_AUTO_TEST_CASE(asmap_test_vectors)
     auto netgroup{NetGroupManager::WithEmbeddedAsmap(ASMAP_DATA)};
     BOOST_CHECK(netgroup.UsingASMap());
 
+    // Native IPv4 and IPv6 addresses in the same AS share a group
+    auto ipv4{ResolveIP("1.2.3.4")};
+    auto ipv6{ResolveIP("0:1559:183:3728:224c:65a5:62e6:e991")};
+    BOOST_REQUIRE_EQUAL(netgroup.GetMappedAS(ipv4), 961340);
+    BOOST_REQUIRE_EQUAL(netgroup.GetMappedAS(ipv6), 961340);
+    BOOST_CHECK(netgroup.GetGroup(ipv4) == netgroup.GetGroup(ipv6));
+
     // Check some randomly-generated IPv6 addresses in it (biased towards the very beginning and
     // very end of the 128-bit range).
-    BOOST_CHECK_EQUAL(netgroup.GetMappedAS(*LookupHost("0:1559:183:3728:224c:65a5:62e6:e991", false)), 961340);
     BOOST_CHECK_EQUAL(netgroup.GetMappedAS(*LookupHost("d0:d493:faa0:8609:e927:8b75:293c:f5a4", false)), 961340);
     BOOST_CHECK_EQUAL(netgroup.GetMappedAS(*LookupHost("2a0:26f:8b2c:2ee7:c7d1:3b24:4705:3f7f", false)), 693761);
     BOOST_CHECK_EQUAL(netgroup.GetMappedAS(*LookupHost("a77:7cd4:4be5:a449:89f2:3212:78c6:ee38", false)), 0);
