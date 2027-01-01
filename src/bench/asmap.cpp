@@ -41,36 +41,42 @@ static CNetAddr LookupAddr(const std::string& address) { return LookupHost(addre
 static void ASMapGetMappedASQuad9v4(benchmark::Bench& bench)
 {
     std::vector<CNetAddr> addrs{LookupAddr("9.9.9.9")};
+    assert(addrs[0].GetNetClass() == NET_IPV4);
     BenchGetMappedAS(bench, addrs);
 }
 
 static void ASMapGetMappedASQuad9v6(benchmark::Bench& bench)
 {
     std::vector<CNetAddr> addrs{LookupAddr("2620:fe::fe")};
+    assert(addrs[0].GetNetClass() == NET_IPV6);
     BenchGetMappedAS(bench, addrs);
 }
 
 static void ASMapGetMappedASCloudflarev4(benchmark::Bench& bench)
 {
     std::vector<CNetAddr> addrs{LookupAddr("1.1.1.1")};
+    assert(addrs[0].GetNetClass() == NET_IPV4);
     BenchGetMappedAS(bench, addrs);
 }
 
 static void ASMapGetMappedASCloudflarev6(benchmark::Bench& bench)
 {
     std::vector<CNetAddr> addrs{LookupAddr("2606:4700:4700::1111")};
+    assert(addrs[0].GetNetClass() == NET_IPV6);
     BenchGetMappedAS(bench, addrs);
 }
 
 static void ASMapGetMappedASGooglev4(benchmark::Bench& bench)
 {
     std::vector<CNetAddr> addrs{LookupAddr("8.8.8.8")};
+    assert(addrs[0].GetNetClass() == NET_IPV4);
     BenchGetMappedAS(bench, addrs);
 }
 
 static void ASMapGetMappedASGooglev6(benchmark::Bench& bench)
 {
     std::vector<CNetAddr> addrs{LookupAddr("2001:4860:4860::8888")};
+    assert(addrs[0].GetNetClass() == NET_IPV6);
     BenchGetMappedAS(bench, addrs);
 }
 
@@ -78,6 +84,7 @@ static void ASMapGetMappedASUnmappedv4(benchmark::Bench& bench)
 {
     // Reserved as per RFC 5737 (unmapped)
     std::vector<CNetAddr> addrs{LookupAddr("203.0.113.0")};
+    assert(addrs[0].GetNetClass() == NET_UNROUTABLE);
     BenchGetMappedAS(bench, addrs, /*check=*/false);
 }
 
@@ -85,6 +92,7 @@ static void ASMapGetMappedASUnmappedv6(benchmark::Bench& bench)
 {
     // Reserved as per RFC 9637 (unmapped)
     std::vector<CNetAddr> addrs{LookupAddr("3fff::1")};
+    assert(addrs[0].GetNetClass() == NET_UNROUTABLE);
     BenchGetMappedAS(bench, addrs, /*check=*/false);
 }
 
@@ -149,12 +157,43 @@ static void ASMapGetMappedASMulti(benchmark::Bench& bench)
         LookupAddr("2a12:a800:2:1::1"),
     };
 
+    for (const auto& addr : addrs) {
+        auto net_class{addr.GetNetClass()};
+        assert(net_class == NET_IPV4 || net_class == NET_IPV6);
+    }
+
     FastRandomContext rng{/*fDeterministic=*/true};
     std::ranges::shuffle(addrs, rng);
 
     BenchGetMappedAS(bench, addrs, /*check=*/true);
 }
 
+static void ASMapCheckStandard(benchmark::Bench& bench)
+{
+    bench.run([&] { assert(CheckStandardAsmap(node::data::ip_asn)); });
+}
+
+static void BenchGetGroup(benchmark::Bench& bench, const NetGroupManager& netgroupman)
+{
+    const auto addr{LookupAddr("9.9.9.9")};
+    assert(addr.GetNetClass() == NET_IPV4);
+    assert(!!netgroupman.GetMappedAS(addr) == netgroupman.UsingASMap());
+    bench.run([&] { assert(netgroupman.GetGroup(addr).size()); });
+}
+
+static void ASMapGetGroupMapped(benchmark::Bench& bench)
+{
+    BenchGetGroup(bench, NetGroupManager::WithEmbeddedAsmap(node::data::ip_asn));
+}
+
+static void ASMapGetGroupNoMap(benchmark::Bench& bench)
+{
+    BenchGetGroup(bench, NetGroupManager::NoAsmap());
+}
+
+BENCHMARK(ASMapCheckStandard);
+BENCHMARK(ASMapGetGroupMapped);
+BENCHMARK(ASMapGetGroupNoMap);
 BENCHMARK(ASMapGetMappedASQuad9v4);
 BENCHMARK(ASMapGetMappedASQuad9v6);
 BENCHMARK(ASMapGetMappedASCloudflarev4);

@@ -431,6 +431,11 @@ bool CNetAddr::IsLocal() const
  */
 bool CNetAddr::IsValid() const
 {
+    if (IsIPv4()) {
+        const uint32_t addr{ReadBE32(m_addr.data())};
+        return addr != INADDR_ANY && addr != INADDR_NONE;
+    }
+
     // unspecified IPv6 address (::/128)
     unsigned char ipNone6[16] = {};
     if (IsIPv6() && memcmp(m_addr.data(), ipNone6, sizeof(ipNone6)) == 0) {
@@ -447,13 +452,6 @@ bool CNetAddr::IsValid() const
 
     if (IsInternal())
         return false;
-
-    if (IsIPv4()) {
-        const uint32_t addr = ReadBE32(m_addr.data());
-        if (addr == INADDR_ANY || addr == INADDR_NONE) {
-            return false;
-        }
-    }
 
     return true;
 }
