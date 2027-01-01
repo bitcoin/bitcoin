@@ -196,6 +196,51 @@ BOOST_AUTO_TEST_CASE(psbt2_addoutput)
     BOOST_CHECK_EQUAL(psbt.outputs.size(), 2);
 }
 
+BOOST_AUTO_TEST_CASE(psbt2_getutxo)
+{
+    CMutableTransaction mtx;
+    mtx.vout = {CTxOut{100, CScript()}};
+    const auto tx{MakeTransactionRef(mtx)};
+
+    PSBTInput input(/*psbt_version=*/2, tx->GetHash(), /*prev_out=*/0);
+    input.non_witness_utxo = tx;
+    CTxOut utxo;
+
+    // Reject OOB prev_out
+    input.prev_out = 1;
+    BOOST_CHECK(!input.GetUTXO(utxo));
+
+    // Reject mismatched prev_txid
+    input.prev_out = 0;
+    input.prev_txid = Txid::FromUint256(uint256::ONE);
+    BOOST_CHECK(!input.GetUTXO(utxo));
+
+    // Accept valid non_witness_utxo
+    input.prev_txid = tx->GetHash();
+    BOOST_REQUIRE(input.GetUTXO(utxo));
+    BOOST_CHECK_EQUAL(utxo, tx->vout[0]);
+
+    // Fall back to witness_utxo when non_witness_utxo is absent
+    input.non_witness_utxo.reset();
+    input.witness_utxo = CTxOut{50, CScript() << OP_FALSE};
+    BOOST_REQUIRE(input.GetUTXO(utxo));
+    BOOST_CHECK_EQUAL(utxo, input.witness_utxo);
+
+    // Reject when both utxo types are absent
+    input.witness_utxo.SetNull();
+    BOOST_CHECK(!input.GetUTXO(utxo));
+
+    // Prefer verified non_witness_utxo when both are present
+    input.non_witness_utxo = tx;
+    input.witness_utxo = CTxOut{50, CScript() << OP_FALSE};
+    BOOST_REQUIRE(input.GetUTXO(utxo));
+    BOOST_CHECK_EQUAL(utxo, tx->vout[0]);
+
+    // Do not fall through to witness_utxo when non_witness_utxo is invalid
+    input.prev_txid = Txid::FromUint256(uint256::ONE);
+    BOOST_CHECK(!input.GetUTXO(utxo));
+}
+
 BOOST_AUTO_TEST_CASE(merge_proprietary_fields)
 {
     CMutableTransaction tx;
