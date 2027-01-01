@@ -3280,19 +3280,20 @@ UniValue CreateRolledBackUTXOSnapshot(
 
             COutPoint key;
             Coin coin;
-            if (cursor->GetKey(key) && cursor->GetValue(coin)) {
-                temp_cache.AddCoin(key, std::move(coin), false);
-                coins_count++;
+            if (!cursor->GetKey(key) || !cursor->GetValue(coin)) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "Unable to read UTXO set");
+            }
+            temp_cache.AddCoin(key, std::move(coin), /*possible_overwrite=*/false);
+            coins_count++;
 
-                // Log every 10M coins (optimized for mainnet)
-                if (coins_count % 10'000'000 == 0) {
-                    LogInfo("Copying UTXO set: %uM coins copied.", coins_count / 1'000'000);
-                }
+            // Log every 10M coins (optimized for mainnet)
+            if (coins_count % 10'000'000 == 0) {
+                LogInfo("Copying UTXO set: %uM coins copied.", coins_count / 1'000'000);
+            }
 
-                // Flush periodically
-                if (coins_count % 100'000 == 0) {
-                    temp_cache.Flush();
-                }
+            // Flush periodically
+            if (coins_count % 100'000 == 0) {
+                temp_cache.Flush();
             }
             cursor->Next();
         }
