@@ -7,12 +7,17 @@ import argparse
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / "test"))
 from download_utils import download_script_assets
+
+
+def get_build_dir() -> Path:
+    return Path.cwd() / "build🏗️"
 
 
 def run(cmd, **kwargs):
@@ -25,12 +30,12 @@ def run(cmd, **kwargs):
 
 
 def print_version():
-    bitcoind = Path.cwd() / "bin" / "bitcoind.exe"
+    bitcoind = get_build_dir() / "bin" / "bitcoind.exe"
     run([str(bitcoind), "-version"])
 
 
 def check_imports():
-    bitcoind = Path.cwd() / "bin" / "bitcoind.exe"
+    bitcoind = get_build_dir() / "bin" / "bitcoind.exe"
     output = run(
         ["dumpbin.exe", "/imports", str(bitcoind)],
         capture_output=True,
@@ -47,7 +52,7 @@ def check_imports():
 
 
 def check_manifests():
-    release_dir = Path.cwd() / "bin"
+    release_dir = get_build_dir() / "bin"
     manifest_path = release_dir / "bitcoind.manifest"
 
     cmd_bitcoind_manifest = [
@@ -74,14 +79,24 @@ def check_manifests():
 
 
 def prepare_tests():
+    # Best-effort emulation of test/CMakeLists.txt.
     workspace = Path.cwd()
-    config_path = workspace / "test" / "config.ini"
-    sanitizer_env_path = workspace / "test" / "with_sanitizer_env.py"
-    sanitizer_env_path.with_suffix(".py.in").rename(sanitizer_env_path)
+    config_path = get_build_dir() / "test" / "config.ini"
+    shutil.copytree(
+        workspace / "test" / "functional",
+        get_build_dir() / "test" / "functional",
+    )
+    shutil.copytree(
+        workspace / "src" / "test" / "data",
+        get_build_dir() / "src" / "test" / "data",
+    )
+    (workspace / "test" / "with_sanitizer_env.py.in").rename(
+        get_build_dir() / "test" / "with_sanitizer_env.py",
+    )
     rpcauth_path = workspace / "share" / "rpcauth" / "rpcauth.py"
     replacements = {
         "SRCDIR=": f"SRCDIR={workspace}",
-        "BUILDDIR=": f"BUILDDIR={workspace}",
+        "BUILDDIR=": f"BUILDDIR={get_build_dir()}",
         "RPCAUTH=": f"RPCAUTH={rpcauth_path}",
     }
     lines = config_path.read_text().splitlines()
@@ -109,11 +124,11 @@ def run_functional_tests():
     num_procs = str(os.process_cpu_count())
     test_runner_cmd = [
         sys.executable,
-        str(workspace / "test" / "functional" / "test_runner.py"),
+        str(get_build_dir() / "test" / "functional" / "test_runner.py"),
         "--jobs",
         num_procs,
         "--quiet",
-        f"--tmpdirprefix={workspace / '_ _'}",
+        f"--tmpdirprefix={workspace / 'func 🧪'}",
         "--combinedlogslen=99999999",
         *shlex.split(os.environ.get("TEST_RUNNER_EXTRA", "").strip()),
         # Tests using ancient releases fail on Windows because of emojis in the test data directory.
@@ -130,7 +145,7 @@ def run_functional_tests():
     for test_name in ["feature_unsupported_utxo_db", "wallet_ancient_migration"]:
         cmd = [
             sys.executable,
-            str(workspace / "test" / "functional" / f"{test_name}.py"),
+            str(get_build_dir() / "test" / "functional" / f"{test_name}.py"),
             "--previous-releases",
             "--tmpdir",
             str(workspace / f"test_{test_name}"),
@@ -144,15 +159,15 @@ def run_unit_tests():
     os.environ["QT_ASSUME_STDERR_HAS_CONSOLE"] = "1"
     # Can't use ctest here like other jobs as we don't have a CMake build tree.
     commands = [
-        ["./bin/test_bitcoin-qt.exe"],
+        [str(get_build_dir() / "bin" / "test_bitcoin-qt.exe")],
         # Intentionally run sequentially here, to catch test case failures caused by dirty global state from prior test cases:
-        ["./bin/test_bitcoin.exe", "-l", "test_suite"],
-        ["./bin/test_kernel.exe"],
-        ["./src/secp256k1/bin/exhaustive_tests.exe"],
-        ["./src/secp256k1/bin/noverify_tests.exe"],
-        ["./src/secp256k1/bin/tests.exe"],
-        ["./src/univalue/object.exe"],
-        ["./src/univalue/unitester.exe"],
+        [str(get_build_dir() / "bin" / "test_bitcoin.exe"), "-l", "test_suite"],
+        [str(get_build_dir() / "bin" / "test_kernel.exe")],
+        [str(get_build_dir() / "src" / "secp256k1" / "bin" / "exhaustive_tests.exe")],
+        [str(get_build_dir() / "src" / "secp256k1" / "bin" / "noverify_tests.exe")],
+        [str(get_build_dir() / "src" / "secp256k1" / "bin" / "tests.exe")],
+        [str(get_build_dir() / "src" / "univalue" / "object.exe")],
+        [str(get_build_dir() / "src" / "univalue" / "unitester.exe")],
     ]
     for cmd in commands:
         run(cmd)

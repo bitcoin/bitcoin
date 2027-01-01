@@ -374,6 +374,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: x86_64-w64-mingw32ucrt-executables-${{ github.run_id }}
+          path: ${{ github.workspace }}/build🏗️
 
       - name: Run bitcoind.exe
         run: py -3 .github/ci-windows-cross.py print_version
