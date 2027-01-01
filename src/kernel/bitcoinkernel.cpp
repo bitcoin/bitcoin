@@ -43,6 +43,7 @@
 #include <validation.h>
 #include <validationinterface.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstring>
@@ -393,8 +394,13 @@ protected:
     }
 };
 
+//! Count a context using the logging connection (delta 1), or no longer using it (delta -1).
+//! Defined below, after KernelLogger.
+void AddContextUse(btck_LoggingConnection* connection, int delta);
+
 struct ContextOptions {
     mutable Mutex m_mutex;
+    btck_LoggingConnection* m_log_connection GUARDED_BY(m_mutex){nullptr};
     std::unique_ptr<const CChainParams> m_chainparams GUARDED_BY(m_mutex);
     std::shared_ptr<KernelNotifications> m_notifications GUARDED_BY(m_mutex);
     std::shared_ptr<KernelValidationInterface> m_validation_interface GUARDED_BY(m_mutex);
@@ -415,12 +421,16 @@ public:
 
     std::shared_ptr<KernelValidationInterface> m_validation_interface;
 
+    //! Logging connection from the context options, if any. It must outlive the context.
+    btck_LoggingConnection* m_log_connection{nullptr};
+
     Context(const ContextOptions* options, bool& sane)
         : m_context{std::make_unique<kernel::Context>()},
           m_interrupt{std::make_unique<util::SignalInterrupt>()}
     {
         if (options) {
             LOCK(options->m_mutex);
+            m_log_connection = options->m_log_connection;
             if (options->m_chainparams) {
                 m_chainparams = std::make_unique<const CChainParams>(*options->m_chainparams);
             }
@@ -445,10 +455,14 @@ public:
         if (!kernel::SanityChecks(*m_context)) {
             sane = false;
         }
+
+        // Last, so the destructor always undoes it.
+        if (m_log_connection) AddContextUse(m_log_connection, 1);
     }
 
     ~Context()
     {
+        if (m_log_connection) AddContextUse(m_log_connection, -1);
         if (m_signals) {
             m_signals->UnregisterSharedValidationInterface(m_validation_interface);
         }
@@ -501,28 +515,57 @@ struct UserDataDeleter {
 //! Owns a caller-provided user_data pointer and frees it with its destroy callback.
 using UserData = std::unique_ptr<void, UserDataDeleter>;
 
-//! Holds state for kernel logging subscribers: the registered callbacks and the minimum level.
+//! Holds state for kernel logging subscribers: the registered callbacks and their minimum levels.
 //! Shared by all btck_LoggingConnection instances.
 class KernelLogger
 {
     //! A registered btck_LogCallback. Owns user_data.
     struct Callback {
+        Callback(btck_LogCallback fn, UserData user_data) : fn{fn}, user_data{std::move(user_data)} {}
+
         btck_LogCallback fn;
         UserData user_data;
+        //! Entries below this level are not delivered to this callback. Guarded by m_mutex.
+        util::log::Level min_level{util::log::Level::Info};
+        //! Number of contexts using this connection. Entries are only delivered to connections used
+        //! by at least one context. Guarded by m_mutex.
+        int contexts{0};
+        //! Number of running invocations. Changed under m_mutex. While it is nonzero, the callback
+        //! is not removed from m_callbacks, so Log() can call it without holding m_mutex.
+        mutable std::atomic<int> in_flight{0};
 
         void operator()(const btck_LogEntry* entry) const { fn(user_data.get(), entry); }
     };
 
+    //! A running invocation of a callback on this thread, linked to the invocation it is nested in.
+    //! Lets UnregisterCallback() detect a callback destroying its own connection.
+    struct Invocation {
+        const Callback* callback;
+        const Invocation* outer;
+    };
+    static inline thread_local const Invocation* t_invocation{nullptr};
+
     mutable StdMutex m_mutex;
     //! All registered callbacks that are executed through Log.
     std::list<Callback> m_callbacks GUARDED_BY(m_mutex);
-    //! Size of m_callbacks. Can be stale when read without m_mutex.
-    std::atomic<size_t> m_callback_count{0};
-    //! Entries below this level are not delivered.
-    std::atomic<util::log::Level> m_min_level{util::log::Level::Info};
+    //! Value of m_min_level when no callbacks are registered: above every level, so nothing is logged.
+    static constexpr util::log::Level NO_CALLBACKS{static_cast<int>(util::log::Level::Error) + 1};
+    //! Lowest min_level of any registered callback. Lets ShouldLog() skip formatting entries, and
+    //! Log() skip locking m_mutex, when no callback would accept the entry.
+    std::atomic<util::log::Level> m_min_level{NO_CALLBACKS};
 
-    //! Unregisters and destroys the callback. Waits for an in-flight Log to finish, then destroys
-    //! the callback (and its user_data) outside m_mutex.
+    //! Recompute m_min_level after m_callbacks or a callback's min_level changes.
+    void UpdateMinLevel() EXCLUSIVE_LOCKS_REQUIRED(m_mutex)
+    {
+        auto level{NO_CALLBACKS};
+        for (const auto& callback : m_callbacks) {
+            if (callback.contexts > 0) level = std::min(level, callback.min_level);
+        }
+        m_min_level.store(level, std::memory_order_relaxed);
+    }
+
+    //! Unregisters and destroys the callback. Waits for its running invocations on other threads
+    //! to return, then destroys the callback (and its user_data) outside m_mutex.
     void UnregisterCallback(std::list<Callback>::iterator it) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
 public:
@@ -543,24 +586,47 @@ public:
         {
             if (m_logger) m_logger->UnregisterCallback(m_it);
         }
+
+        //! Set the minimum level of entries delivered to this callback.
+        void SetMinLevel(util::log::Level level) const
+        {
+            m_logger->SetMinLevel(m_it, level);
+        }
+
+        //! Count a context using this connection (delta 1), or no longer using it (delta -1).
+        void AddContextUse(int delta) const
+        {
+            m_logger->AddContextUse(m_it, delta);
+        }
     };
 
     //! Registers a logging callback. Takes ownership of user_data, also when registration fails.
     [[nodiscard]] CallbackHandle RegisterCallback(btck_LogCallback fn, UserData user_data) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    //! Set the minimum log level.
-    void SetMinLevel(btck_LogLevel level)
+    //! Set the minimum log level of a registered callback.
+    void SetMinLevel(std::list<Callback>::iterator it, util::log::Level level) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex)
     {
-        m_min_level.store(to_util(level), std::memory_order_relaxed);
+        STDLOCK(m_mutex);
+        it->min_level = level;
+        UpdateMinLevel();
     }
 
-    //! True if level is not below minimum level and at least one callback is registered.
+    //! Count a context using a registered callback's connection (delta 1), or no longer using it
+    //! (delta -1).
+    void AddContextUse(std::list<Callback>::iterator it, int delta) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex)
+    {
+        STDLOCK(m_mutex);
+        it->contexts += delta;
+        UpdateMinLevel();
+    }
+
+    //! Whether any registered callback accepts entries at this level.
     bool ShouldLog(util::log::Level level) const
     {
-        return level >= m_min_level.load(std::memory_order_relaxed) &&
-               m_callback_count.load(std::memory_order_relaxed) > 0;
+        return level >= m_min_level.load(std::memory_order_relaxed);
     }
-    //! Deliver the entry to every registered callback while holding m_mutex, regardless of its
-    //! level. Exceptions from callbacks are swallowed.
+    //! Deliver the entry to every registered callback that accepts its level. Callbacks run
+    //! without m_mutex held, so they can log and call other kernel functions, and invocations
+    //! from different threads can run at the same time. Exceptions from callbacks are swallowed.
     void Log(const util::log::Entry& entry) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     //! Log() the entry if ShouldLog() passes for its level.
     void MaybeLog(const util::log::Entry& entry) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex)
@@ -573,35 +639,74 @@ public:
 
 KernelLogger::CallbackHandle KernelLogger::RegisterCallback(btck_LogCallback fn, UserData user_data)
 {
-    // Construct before locking so that a failed push_back destroys user_data outside m_mutex.
-    Callback cb{fn, std::move(user_data)};
+    // Construct before locking so that a failed allocation destroys user_data outside m_mutex.
+    std::list<Callback> node;
+    node.emplace_back(fn, std::move(user_data));
     STDLOCK(m_mutex);
-    m_callbacks.push_back(std::move(cb));
-    m_callback_count.fetch_add(1, std::memory_order_relaxed);
+    m_callbacks.splice(m_callbacks.end(), node);
+    UpdateMinLevel();
     return {*this, std::prev(m_callbacks.end())};
 }
 
 void KernelLogger::UnregisterCallback(std::list<Callback>::iterator it)
 {
-    // Avoid running the callback destructor while holding m_mutex.
+    // A connection destroyed from inside its own callback would wait below for an invocation that
+    // can't return. Abort instead of hanging.
+    for (const Invocation* invocation{t_invocation}; invocation; invocation = invocation->outer) {
+        assert(invocation->callback != &*it);
+    }
+    {
+        STDLOCK(m_mutex);
+        // Contexts refer to the connection they use, so it must outlive them (see
+        // btck_context_options_set_logger). Abort instead of leaving them with a dangling pointer.
+        // With no contexts, Log() starts no new invocations of the callback.
+        assert(it->contexts == 0);
+    }
+    // Invocations that started while a context still used the connection may still be running.
+    for (int n; (n = it->in_flight.load(std::memory_order_acquire)) != 0;) {
+        it->in_flight.wait(n, std::memory_order_acquire);
+    }
+    // Avoid running the callback destructor while holding m_mutex. Taking m_mutex also waits for
+    // Log() to finish decrementing in_flight and move past the callback.
     std::list<Callback> dying;
     {
         STDLOCK(m_mutex);
         dying.splice(dying.begin(), m_callbacks, it);
-        m_callback_count.fetch_sub(1, std::memory_order_relaxed);
+        UpdateMinLevel();
     }
 }
 
 void KernelLogger::Log(const util::log::Entry& entry) const
 {
-    STDLOCK(m_mutex);
-    for (const auto& callback : m_callbacks) {
-        try {
-            callback(btck_LogEntry::ref(&entry));
-        } catch (...) {
-            // Can't log the error here because we're already inside the logging path (would
-            // deadlock on m_mutex).
+    // Walk m_callbacks holding m_mutex, but release it while each callback runs. The iterator stays
+    // valid while m_mutex is released, because a callback with running invocations is not removed,
+    // and removing other callbacks doesn't invalidate std::list iterators.
+    std::list<Callback>::const_iterator it;
+    bool started{false};
+    while (true) {
+        const Callback* callback;
+        {
+            STDLOCK(m_mutex);
+            if (!started) {
+                it = m_callbacks.begin();
+                started = true;
+            } else {
+                if (it->in_flight.fetch_sub(1, std::memory_order_release) == 1) it->in_flight.notify_all();
+                ++it;
+            }
+            while (it != m_callbacks.end() && (it->contexts == 0 || entry.level < it->min_level)) ++it;
+            if (it == m_callbacks.end()) return;
+            it->in_flight.fetch_add(1, std::memory_order_relaxed);
+            callback = &*it;
         }
+        const Invocation invocation{callback, t_invocation};
+        t_invocation = &invocation;
+        try {
+            (*callback)(btck_LogEntry::ref(&entry));
+        } catch (...) {
+            // Can't log the error here because we're already inside the logging path.
+        }
+        t_invocation = invocation.outer;
     }
 }
 
@@ -954,6 +1059,11 @@ KernelLogger& GetKernelLogger()
     static KernelLogger* logger{new KernelLogger};
     return *logger;
 }
+
+void AddContextUse(btck_LoggingConnection* connection, int delta)
+{
+    btck_LoggingConnection::get(connection).AddContextUse(delta);
+}
 } // namespace
 
 namespace util::log {
@@ -978,9 +1088,9 @@ void Log(Entry entry)
 } // namespace util::log
 
 
-void btck_logging_set_min_level(btck_LogLevel level)
+void btck_logging_set_min_level(btck_LoggingConnection* connection, btck_LogLevel level)
 {
-    GetKernelLogger().SetMinLevel(level);
+    btck_LoggingConnection::get(connection).SetMinLevel(to_util(level));
 }
 
 btck_LoggingConnection* btck_logging_connection_create(btck_LogCallback callback, void* user_data, btck_DestroyCallback user_data_destroy_callback)
@@ -1107,6 +1217,12 @@ void btck_context_options_set_chainparams(btck_ContextOptions* options, const bt
     // Copy the chainparams, so the caller can free it again
     LOCK(btck_ContextOptions::get(options).m_mutex);
     btck_ContextOptions::get(options).m_chainparams = std::make_unique<const CChainParams>(btck_ChainParameters::get(chain_parameters));
+}
+
+void btck_context_options_set_logger(btck_ContextOptions* options, btck_LoggingConnection* logging_connection)
+{
+    LOCK(btck_ContextOptions::get(options).m_mutex);
+    btck_ContextOptions::get(options).m_log_connection = logging_connection;
 }
 
 void btck_context_options_set_notifications(btck_ContextOptions* options, btck_NotificationInterfaceCallbacks notifications)
