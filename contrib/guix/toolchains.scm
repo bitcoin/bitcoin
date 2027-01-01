@@ -125,10 +125,21 @@ desirable for building Bitcoin Core release binaries."
   (package-with-extra-patches mingw-w64-x86_64-winpthreads
     (list (local-file "patches/winpthreads-remap-guix-store.patch"))))
 
-(define (mingw-force-ucrt mingw)
+(define (base-mingw-w64 mingw)
+  (let ((commit "35df7fbe781031c6545426997033fd168303d372"))
   (package
     (inherit mingw) ;; 13.0.0
     (name (string-append (package-name mingw) "-ucrt"))
+    (version (string-append "14.0.0-" (string-take commit 7)))
+    (source (origin
+              (method git-fetch)
+              (uri (git-reference
+                    (url "https://git.code.sf.net/p/mingw-w64/mingw-w64")
+                    (commit commit)))
+              (file-name (git-file-name "mingw-w64" commit))
+              (sha256
+               (base32
+                "02xn8cka7ps2m38zfvshn8bqh8z59xka0k3rj4lfhyv5x21c4l4v"))))
     (arguments
      (substitute-keyword-arguments (package-arguments mingw)
        ((#:configure-flags flags)
@@ -136,7 +147,7 @@ desirable for building Bitcoin Core release binaries."
                  (if (string-prefix? "--with-default-msvcrt" flag)
                      "--with-default-msvcrt=ucrt"
                      flag))
-               #$flags))))))
+               #$flags)))))))
 
 (define (make-mingw-w64-ucrt machine xgcc)
   "Return a UCRT variant of mingw-w64 for targeting MACHINE using XGCC cross-compiler."
@@ -147,12 +158,12 @@ desirable for building Bitcoin Core release binaries."
         (base-mingw-sans-winpthreads
          (make-mingw-w64 machine
                          #:xgcc xgcc)))
-    (mingw-force-ucrt
+    (base-mingw-w64
      (package
        (inherit base-mingw-winpthreads)
        (native-inputs
         (modify-inputs (package-native-inputs base-mingw-winpthreads)
-          (replace "xlibc" (mingw-force-ucrt base-mingw-sans-winpthreads))))))))
+          (replace "xlibc" (base-mingw-w64 base-mingw-sans-winpthreads))))))))
 
 (define (make-mingw-pthreads-cross-toolchain target)
   "Create a cross-compilation toolchain package for TARGET"
