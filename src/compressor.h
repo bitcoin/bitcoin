@@ -12,6 +12,8 @@
 #include <serialize.h>
 #include <span.h>
 
+#include <ios>
+
 /**
  * This saves us from making many heap allocations when serializing
  * and deserializing compressed scripts.
@@ -84,14 +86,9 @@ struct ScriptCompression
             return;
         }
         nSize -= nSpecialScripts;
-        if (nSize > MAX_SCRIPT_SIZE) {
-            // Overly long script, replace with a short invalid one
-            script << OP_RETURN;
-            s.ignore(nSize);
-        } else {
-            script.resize(nSize);
-            s >> std::span{script};
-        }
+        if (nSize > MAX_SCRIPT_SIZE) throw std::ios_base::failure("Compressed script size exceeds MAX_SCRIPT_SIZE");
+        script.resize(nSize);
+        s >> std::span{script};
     }
 };
 
