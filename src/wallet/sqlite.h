@@ -18,25 +18,6 @@ namespace wallet {
 class SQLiteDatabase;
 class SQLiteStatement;
 
-/** RAII class that provides a database cursor */
-class SQLiteCursor : public DatabaseCursor
-{
-private:
-    std::unique_ptr<SQLiteStatement> m_cursor_stmt{nullptr};
-public:
-    // Copies of the prefix things for the prefix cursor.
-    // Prevents SQLite from accessing temp variables for the prefix things.
-    std::vector<std::byte> m_prefix_range_start;
-    std::vector<std::byte> m_prefix_range_end;
-
-    explicit SQLiteCursor(sqlite3& db, const std::string& stmt_text);
-    explicit SQLiteCursor(sqlite3& db, const std::string& stmt_text, std::vector<std::byte> start_range, std::vector<std::byte> end_range);
-
-    ~SQLiteCursor() override;
-
-    Status Next(DataStream& key, DataStream& value) override;
-};
-
 /** Class responsible for executing SQL statements in SQLite databases.
  *  Methods are virtual so they can be overridden by unit tests testing unusual database conditions. */
 class SQliteExecHandler
@@ -98,8 +79,6 @@ public:
 
     void Close() override;
 
-    std::unique_ptr<DatabaseCursor> GetNewCursor() override;
-    std::unique_ptr<DatabaseCursor> GetNewPrefixCursor(std::span<const std::byte> prefix) override;
     bool TxnBegin() override;
     bool TxnCommit() override;
     bool TxnAbort() override;
@@ -150,10 +129,10 @@ public:
     bool Verify(bilingual_str& error);
 
     /** Open the database if it is not already opened */
-    void Open() override;
+    void Open();
 
     /** Close the database */
-    void Close() override;
+    void Close();
 
     /** Rewrite the entire database on disk */
     bool Rewrite() override;
@@ -178,6 +157,9 @@ public:
 
     /** Return true if there is an on-going txn in this connection */
     bool HasActiveTxn();
+
+    /** Make a SQLStatement that will operate on this database */
+    std::unique_ptr<SQLStatement> MakeStatement(const std::string& text) override;
 
     sqlite3* m_db{nullptr};
     bool m_use_unsafe_sync;

@@ -63,8 +63,9 @@ static CMutableTransaction TestSimpleSpend(const CTransaction& from, uint32_t in
     CMutableTransaction mtx;
     mtx.vout.emplace_back(from.vout[index].nValue - DEFAULT_TRANSACTION_MAXFEE, pubkey);
     mtx.vin.push_back({CTxIn{from.GetHash(), index}});
-    FillableSigningProvider keystore;
-    keystore.AddKey(key);
+    FlatSigningProvider keystore;
+    BOOST_CHECK(keystore.keys.emplace(key.GetPubKey().GetID(), key).second);
+    BOOST_CHECK(keystore.pubkeys.emplace(key.GetPubKey().GetID(), key.GetPubKey()).second);
     std::map<COutPoint, Coin> coins;
     coins[mtx.vin[0].prevout].out = from.vout[index];
     std::map<int, bilingual_str> input_errors;
@@ -146,7 +147,7 @@ struct EncryptionFailureSetup : TestingSetup {
         if (wallet) TestUnloadWallet(std::move(wallet));
         auto database{std::make_unique<FaultInjectingDatabase>()};
         fail_db = database.get();
-        wallet = TestCreateWallet(std::move(database), context, create_flags);
+        wallet = TestCreateWallet(std::make_unique<WalletDatastore>(std::move(database)), context, create_flags);
     }
 
     ~EncryptionFailureSetup() { TestUnloadWallet(std::move(wallet)); }
@@ -304,7 +305,7 @@ BOOST_FIXTURE_TEST_CASE(add_descriptor_key_database_failure, EncryptionFailureSe
 
 BOOST_FIXTURE_TEST_CASE(update_non_range_descriptor, TestingSetup)
 {
-    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    CWallet wallet(m_node.chain.get(), "", CreateMockableWalletDatastore());
     {
         LOCK(wallet.cs_wallet);
         wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
@@ -415,8 +416,8 @@ void TestLoadWallet(const std::string& name, DatabaseFormat format, std::functio
     DatabaseStatus status;
     bilingual_str error;
     std::vector<bilingual_str> warnings;
-    auto database{MakeWalletDatabase(name, options, status, error)};
-    auto wallet{std::make_shared<CWallet>(chain.get(), "", std::move(database))};
+    auto datastore{MakeWalletDatastore(name, options, status, error)};
+    auto wallet{std::make_shared<CWallet>(chain.get(), "", std::move(datastore))};
     BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(error, warnings), DBErrors::LOAD_OK);
     WITH_LOCK(wallet->cs_wallet, f(wallet));
 }
@@ -427,14 +428,13 @@ BOOST_FIXTURE_TEST_CASE(LoadReceiveRequests, TestingSetup)
         const std::string name{strprintf("receive-requests-%i", format)};
         TestLoadWallet(name, format, [](std::shared_ptr<CWallet> wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet->cs_wallet) {
             BOOST_CHECK(!wallet->IsAddressPreviouslySpent(PKHash()));
-            WalletBatch batch{wallet->GetDatabase()};
-            BOOST_CHECK(batch.WriteAddressPreviouslySpent(PKHash(), true));
-            BOOST_CHECK(batch.WriteAddressPreviouslySpent(ScriptHash(), true));
-            BOOST_CHECK(wallet->SetAddressReceiveRequest(batch, PKHash(), "0", "val_rr00"));
-            BOOST_CHECK(wallet->EraseAddressReceiveRequest(batch, PKHash(), "0"));
-            BOOST_CHECK(wallet->SetAddressReceiveRequest(batch, PKHash(), "1", "val_rr10"));
-            BOOST_CHECK(wallet->SetAddressReceiveRequest(batch, PKHash(), "1", "val_rr11"));
-            BOOST_CHECK(wallet->SetAddressReceiveRequest(batch, ScriptHash(), "2", "val_rr20"));
+            BOOST_CHECK(wallet->GetDatastore().WriteAddressPreviouslySpent(PKHash(), true));
+            BOOST_CHECK(wallet->GetDatastore().WriteAddressPreviouslySpent(ScriptHash(), true));
+            BOOST_CHECK(wallet->SetAddressReceiveRequest(PKHash(), "0", "val_rr00"));
+            BOOST_CHECK(wallet->EraseAddressReceiveRequest(PKHash(), "0"));
+            BOOST_CHECK(wallet->SetAddressReceiveRequest(PKHash(), "1", "val_rr10"));
+            BOOST_CHECK(wallet->SetAddressReceiveRequest(PKHash(), "1", "val_rr11"));
+            BOOST_CHECK(wallet->SetAddressReceiveRequest(ScriptHash(), "2", "val_rr20"));
         });
         TestLoadWallet(name, format, [](std::shared_ptr<CWallet> wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet->cs_wallet) {
             BOOST_CHECK(wallet->IsAddressPreviouslySpent(PKHash()));
@@ -442,9 +442,9 @@ BOOST_FIXTURE_TEST_CASE(LoadReceiveRequests, TestingSetup)
             auto requests = wallet->GetAddressReceiveRequests();
             auto erequests = {"val_rr11", "val_rr20"};
             BOOST_CHECK_EQUAL_COLLECTIONS(requests.begin(), requests.end(), std::begin(erequests), std::end(erequests));
-            RunWithinTxn(wallet->GetDatabase(), /*process_desc=*/"test", [](WalletBatch& batch){
-                BOOST_CHECK(batch.WriteAddressPreviouslySpent(PKHash(), false));
-                BOOST_CHECK(batch.EraseAddressData(ScriptHash()));
+            RunWithinTxn(wallet->GetDatastore(), /*process_desc=*/"test", [](WalletDatastore& datastore){
+                BOOST_CHECK(datastore.WriteAddressPreviouslySpent(PKHash(), false));
+                BOOST_CHECK(datastore.EraseAddressData(ScriptHash()));
                 return true;
             });
         });
@@ -600,7 +600,7 @@ BOOST_FIXTURE_TEST_CASE(BasicOutputTypesTest, ListCoinsTest)
 
 BOOST_FIXTURE_TEST_CASE(wallet_disableprivkeys, BasicTestingSetup)
 {
-    const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatastore());
     LOCK(wallet->cs_wallet);
     wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     wallet->SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
@@ -626,9 +626,10 @@ static size_t CalculateNestedKeyhashInputSize(bool use_max_sig)
     CScript script_pubkey = CScript() << OP_HASH160 << std::vector<unsigned char>(script_id.begin(), script_id.end()) << OP_EQUAL;
 
     // Add inner-script to key store and key to watchonly
-    FillableSigningProvider keystore;
-    BOOST_CHECK(keystore.AddCScript(inner_script));
-    keystore.AddKeyPubKey(key, pubkey);
+    FlatSigningProvider keystore;
+    BOOST_CHECK(keystore.scripts.emplace(CScriptID(inner_script), inner_script).second);
+    BOOST_CHECK(keystore.keys.emplace(key.GetPubKey().GetID(), key).second);
+    BOOST_CHECK(keystore.pubkeys.emplace(key.GetPubKey().GetID(), key.GetPubKey()).second);
 
     // Fill in dummy signatures for fee calculation.
     SignatureData sig_data;
@@ -792,40 +793,6 @@ BOOST_FIXTURE_TEST_CASE(CreateWalletWithoutChain, BasicTestingSetup)
     auto wallet = TestCreateWallet(context);
     BOOST_CHECK(wallet);
     WaitForDeleteWallet(std::move(wallet));
-}
-
-BOOST_FIXTURE_TEST_CASE(RemoveTxs, TestChain100Setup)
-{
-    m_args.ForceSetArg("-unsafesqlitesync", "1");
-    WalletContext context;
-    context.args = &m_args;
-    context.chain = m_node.chain.get();
-    auto wallet = TestCreateWallet(context);
-    CKey key = GenerateRandomKey();
-    AddKey(*wallet, key);
-
-    m_coinbase_txns.push_back(CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey())).vtx[0]);
-    auto block_tx = TestSimpleSpend(*m_coinbase_txns[0], 0, coinbaseKey, GetScriptForRawPubKey(key.GetPubKey()));
-    CreateAndProcessBlock({block_tx}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
-
-    m_node.validation_signals->SyncWithValidationInterfaceQueue();
-
-    {
-        auto block_hash = block_tx.GetHash();
-        auto prev_tx = m_coinbase_txns[0];
-
-        LOCK(wallet->cs_wallet);
-        BOOST_CHECK(wallet->HasWalletSpend(prev_tx));
-        BOOST_CHECK(wallet->mapWallet.contains(block_hash));
-
-        std::vector<Txid> vHashIn{ block_hash };
-        BOOST_CHECK(wallet->RemoveTxs(vHashIn));
-
-        BOOST_CHECK(!wallet->HasWalletSpend(prev_tx));
-        BOOST_CHECK(!wallet->mapWallet.contains(block_hash));
-    }
-
-    TestUnloadWallet(std::move(wallet));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

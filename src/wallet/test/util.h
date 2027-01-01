@@ -40,9 +40,9 @@ std::unique_ptr<CWallet> CreateSyncedWallet(const node::NodeContext& node, const
 void AddKey(CWallet& wallet, const CKey& key);
 
 std::shared_ptr<CWallet> TestCreateWallet(WalletContext& context);
-std::shared_ptr<CWallet> TestCreateWallet(std::unique_ptr<WalletDatabase> database, WalletContext& context, uint64_t create_flags);
+std::shared_ptr<CWallet> TestCreateWallet(std::unique_ptr<WalletDatastore> datastore, WalletContext& context, uint64_t create_flags);
 std::shared_ptr<CWallet> TestLoadWallet(WalletContext& context);
-std::shared_ptr<CWallet> TestLoadWallet(std::unique_ptr<WalletDatabase> database, WalletContext& context);
+std::shared_ptr<CWallet> TestLoadWallet(std::unique_ptr<WalletDatastore> datastore, WalletContext& context);
 void TestUnloadWallet(std::shared_ptr<CWallet>&& wallet);
 
 /** Returns a new encoded destination from the wallet (hardcoded to BECH32) */
@@ -87,13 +87,18 @@ public:
 
     std::optional<SerializeData> GetRecordValue(const std::string& record_type)
     {
-        auto batch{MakeBatch()};
-        if (auto cursor{batch->GetNewPrefixCursor(DataStream() << record_type)}) {
-            DataStream key, value;
-            if (cursor->Next(key, value) == DatabaseCursor::Status::MORE) {
-                return SerializeData{value.begin(), value.end()};
+        DataStream prefix;
+        prefix << record_type;
+        std::unique_ptr<SQLStatement> stmt = GetKVPrefixStatement(*this, prefix);
+
+        if (stmt->Step() == SQLStatement::Status::MORE) {
+            std::optional<std::span<const std::byte>> data = stmt->Column<std::span<const std::byte>>(1);
+            if (data) {
+                return SerializeData{data->begin(), data->end()};
             }
+            return SerializeData{};
         }
+
         return std::nullopt;
     }
 
@@ -150,7 +155,7 @@ private:
     bool m_fail_commit{false};
 };
 
-std::unique_ptr<WalletDatabase> CreateMockableWalletDatabase();
+std::unique_ptr<WalletDatastore> CreateMockableWalletDatastore();
 
 DescriptorScriptPubKeyMan* CreateDescriptor(CWallet& keystore, const std::string& desc_str, bool success);
 } // namespace wallet
