@@ -7,6 +7,7 @@ from collections import namedtuple
 import unittest
 
 from test_framework.address import (
+    base58_to_byte,
     byte_to_base58,
     key_to_p2pkh,
     key_to_p2sh_p2wpkh,
@@ -110,6 +111,21 @@ class WalletUnlock():
     def __exit__(self, *args):
         _ = args
         self.wallet.walletlock()
+
+
+def get_hd_private_key(wallet):
+    """Return the raw private key of the wallet's first HD key."""
+    return base58_to_byte(wallet.gethdkeys(private=True)[0]["xprv"])[0][-32:]
+
+
+def read_master_key_record(wallet_file):
+    """Return the value of the mkey record with ID 1, the encrypted master key."""
+    import sqlite3
+    key = b"\x04mkey\x01\x00\x00\x00"  # "mkey" and the ID 1, serialized
+    conn = sqlite3.connect(wallet_file)
+    (value,) = conn.execute("SELECT value FROM main WHERE key = ?", (key,)).fetchone()
+    conn.close()
+    return value
 
 
 class TestFrameworkWalletUtil(unittest.TestCase):

@@ -119,6 +119,9 @@ private:
 
     const int m_additional_flags;
 
+    // Whether the database is opened and ready for use
+    bool m_ready{false};
+
     /**
      * This mutex protects SQLite initialization and shutdown.
      * sqlite3_config() and sqlite3_shutdown() are not thread-safe (sqlite3_initialize() is).
@@ -154,9 +157,6 @@ public:
 
     /** Close the database */
     void Close() override;
-
-    /** Rewrite the entire database on disk */
-    bool Rewrite() override;
 
     /** Back up the entire database to a file.
      */
