@@ -312,10 +312,14 @@ util::Expected<void, std::string> CheckDescriptorRangeBounds(int64_t low, int64_
  * If the descriptor has a checksum, it must be valid. If `require_checksum`
  * is set, the checksum is mandatory - otherwise it is optional.
  *
+ * If `compare_xonly_keys` is unset, Tapscript Miniscript duplicate-key checks
+ * compare 33-byte compressed pubkeys instead of 32-byte x-only keys, matching
+ * the legacy rule for loading previously persisted wallet descriptors.
+ *
  * If a parse error occurs, or the checksum is missing/invalid, or anything
  * else is wrong, an empty vector is returned.
  */
-std::vector<std::unique_ptr<Descriptor>> Parse(std::string_view descriptor, FlatSigningProvider& out, std::string& error, bool require_checksum = false);
+std::vector<std::unique_ptr<Descriptor>> Parse(std::string_view descriptor, FlatSigningProvider& out, std::string& error, bool require_checksum = false, bool compare_xonly_keys = true);
 
 /** Get the checksum for a `descriptor`.
  *

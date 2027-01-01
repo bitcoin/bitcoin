@@ -3,12 +3,15 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
 #include <key.h>
+#include <primitives/block.h>
 #include <script/descriptor.h>
-#include <wallet/test/util.h>
-#include <wallet/wallet.h>
 #include <test/util/common.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
+#include <wallet/context.h>
+#include <wallet/export.h>
+#include <wallet/test/util.h>
+#include <wallet/wallet.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -83,6 +86,54 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_descriptors, TestingSetup)
         // Now try to load the wallet and verify the result.
         const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
         BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(_error, _warnings), DBErrors::LOAD_OK);
+    }
+
+    // Test 3
+    // Pre-existing Tapscript Miniscript descriptors whose keys differ only in parity must
+    // still load from wallet database records and export to watch-only wallets.
+    database = CreateMockableWalletDatabase();
+    {
+        WalletBatch batch(*database);
+        BOOST_CHECK(batch.WriteWalletFlags(WALLET_FLAG_DESCRIPTORS));
+        BOOST_CHECK(batch.WriteBestBlock(CBlockLocator{}));
+        std::string desc = "tr(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd,or_i(pk(026116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4),pk(036116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4)))#9jmg6j07";
+        WalletDescriptor wallet_descriptor(std::make_shared<DummyDescriptor>(desc), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/0, /*next_index=*/0);
+        BOOST_CHECK(batch.WriteDescriptor(uint256{2}, wallet_descriptor));
+        std::string xonly_odd_desc_body = "tr(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd,or_i(pk(6116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4),pk(036116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4)))";
+        std::string xonly_odd_desc = xonly_odd_desc_body + "#" + GetDescriptorChecksum(xonly_odd_desc_body);
+        WalletDescriptor xonly_odd_wdesc(std::make_shared<DummyDescriptor>(xonly_odd_desc), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/0, /*next_index=*/0);
+        BOOST_CHECK(batch.WriteDescriptor(uint256{3}, xonly_odd_wdesc));
+    }
+
+    {
+        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+        BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(_error, _warnings), DBErrors::LOAD_OK);
+        WalletContext context;
+        context.args = &m_args;
+        LOCK(wallet->cs_wallet);
+        const auto export_res = ExportWatchOnlyWallet(*wallet, m_args.GetDataDirNet() / "watchonly_parity_twins.dat", context);
+        BOOST_CHECK_MESSAGE(export_res.has_value(), util::ErrorString(export_res).original);
+    }
+
+    // Test 4
+    // Non-sane stored descriptors that older versions never accepted must still fail to load.
+    for (const std::string& insane_desc_body : {
+             std::string{"wsh(older(10))"},
+             std::string{"wsh(sha256(6c60f404f8167a38fc70eaf8aa17ac351023bef86bcb9d1086a19afe95bd5333))"},
+             std::string{"tr(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd,sha256(6c60f404f8167a38fc70eaf8aa17ac351023bef86bcb9d1086a19afe95bd5333))"},
+             std::string{"wsh(and_v(v:pk(026116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4),pk(026116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4)))"},
+             std::string{"tr(a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd,or_i(pk(6116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4),pk(026116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4)))"},
+             std::string{"wsh(and_v(v:pk(026116733562ba4df653e4ec6b98c904c8dd3c677428264d33f4ae0089b72abaa4),and_v(v:after(100),after(500000001))))"},
+         }) {
+        database = CreateMockableWalletDatabase();
+        {
+            WalletBatch batch(*database);
+            std::string desc = insane_desc_body + "#" + GetDescriptorChecksum(insane_desc_body);
+            WalletDescriptor wallet_descriptor(std::make_shared<DummyDescriptor>(desc), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/0, /*next_index=*/0);
+            BOOST_CHECK(batch.WriteDescriptor(uint256{4}, wallet_descriptor));
+        }
+        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+        BOOST_CHECK_EQUAL(wallet->PopulateWalletFromDB(_error, _warnings), DBErrors::UNKNOWN_DESCRIPTOR);
     }
 }
 
