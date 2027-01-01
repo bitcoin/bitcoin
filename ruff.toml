@@ -8,6 +8,7 @@ select = [
     "E", # pycodestyle errors
     "F", # pyflakes errors
     "PLE",  # Pylint errors
+    "PLW0602", # global-variable-not-assigned
     "UP004", # useless-object-inheritance
     "UP025", # Remove unicode literals from strings
     "RUF001", # ambiguous-unicode-character-string
