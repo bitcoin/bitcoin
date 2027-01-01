@@ -122,4 +122,17 @@ BOOST_AUTO_TEST_CASE(run_command)
     }
 }
 
+BOOST_AUTO_TEST_CASE(communicate_zero_buffer_capacity)
+{
+    // Buffers with a capacity of 0 must grow when read into, instead of
+    // being read into forever.
+    auto c{subprocess::Popen(mock_executable("valid_json"), subprocess::output{subprocess::PIPE}, subprocess::error{subprocess::PIPE})};
+    c.set_out_buf_cap(0);
+    c.set_err_buf_cap(0);
+    const auto [out, err] = c.communicate();
+    BOOST_CHECK_EQUAL(c.retcode(), 0);
+    BOOST_CHECK_EQUAL(util::TrimStringView(std::string_view{out.buf.data(), out.buf.size()}), R"({"success": true})");
+    BOOST_CHECK(err.buf.empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

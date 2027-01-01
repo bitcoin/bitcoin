@@ -468,7 +468,7 @@ namespace util
 
       } else if (rd_bytes == fill_sz) { // Buffer full
         const auto orig_sz = buf.size();
-        const auto new_sz = orig_sz * 2;
+        const auto new_sz = orig_sz ? orig_sz * 2 : DEFAULT_BUF_CAP_BYTES;
         buf.resize(new_sz);
         fill_sz = new_sz - orig_sz;
 
