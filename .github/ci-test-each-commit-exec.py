@@ -5,16 +5,10 @@
 
 import subprocess
 import sys
-import shlex
+from pathlib import Path
 
-
-def run(cmd, **kwargs):
-    print("+ " + shlex.join(cmd), flush=True)
-    kwargs.setdefault("check", True)
-    try:
-        return subprocess.run(cmd, **kwargs)
-    except Exception as e:
-        sys.exit(str(e))
+sys.path.append(str(Path(__file__).resolve().parent.parent / "test"))
+from subprocess_utils import run
 
 
 def main():

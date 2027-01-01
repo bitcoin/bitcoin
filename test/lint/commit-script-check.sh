@@ -31,7 +31,8 @@ RET=0
 PREV_BRANCH=$(git name-rev --name-only HEAD)
 PREV_HEAD=$(git rev-parse HEAD)
 for commit in $(git rev-list --reverse "$1"); do
-    if git rev-list -n 1 --pretty="%s" "$commit" | grep -q "^scripted-diff:"; then
+    subject=$(git show -s --format=%s "$commit")
+    if [[ "$subject" == scripted-diff:* ]]; then
         git checkout --quiet "$commit"^ || exit
         SCRIPT="$(git rev-list --format=%b -n1 "$commit" | sed '/^-BEGIN VERIFY SCRIPT-$/,/^-END VERIFY SCRIPT-$/{//!b};d')"
         if test -z "$SCRIPT"; then
@@ -49,7 +50,8 @@ for commit in $(git rev-list --reverse "$1"); do
             fi
         fi
         git reset --quiet --hard HEAD
-     else
+    # contrib/devtools/check-test-mutation.py verifies the blocks of test-mutation: commits.
+    elif [[ "$subject" != test-mutation:* ]]; then
         if git rev-list "--format=%b" -n1 "$commit" | grep -q '^-\(BEGIN\|END\)[ a-zA-Z]*-$'; then
             echo "Error: script block marker but no scripted-diff in title of commit $commit" >&2
             echo "Failed" >&2

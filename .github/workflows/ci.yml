@@ -29,13 +29,17 @@ defaults:
 jobs:
   test-each-commit:
     name: 'test ancestor commits'
-    runs-on: ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-2604-x64-8x' || 'ubuntu-26.04' }}
-    env:
+    runs-on: &COMMIT_TEST_RUNNER ${{ github.repository == 'bitcoin/bitcoin' && 'warp-ubuntu-2604-x64-8x' || 'ubuntu-26.04' }}
+    env: &COMMIT_TEST_ENV
       TEST_RUNNER_PORT_MIN: "14000"  # Use a larger port range to avoid colliding with other CI services.
+      TEST_PACKAGES: >-
+        ccache build-essential cmake ninja-build pkgconf python3-zmq libboost-dev libsqlite3-dev
+        libzmq3-dev qt6-base-dev qt6-tools-dev qt6-l10n-tools libqrencode-dev capnproto libcapnp-dev
     if: github.event_name == 'pull_request' && github.event.pull_request.commits != 1
     timeout-minutes: 360  # Use maximum time, see https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#jobsjob_idtimeout-minutes.
     steps:
-      - name: Determine fetch depth
+      - &DETERMINE_PR_FETCH_DEPTH
+        name: Determine fetch depth
         run: echo "FETCH_DEPTH=$((${{ github.event.pull_request.commits }} + 2))" >> "$GITHUB_ENV"
       - &ANNOTATION_PR_NUMBER
         name: Annotate with pull request number
@@ -97,12 +101,52 @@ jobs:
       - run: |
           printf 'Acquire::Retries "9";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-config >/dev/null
           sudo apt-get update --error-on=any
-          sudo apt-get install clang mold ccache build-essential cmake ninja-build pkgconf python3-zmq libboost-dev libsqlite3-dev systemtap-sdt-dev libzmq3-dev qt6-base-dev qt6-tools-dev qt6-l10n-tools libqrencode-dev capnproto libcapnp-dev -y
+          sudo apt-get install ${{ env.TEST_PACKAGES }} clang mold systemtap-sdt-dev -y
           sudo pip3 install --break-system-packages pycapnp
       - name: Compile and run tests
         run: |
           # Run tests on commits after the last merge commit and before the PR head commit
           git rebase --exec "git merge --no-commit origin/${GITHUB_BASE_REF} && python3 ./.github/ci-test-each-commit-exec.py && git reset --hard" ${{ env.TEST_BASE }}
+
+  test-mutations:
+    name: 'test mutations'
+    runs-on: *COMMIT_TEST_RUNNER
+    if: github.event_name == 'pull_request'
+    env: *COMMIT_TEST_ENV
+    steps:
+      - *ANNOTATION_PR_NUMBER
+
+      - *DETERMINE_PR_FETCH_DEPTH
+
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ env.FETCH_DEPTH }}
+
+      - name: Check mutations
+        run: |
+          RANGE=HEAD^1..HEAD^2
+          skip_if_no_mutations() {
+            local subjects
+            subjects=$(git log --format=%s "$RANGE")
+            grep -q '^test-mutation:' <<< "$subjects" || exit 0
+          }
+
+          skip_if_no_mutations
+          # Shallow history may include commits outside the PR's range.
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
+            skip_if_no_mutations
+          fi
+
+          printf 'Acquire::Retries "9";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-config >/dev/null
+          sudo apt-get update --error-on=any
+          sudo apt-get install ${{ env.TEST_PACKAGES }} -y
+          sudo pip3 install --break-system-packages pycapnp
+
+          export DIR_UNIT_TEST_DATA="${RUNNER_TEMP}/unit_test_data"
+          PYTHONPATH="./test" python3 -c 'import sys; from pathlib import Path; from download_utils import download_script_assets; download_script_assets(Path(sys.argv[1]))' "$DIR_UNIT_TEST_DATA"
+
+          contrib/devtools/check-test-mutation.py "$RANGE"
 
   macos-native-arm64:
     name: ${{ matrix.job-name }}
