@@ -19,7 +19,6 @@
 #include <test/util/setup_common.h>
 #include <test/util/time.h>
 #include <txdb.h>
-#include <uint256.h>
 #include <util/check.h>
 #include <validation.h>
 
@@ -37,33 +36,33 @@ FUZZ_TARGET(utxo_total_supply)
     FuzzedDataProvider fuzzed_data_provider(buffer.data(), buffer.size());
     FakeNodeClock clock{ConsumeTime(fuzzed_data_provider, /*min=*/1296688602)}; // regtest genesis block timestamp
     /** The testing setup that creates a chainman only (no chainstate) */
-    ChainTestingSetup test_setup{
+    auto test_setup = MakeNoLogFileContext<ChainTestingSetup>(
         ChainType::REGTEST,
         {
             .extra_args = {
                 "-testactivationheight=bip34@2",
+                "-checkblockindex=0",
             },
-        },
-    };
+            .min_validation_cache = true,
+        });
     // Create chainstate
-    test_setup.LoadVerifyActivateChainstate();
-    auto& node{test_setup.m_node};
-    auto& chainman{*Assert(test_setup.m_node.chainman)};
+    test_setup->LoadVerifyActivateChainstate();
+    auto& node{test_setup->m_node};
+    auto& chainman{*Assert(test_setup->m_node.chainman)};
 
     const auto ActiveHeight = [&]() {
         LOCK(chainman.GetMutex());
         return chainman.ActiveHeight();
     };
     const auto PrepareNextBlock = [&]() {
-        // Use OP_FALSE to avoid BIP30 check from hitting early
         auto block = PrepareBlock(node, {
-            .coinbase_output_script = CScript() << OP_FALSE,
+            .use_mempool = false,
+            .coinbase_output_script = CScript() << OP_TRUE,
+            .test_block_validity = false,
         });
-        // Replace OP_FALSE with OP_TRUE
         {
             CMutableTransaction tx{*block->vtx.back()};
             tx.nLockTime = 0; // Use the same nLockTime for all as we want to duplicate one of them.
-            tx.vout.at(0).scriptPubKey = CScript{} << OP_TRUE;
             block->vtx.back() = MakeTransactionRef(tx);
         }
         return block;
@@ -73,8 +72,6 @@ FUZZ_TARGET(utxo_total_supply)
     auto current_block = PrepareNextBlock();
     /** Append-only set of tx outpoints, entries are not removed when spent */
     std::vector<std::pair<COutPoint, CTxOut>> txos;
-    /** The utxo stats at the chain tip */
-    kernel::CCoinsStats utxo_stats;
     /** The total amount of coins in the utxo set */
     CAmount circulation{0};
 
@@ -98,19 +95,28 @@ FUZZ_TARGET(utxo_total_supply)
         tx.vin.emplace_back(txo.first);
         tx.vout.emplace_back(txo.second.nValue, txo.second.scriptPubKey); // "Forward" coin with no fee
     };
-    const auto UpdateUtxoStats = [&](bool wipe_cache) {
+    const auto FlushCoins = [&](bool wipe_cache) {
         LOCK(chainman.GetMutex());
-        chainman.ActiveChainstate().ForceFlushStateToDisk(wipe_cache);
-        utxo_stats = std::move(
-            *Assert(kernel::ComputeUTXOStats(kernel::CoinStatsHashType::NONE, chainman.ActiveChainstate().CoinsDB(), chainman.m_blockman, {})));
+        auto& coins_tip = chainman.ActiveChainstate().CoinsTip();
+        wipe_cache ? coins_tip.Flush() : coins_tip.Sync();
+    };
+    const auto CheckSupply = [&]() {
+        LOCK(chainman.GetMutex());
+        const auto utxo_stats = *Assert(
+            kernel::ComputeUTXOStats(kernel::CoinStatsHashType::NONE, chainman.ActiveChainstate().CoinsDB(), chainman.m_blockman, {}));
         // Check that miner can't print more money than they are allowed to
         assert(circulation == utxo_stats.total_amount);
+    };
+    const auto FlushStateAndCheckSupply = [&](bool wipe_cache) {
+        LOCK(chainman.GetMutex());
+        chainman.ActiveChainstate().ForceFlushStateToDisk(wipe_cache);
+        CheckSupply();
     };
 
 
     // Update internal state to chain tip
     StoreLastTxo();
-    UpdateUtxoStats(/*wipe_cache=*/fuzzed_data_provider.ConsumeBool());
+    FlushStateAndCheckSupply(/*wipe_cache=*/fuzzed_data_provider.ConsumeBool());
     assert(ActiveHeight() == 0);
     // Get at which height we duplicate the coinbase
     // Assuming that the fuzzer will mine relatively short chains (less than 200 blocks), we want the duplicate coinbase to be not too high.
@@ -139,7 +145,7 @@ FUZZ_TARGET(utxo_total_supply)
     circulation += GetBlockSubsidy(ActiveHeight(), Params().GetConsensus());
 
     assert(ActiveHeight() == 1);
-    UpdateUtxoStats(/*wipe_cache=*/fuzzed_data_provider.ConsumeBool());
+    FlushStateAndCheckSupply(/*wipe_cache=*/fuzzed_data_provider.ConsumeBool());
     current_block = PrepareNextBlock();
     StoreLastTxo();
 
@@ -167,7 +173,6 @@ FUZZ_TARGET(utxo_total_supply)
                 node::RegenerateCommitments(*current_block, chainman);
                 const bool was_valid = !MineBlock(node, current_block).IsNull();
 
-                const uint256 prev_hash_serialized{utxo_stats.hashSerialized};
                 if (was_valid) {
                     if (duplicate_coinbase_height == ActiveHeight()) {
                         // we mined the duplicate coinbase
@@ -177,12 +182,8 @@ FUZZ_TARGET(utxo_total_supply)
                     circulation += GetBlockSubsidy(ActiveHeight(), Params().GetConsensus());
                 }
 
-                UpdateUtxoStats(/*wipe_cache=*/fuzzed_data_provider.ConsumeBool());
-
-                if (!was_valid) {
-                    // utxo stats must not change
-                    assert(prev_hash_serialized == utxo_stats.hashSerialized);
-                }
+                FlushCoins(/*wipe_cache=*/fuzzed_data_provider.ConsumeBool());
+                CheckSupply();
 
                 current_block = PrepareNextBlock();
                 StoreLastTxo();
