@@ -25,6 +25,7 @@ for additional features in later columns are optional.
 | ----------------------- | --------------------------- | --------------- | ----------------- | --------------------------------------- | ---- | ------------------------ |
 | Debian / Ubuntu (`apt`) | `build-essential cmake python3 libboost-dev` | `libsqlite3-dev` | `libcapnp-dev capnproto` | `libzmq3-dev pkgconf` | `systemtap-sdt-dev` | `qt6-base-dev qt6-tools-dev qt6-l10n-tools qt6-tools-dev-tools libgl-dev qt6-wayland libqrencode-dev` |
 | Fedora (`dnf`)          | `gcc-c++ cmake make python3 boost-devel` | `sqlite-devel` | `capnproto capnproto-devel` | `zeromq-devel pkgconf` | `systemtap-sdt-devel` | `qt6-qtbase-devel qt6-qttools-devel qt6-qtwayland qrencode-devel` |
+| openSUSE (`zypper`)     | `gcc-c++ cmake make python3 boost-devel` | `sqlite3-devel` | `capnproto libcapnp-devel` | `zeromq-devel pkgconf` | `systemtap-sdt-devel` | `qt6-base-devel qt6-tools-devel qt6-linguist-devel qt6-wayland qrencode-devel` |
 | Alpine (`apk`)          | `build-base cmake linux-headers python3 boost-dev` | `sqlite-dev` | `capnproto capnproto-dev` | `zeromq-dev` | Not supported | `qt6-qtbase-dev qt6-qttools-dev libqrencode-dev` |
 | Arch (`pacman`)         | `gcc make cmake python boost` | `sqlite` | `capnproto` | `zeromq` | `systemtap` | `qt6-base qt6-tools qt6-wayland qrencode` |
 | [FreeBSD](https://www.freebsd.org/security/#sup) (`pkg`)             | `boost-libs cmake git python3` | `sqlite3` | `capnproto` | `libzmq4 pkgconf` | — | `qt6-base qt6-tools libqrencode` |
