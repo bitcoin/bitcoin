@@ -117,7 +117,7 @@ void TxIndex::DB::WriteTxs(const interfaces::BlockInfo& block)
     if (Exists(txindex::BlockHashKey{block.hash})) return;
 
     uint32_t block_seq{0};
-    Read(txindex::DB_NEXT_BLOCK_SEQ, block_seq);
+    (void)Read(txindex::DB_NEXT_BLOCK_SEQ, block_seq); // Absent on a fresh index
 
     CDBBatch batch(*this);
     batch.Write(txindex::BlockHashKey{block.hash}, block_seq);
@@ -184,11 +184,8 @@ std::optional<TxIndexResult> TxIndex::FindTx(const Txid& tx_hash) const
         for (it->Seek(key); it->Valid() && it->GetKey(key) && key.hash_prefix == prefix; it->Next()) {
             uint256 candidate_block_hash;
             if (!m_db->Read(txindex::BlockSeqKey{key.pos.block_seq}, candidate_block_hash)) {
-                // Read may throw dbwrapper_error.
-                // Read returns false for internal deserialize errors or a
-                // missing key. A missing key can only happen after corruption.
-                WarnAndThrowErr("%s: Corrupt index: block sequence %u not found for txid %s",
-                                GetName(), key.pos.block_seq, tx_hash.ToString());
+                // A missing key can only happen after corruption.
+                WarnAndThrowErr("%s: Corrupt index: block sequence %u not found for txid %s", GetName(), key.pos.block_seq, tx_hash.ToString());
             }
             LOCK(cs_main);
             const CBlockIndex* block_index{m_chainstate->m_blockman.LookupBlockIndex(candidate_block_hash)};
@@ -200,8 +197,7 @@ std::optional<TxIndexResult> TxIndex::FindTx(const Txid& tx_hash) const
                 // A stale entry may also refer to a known block without data.
                 // Skip it if it is not in the active chain.
                 if (!in_active_chain) continue;
-                WarnAndThrowErr("%s: Block data %s unexpectedly unavailable for txid %s. Caused by data corruption?",
-                                GetName(), candidate_block_hash.ToString(), tx_hash.ToString());
+                WarnAndThrowErr("%s: Block data %s unexpectedly unavailable for txid %s. Caused by data corruption?", GetName(), candidate_block_hash.ToString(), tx_hash.ToString());
             }
             const FlatFilePos tx_position{block_index->nFile, block_index->nDataPos + key.pos.tx_offset_in_block};
             candidates.emplace_back(tx_position, candidate_block_hash, key.pos.block_seq, in_active_chain);
@@ -214,15 +210,13 @@ std::optional<TxIndexResult> TxIndex::FindTx(const Txid& tx_hash) const
     for (const auto& candidate : candidates) {
         AutoFile file{m_chainstate->m_blockman.OpenBlockFile(candidate.tx_position, /*fReadOnly=*/true)};
         if (file.IsNull()) {
-            WarnAndThrowErr("%s: Failed to open block file for txid %s at %s in block %s",
-                            GetName(), tx_hash.ToString(), candidate.tx_position.ToString(), candidate.block_hash.ToString());
+            WarnAndThrowErr("%s: Failed to open block file for txid %s at %s in block %s", GetName(), tx_hash.ToString(), candidate.tx_position.ToString(), candidate.block_hash.ToString());
         }
         CTransactionRef tx;
         try {
             file >> TX_WITH_WITNESS(tx);
         } catch (const std::exception& e) {
-            WarnAndThrowErr("%s: Deserialize or I/O error (%s). txid %s at %s in block %s",
-                            GetName(), e.what(), tx_hash.ToString(), candidate.tx_position.ToString(), candidate.block_hash.ToString());
+            WarnAndThrowErr("%s: Deserialize or I/O error (%s). txid %s at %s in block %s", GetName(), e.what(), tx_hash.ToString(), candidate.tx_position.ToString(), candidate.block_hash.ToString());
         }
         if (tx->GetHash() == tx_hash) {
             return TxIndexResult{candidate.block_hash, std::move(tx)};
@@ -236,19 +230,13 @@ std::optional<TxIndexResult> TxIndex::FindTx(const Txid& tx_hash) const
 std::optional<TxIndexResult> TxIndex::FindLegacyTx(const Txid& tx_hash) const
 {
     CDiskTxPos postx;
-    const auto read{m_db->TryRead(txindex::LegacyTxKey(tx_hash), postx)};
-    if (!read) {
-        WarnAndThrowErr("%s: Failed to read legacy entry for txid %s: %s",
-                        GetName(), tx_hash.ToString(), read.error().err_msg);
-    }
-    if (!read.value()) {
+    if (!m_db->Read(txindex::LegacyTxKey(tx_hash), postx)) {
         return std::nullopt;
     }
 
     AutoFile file{m_chainstate->m_blockman.OpenBlockFile(postx, /*fReadOnly=*/true)};
     if (file.IsNull()) {
-        WarnAndThrowErr("%s: Failed to open block file for txid %s at %s",
-                        GetName(), tx_hash.ToString(), postx.ToString());
+        WarnAndThrowErr("%s: Failed to open block file for txid %s at %s", GetName(), tx_hash.ToString(), postx.ToString());
     }
     CBlockHeader header;
     CTransactionRef tx;
@@ -257,12 +245,10 @@ std::optional<TxIndexResult> TxIndex::FindLegacyTx(const Txid& tx_hash) const
         file.seek(postx.nTxOffset, SEEK_CUR);
         file >> TX_WITH_WITNESS(tx);
     } catch (const std::exception& e) {
-        WarnAndThrowErr("%s: Deserialize or I/O error (%s). txid %s at %s",
-                        GetName(), e.what(), tx_hash.ToString(), postx.ToString());
+        WarnAndThrowErr("%s: Deserialize or I/O error (%s). txid %s at %s", GetName(), e.what(), tx_hash.ToString(), postx.ToString());
     }
     if (tx->GetHash() != tx_hash) {
-        WarnAndThrowErr("%s: txid mismatch in legacy index. txid %s at %s",
-                        GetName(), tx_hash.ToString(), postx.ToString());
+        WarnAndThrowErr("%s: txid mismatch in legacy index. txid %s at %s", GetName(), tx_hash.ToString(), postx.ToString());
     }
     return TxIndexResult{header.GetHash(), std::move(tx)};
 }

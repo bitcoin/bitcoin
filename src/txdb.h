@@ -48,7 +48,6 @@ public:
 
     std::optional<Coin> GetCoin(const COutPoint& outpoint) const override;
     std::optional<Coin> PeekCoin(const COutPoint& outpoint) const override;
-    bool HaveCoin(const COutPoint& outpoint) const override;
     uint256 GetBestBlock() const override;
     std::vector<uint256> GetHeadBlocks() const override;
     void BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block_hash) override;
@@ -58,6 +57,13 @@ public:
     //! Whether an unsupported database format is used.
     bool NeedsUpgrade();
     size_t EstimateSize() const override;
+
+    //! Keep the callback when ResizeCache() reopens the database.
+    void SetReadErrorCallback(const DBReadErrorCallback& callback) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        m_db_params.on_read_error = callback;
+        m_db->SetReadErrorCallback(callback);
+    }
 
     //! Dynamically alter the underlying leveldb cache size.
     void ResizeCache(size_t new_cache_size) EXCLUSIVE_LOCKS_REQUIRED(cs_main, !m_db_mutex);

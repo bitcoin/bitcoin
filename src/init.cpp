@@ -1488,11 +1488,6 @@ static ChainstateLoadResult InitAndLoadChainstate(
     options.check_blocks = args.GetIntArg("-checkblocks", DEFAULT_CHECKBLOCKS);
     options.check_level = args.GetIntArg("-checklevel", DEFAULT_CHECKLEVEL);
     options.require_full_verification = args.IsArgSet("-checkblocks") || args.IsArgSet("-checklevel");
-    options.coins_error_cb = [] {
-        uiInterface.ThreadSafeMessageBox(
-            _("Error reading from database, shutting down."),
-            CClientUIInterface::MSG_ERROR);
-    };
     uiInterface.InitMessage(_("Loading block index…"));
     auto catch_exceptions = [](auto&& f) -> ChainstateLoadResult {
         try {
@@ -1516,6 +1511,7 @@ static ChainstateLoadResult InitAndLoadChainstate(
             Assert(mining_args); // no error can happen, already checked in AppInitParameterInteraction
             // Must be set before setChainstateLoaded(true), which unblocks MakeMining waiters that assume it is non-null.
             node.block_template_manager = std::make_unique<node::BlockTemplateManager>(*node.mempool, chainman, *node.notifications, std::move(*mining_args));
+            chainman.EnableFatalReadErrors();
             node.notifications->setChainstateLoaded(true);
         }
     }

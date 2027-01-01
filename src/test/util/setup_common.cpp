@@ -378,6 +378,7 @@ void ChainTestingSetup::LoadVerifyActivateChainstate()
     std::tie(status, error) = VerifyLoadedChainstate(chainman, options);
     assert(status == node::ChainstateLoadStatus::SUCCESS);
 
+    chainman.EnableFatalReadErrors();
     m_node.notifications->setChainstateLoaded(true);
 
     BlockValidationState state;
