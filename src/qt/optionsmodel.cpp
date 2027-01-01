@@ -160,7 +160,7 @@ void OptionsModel::addOverriddenOption(const std::string &option)
 bool OptionsModel::Init(bilingual_str& error)
 {
     // Initialize display settings from stored settings.
-    language = QString::fromStdString(SettingToString(node().getPersistentSetting("lang")).value_or(""));
+    language = QString::fromStdString(SettingToString(node().getPersistentSetting("lang"), gArgs.GetArgFlags("-lang").value_or(0)).value_or(""));
 
     checkAndMigrate();
 
@@ -401,6 +401,7 @@ bool OptionsModel::setData(const QModelIndex & index, const QVariant & value, in
 QVariant OptionsModel::getOption(OptionID option, const std::string& suffix) const
 {
     auto setting = [&]{ return node().getPersistentSetting(SettingName(option) + suffix); };
+    auto flags = [&]{ return gArgs.GetArgFlags(std::string{"-"} + SettingName(option)).value_or(0); };
 
     QSettings settings;
     switch (option) {
@@ -418,10 +419,10 @@ QVariant OptionsModel::getOption(OptionID option, const std::string& suffix) con
     // default proxy
     case ProxyUse:
     case ProxyUseTor:
-        return ParseProxyString(SettingToString(setting()).value_or("")).is_set;
+        return ParseProxyString(SettingToString(setting(), flags()).value_or("")).is_set;
     case ProxyIP:
     case ProxyIPTor: {
-        ProxySetting proxy = ParseProxyString(SettingToString(setting()).value_or(""));
+        ProxySetting proxy = ParseProxyString(SettingToString(setting(), flags()).value_or(""));
         if (proxy.is_set) {
             return proxy.ip;
         } else if (suffix.empty()) {
@@ -432,7 +433,7 @@ QVariant OptionsModel::getOption(OptionID option, const std::string& suffix) con
     }
     case ProxyPort:
     case ProxyPortTor: {
-        ProxySetting proxy = ParseProxyString(SettingToString(setting()).value_or(""));
+        ProxySetting proxy = ParseProxyString(SettingToString(setting(), flags()).value_or(""));
         if (proxy.is_set) {
             return proxy.port;
         } else if (suffix.empty()) {
@@ -446,7 +447,7 @@ QVariant OptionsModel::getOption(OptionID option, const std::string& suffix) con
     case SpendZeroConfChange:
         return SettingToBool(setting()).value_or(wallet::DEFAULT_SPEND_ZEROCONF_CHANGE);
     case ExternalSignerPath:
-        return QString::fromStdString(SettingToString(setting()).value_or(""));
+        return QString::fromStdString(SettingToString(setting(), flags()).value_or(""));
     case SubFeeFromAmount:
         return m_sub_fee_from_amount;
 #endif
@@ -455,7 +456,7 @@ QVariant OptionsModel::getOption(OptionID option, const std::string& suffix) con
     case ThirdPartyTxUrls:
         return strThirdPartyTxUrls;
     case Language:
-        return QString::fromStdString(SettingToString(setting()).value_or(""));
+        return QString::fromStdString(SettingToString(setting(), flags()).value_or(""));
     case FontForMoney:
         return QVariant::fromValue(m_font_money);
     case CoinControlFeatures:

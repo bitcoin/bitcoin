@@ -251,6 +251,17 @@ class TorControlTest(BitcoinTestFramework):
         # Clean up
         mock_tor.stop()
 
+        self.log.info("Test -notorpassword disables an earlier -torpassword")
+        # The mock only offers NULL authentication. Before NEGATE_TO_EMPTY,
+        # the password was "0", so bitcoind logged that HASHEDPASSWORD wasn't
+        # available and never sent AUTHENTICATE.
+        mock_tor = MockTorControlServer(mock_tor.port)
+        with self.nodes[0].assert_debug_log(["Using NULL authentication"], timeout=10):
+            self.restart_with_mock(mock_tor, extra_args=["-torpassword=secret", "-notorpassword"])
+        self.wait_until(lambda: len(mock_tor.received_commands) >= 2, timeout=10)
+        assert_equal(mock_tor.received_commands[1], "AUTHENTICATE")
+        mock_tor.stop()
+
     def test_pow_fallback(self):
         self.log.info("Test that ADD_ONION retries without PoW on 512 error")
 
@@ -353,6 +364,15 @@ class TorControlTest(BitcoinTestFramework):
             self.stop_node(0)
         mock_tor.stop()
 
+    def test_notorcontrol(self):
+        self.log.info("Test that -notorcontrol requires onion listening to be disabled")
+        self.stop_node(0)
+        self.nodes[0].replace_in_config([("listenonion=0\n", "")])
+        self.nodes[0].assert_start_raises_init_error(["-notorcontrol"], "Error: -notorcontrol cannot be used while -listenonion is enabled (the default). Use -nolistenonion to stop connecting to the Tor control port.")
+        self.start_node(0, extra_args=["-notorcontrol", "-nolistenonion"])
+        self.nodes[0].replace_in_config([("bind=127.0.0.1\n", "")])
+        self.restart_node(0, extra_args=["-notorcontrol", "-listen=0"])
+
     def test_invalid_service_id(self):
         invalid_service_id = "a" + SERVICE_ID[1:]
         key_path = self.private_key_path()
@@ -430,6 +450,7 @@ class TorControlTest(BitcoinTestFramework):
         self.test_reconnect_backoff()
         self.test_connect_failure_warning()
         self.test_lost_service()
+        self.test_notorcontrol()
 
 
 if __name__ == '__main__':
