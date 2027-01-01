@@ -5,6 +5,7 @@
 #include <core_io.h>
 #include <key_io.h>
 #include <policy/rbf.h>
+#include <primitives/transaction.h>
 #include <primitives/transaction_identifier.h>
 #include <rpc/util.h>
 #include <rpc/rawtransaction_util.h>
@@ -79,7 +80,7 @@ struct tallyitem
 {
     CAmount nAmount{0};
     int nConf{std::numeric_limits<int>::max()};
-    std::vector<Txid> txids;
+    std::vector<COutPoint> outpoints;
     tallyitem() = default;
 };
 
@@ -105,7 +106,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
 
     // Tally
     std::map<CTxDestination, tallyitem> mapTally;
-    for (const auto& [_, wtx] : wallet.mapWallet) {
+    for (const auto& [txid, wtx] : wallet.mapWallet) {
 
         int nDepth = wallet.GetTxDepthInMainChain(wtx);
         if (nDepth < nMinDepth)
@@ -117,7 +118,9 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             continue;
         }
 
-        for (const CTxOut& txout : wtx.GetTx()->vout) {
+        const auto& outputs = wtx.GetTx()->vout;
+        for (uint32_t i = 0; i < outputs.size(); ++i) {
+            const CTxOut& txout = outputs[i];
             CTxDestination address;
             if (!ExtractDestination(txout.scriptPubKey, address))
                 continue;
@@ -132,7 +135,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             tallyitem& item = mapTally[address];
             item.nAmount += txout.nValue;
             item.nConf = std::min(item.nConf, nDepth);
-            item.txids.push_back(wtx.GetHash());
+            if (!by_label) item.outpoints.emplace_back(txid, i);
         }
     }
 
@@ -170,12 +173,19 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             obj.pushKV("confirmations", (nConf == std::numeric_limits<int>::max() ? 0 : nConf));
             obj.pushKV("label", label);
             UniValue transactions(UniValue::VARR);
+            UniValue outpoints(UniValue::VARR);
             if (it != mapTally.end()) {
-                for (const Txid& _item : (*it).second.txids) {
-                    transactions.push_back(_item.GetHex());
+                for (const COutPoint& outpoint : it->second.outpoints) {
+                    std::string txid = outpoint.hash.GetHex();
+                    transactions.push_back(txid);
+                    UniValue entry(UniValue::VOBJ);
+                    entry.pushKV("txid", std::move(txid));
+                    entry.pushKV("vout", outpoint.n);
+                    outpoints.push_back(std::move(entry));
                 }
             }
             obj.pushKV("txids", std::move(transactions));
+            obj.pushKV("outpoints", std::move(outpoints));
             ret.push_back(std::move(obj));
         }
     };
@@ -207,7 +217,7 @@ RPCMethod listreceivedbyaddress()
 {
     return RPCMethod{
         "listreceivedbyaddress",
-        "List balances by receiving address.\n",
+        "List amounts received by address, including outputs that have since been spent.\n",
                 {
                     {"minconf", RPCArg::Type::NUM, RPCArg::Default{1}, "The minimum number of confirmations before payments are included."},
                     {"include_empty", RPCArg::Type::BOOL, RPCArg::Default{false}, "Whether to include addresses that haven't received any payments."},
@@ -224,9 +234,17 @@ RPCMethod listreceivedbyaddress()
                             {RPCResult::Type::STR_AMOUNT, "amount", "The total amount in " + CURRENCY_UNIT + " received by the address"},
                             {RPCResult::Type::NUM, "confirmations", "The number of confirmations of the most recent transaction included"},
                             {RPCResult::Type::STR, "label", "The label of the receiving address. The default label is \"\""},
-                            {RPCResult::Type::ARR, "txids", "",
+                            {RPCResult::Type::ARR, "txids", "One transaction ID per received output. A transaction paying the address multiple times appears multiple times.",
                             {
-                                {RPCResult::Type::STR_HEX, "txid", "The ids of transactions received with the address"},
+                                {RPCResult::Type::STR_HEX, "txid", "The transaction ID"},
+                            }},
+                            {RPCResult::Type::ARR, "outpoints", "The outputs included in the amount received",
+                            {
+                                {RPCResult::Type::OBJ, "", "",
+                                {
+                                    {RPCResult::Type::STR_HEX, "txid", "The transaction ID"},
+                                    {RPCResult::Type::NUM, "vout", "The zero-based output index in the transaction"},
+                                }},
                             }},
                         }},
                     }
