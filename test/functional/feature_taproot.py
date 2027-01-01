@@ -1149,6 +1149,67 @@ def spenders_taproot_active():
                     standard = annex is None and dummylen <= 80 and len(pubkey) == 32
                     add_spender(spenders, "tapscript/sigopsratio_%i" % fn_num, tap=tap, leaf="s", annex=annex, hashtype=hashtype, key=secs[1], inputs=[getter("sign"), random.randbytes(dummylen)], standard=standard, failure={"inputs": [getter("sign"), random.randbytes(dummylen - 1)]}, **ERR_TAPSCRIPT_VALIDATION_WEIGHT)
 
+    # == Test repeated signature checks within a single Tapscript execution ==
+
+    # Within one Tapscript execution, the transaction data the sighash commits to is fixed, so checks can only differ
+    # in the signature (R, s, hashtype byte), the pubkey, the last executed OP_CODESEPARATOR, the opcode and the
+    # signature being empty. (Data that differs between inputs is tested in spenders_taproot_input_pairs.) Each script
+    # below performs several checks, with the later signatures identical to an earlier valid one, except for one aspect
+    # in the failure variants. Every check must be evaluated on its own. Signing is deterministic, so identical checks
+    # use identical bytes. The inputs are in witness order: the last one is consumed by the first check.
+    tap = taproot_construct(pubs[0], [
+        ("two", CScript([pubs[1], OP_CHECKSIGVERIFY, pubs[1], OP_CHECKSIG])),
+        ("csa_csv", CScript([OP_0, pubs[1], OP_CHECKSIGADD, OP_VERIFY, pubs[1], OP_CHECKSIGVERIFY, OP_1])),
+        ("one_of_two", CScript([pubs[1], OP_CHECKSIG, pubs[1], OP_CHECKSIGADD, OP_1, OP_EQUAL])),
+        ("other_key", CScript([pubs[1], OP_CHECKSIGVERIFY, pubs[2], OP_CHECKSIG])),
+        ("unknown_key", CScript([pubs[1], OP_CHECKSIGVERIFY, b'\x02' + pubs[1], OP_CHECKSIG])),
+        ("unknown_key_first", CScript([b'\x02' + pubs[1], OP_CHECKSIGVERIFY, pubs[1], OP_CHECKSIG])),
+        ("empty_key", CScript([pubs[1], OP_CHECKSIGVERIFY, OP_0, OP_CHECKSIG])),
+        # The OP_CODESEPARATOR is at opcode position 3, and only executed if the input between the signatures is true.
+        ("codesep", CScript([pubs[1], OP_CHECKSIGVERIFY, OP_IF, OP_CODESEPARATOR, OP_ENDIF, pubs[1], OP_CHECKSIG])),
+        # Each check follows an executed OP_CODESEPARATOR, at opcode positions 0 and 3.
+        ("codesep_twice", CScript([OP_CODESEPARATOR, pubs[1], OP_CHECKSIGVERIFY, OP_CODESEPARATOR, pubs[1], OP_CHECKSIG])),
+    ])
+
+    two_sigs = [getter("sign"), getter("sign")]
+    def add_repeat(comment, leaf, inputs=two_sigs, **kwargs):
+        """Add a spender, by default giving the same valid signature to both checks."""
+        add_spender(spenders, "repeat/" + comment, **{"tap": tap, "key": secs[1], "leaf": leaf, "inputs": inputs, "deterministic": True, **kwargs})
+
+    # Signature bytes: R or s (random bit flips), and size.
+    for _ in range(4):
+        add_repeat("sig_bitflip", "two", failure={"inputs": [bitflipper(getter("sign")), getter("sign")]}, **ERR_SCHNORR_SIG)
+    add_repeat("sig_short", "two", failure={"inputs": [byte_popper(getter("sign")), getter("sign")]}, **ERR_SCHNORR_SIG_SIZE)
+    add_repeat("sig_long", "two", failure={"inputs": [zero_appender(zero_appender(getter("sign"))), getter("sign")]}, **ERR_SCHNORR_SIG_SIZE)
+    # Hashtype byte: the same signature with another hashtype byte.
+    hashtype_errs = [
+        (SIGHASH_DEFAULT, b'\x00', ERR_SCHNORR_SIG_HASHTYPE),
+        (SIGHASH_DEFAULT, b'\x01', ERR_SCHNORR_SIG),
+        (SIGHASH_ALL, b'', ERR_SCHNORR_SIG),
+        (SIGHASH_ALL, b'\x02', ERR_SCHNORR_SIG),
+        (SIGHASH_ALL, b'\x81', ERR_SCHNORR_SIG),
+        (SIGHASH_ALL, b'\x04', ERR_SCHNORR_SIG_HASHTYPE)
+    ]
+    for hashtype, byte, err in hashtype_errs:
+        add_repeat(f"hashtype_{hashtype}_to_{byte.hex() or 'none'}", "two", hashtype=hashtype, failure={"inputs": [getter("sign", bytes_hashtype=byte), getter("sign")]}, **err)
+    add_repeat("hashtype_single_without_output", "two", hashtype=SIGHASH_NONE, failure={"inputs": [getter("sign", bytes_hashtype=bytes([SIGHASH_SINGLE])), getter("sign")]}, need_vin_vout_mismatch=True, **ERR_SCHNORR_SIG_HASHTYPE)
+    # Pubkey: another key, an unknown key type after and before a known one (nonstandard, accepts any non-empty signature), and an empty key.
+    add_repeat("other_key", "other_key", inputs=[getter("sign", key=secs[2]), getter("sign")], failure={"inputs": [getter("sign"), getter("sign")]}, **ERR_SCHNORR_SIG)
+    add_repeat("unknown_key", "unknown_key", inputs=[getter("sign", key=secs[2]), getter("sign")], standard=False, failure={"inputs": [b'', getter("sign")]}, **ERR_EVAL_FALSE)
+    add_repeat("unknown_key_first", "unknown_key_first", inputs=[getter("sign"), getter("sign", key=secs[2])], standard=False, failure={"inputs": [getter("sign", key=secs[2]), getter("sign", key=secs[2])]}, **ERR_SCHNORR_SIG)
+    add_repeat("empty_key", "two", failure={"leaf": "empty_key"}, **ERR_TAPSCRIPT_EMPTY_PUBKEY)
+    # OP_CODESEPARATOR: the same signature before and after one that is not executed, and the position of an executed one.
+    add_repeat("codesep_unexecuted", "codesep", inputs=[getter("sign"), b'', getter("sign")], failure={"inputs": [getter("sign"), b'\x01', getter("sign")]}, **ERR_SCHNORR_SIG)
+    add_repeat("codesep_moved", "codesep_twice", inputs=[getter("sign", codeseppos=3), getter("sign", codeseppos=0)], failure={"inputs": [getter("sign", codeseppos=0), getter("sign", codeseppos=0)]}, **ERR_SCHNORR_SIG)
+    # Opcodes: each of OP_CHECKSIG, OP_CHECKSIGVERIFY and OP_CHECKSIGADD as first and as second check, with the second
+    # signature invalid or empty after a valid first one, and an empty signature followed by a valid one.
+    add_repeat("two_empty", "two", failure={"inputs": [b'', getter("sign")]}, **ERR_EVAL_FALSE)
+    add_repeat("csa_csv_invalid", "csa_csv", failure={"inputs": [bitflipper(getter("sign")), getter("sign")]}, **ERR_SCHNORR_SIG)
+    add_repeat("csa_csv_empty", "csa_csv", failure={"inputs": [b'', getter("sign")]}, **ERR_CHECKSIGVERIFY)
+    add_repeat("one_of_two_empty_first", "one_of_two", inputs=[getter("sign"), b''], failure={"inputs": [bitflipper(getter("sign")), b'']}, **ERR_SCHNORR_SIG)
+    add_repeat("one_of_two_empty_second", "one_of_two", inputs=[b'', getter("sign")], failure={"inputs": [getter("sign"), getter("sign")]}, **ERR_EVAL_FALSE)
+    add_repeat("one_of_two_invalid_second", "one_of_two", inputs=[b'', getter("sign")], failure={"inputs": [bitflipper(getter("sign")), getter("sign")]}, **ERR_SCHNORR_SIG)
+
     # Future leaf versions
     for leafver in range(0, 0x100, 2):
         if leafver == LEAF_VERSION_TAPSCRIPT or leafver == ANNEX_TAG:
@@ -1315,6 +1376,29 @@ def spenders_taproot_active():
         add_spender(spenders, "sighashcache/taproot", tap=tap, leaf="leaf", inputs=inputs, standard=True, key=secs[1], no_fail=True)
 
     return spenders
+
+
+def spenders_taproot_input_pairs():
+    """Return a list of Spender pairs, each to be tested as the two inputs of one transaction.
+
+    Both spenders in a pair have the same pubkey and script. The failure variant of each uses the signature bytes
+    that are valid for the other input.
+    """
+    sec = generate_privkey()
+    pub = compute_xonly_pubkey(sec)[0]
+    tap = taproot_construct(pub, [("s", CScript([pub, OP_CHECKSIG]))])
+
+    def signed_as_other(ctx):
+        """Override the context to sign for the other input of the pair."""
+        # The pair is the transaction's only two inputs, so the other index is 1 - idx.
+        return override(default_sign, idx=1 - get(ctx, "idx"))(ctx)
+
+    pairs = []
+    for hashtype in [SIGHASH_DEFAULT, SIGHASH_ANYONECANPAY | SIGHASH_NONE]:
+        spender = make_spender(f"repeat/other_input_{hashtype}", tap=tap, leaf="s", key=sec, hashtype=hashtype, deterministic=True, **SINGLE_SIG, failure={"sign": signed_as_other}, **ERR_SCHNORR_SIG)
+        pairs.append([spender] * 2)
+
+    return pairs
 
 
 def spenders_taproot_nonstandard():
@@ -1898,6 +1982,10 @@ class TaprootTest(BitcoinTestFramework):
         consensus_spenders = sample_spenders()
         consensus_spenders += spenders_taproot_active()
         self.test_spenders(self.nodes[0], consensus_spenders, input_counts=[1, 2, 2, 2, 2, 3])
+
+        # Transactions with exactly two inputs using the same script and key.
+        for pair in spenders_taproot_input_pairs():
+            self.test_spenders(self.nodes[0], pair, input_counts=[2])
 
         # Run each test twice; once in isolation, and once combined with others. Testing in isolation
         # means that the standardness is verified in every test (as combined transactions are only standard
