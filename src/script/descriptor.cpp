@@ -2931,7 +2931,7 @@ std::vector<std::unique_ptr<PubkeyProvider>> ParsePubkey(std::string_view key_ex
 }
 
 /** Check a descriptor checksum, and update desc to be the checksum-less part. */
-bool CheckChecksum(std::span<const char>& sp, bool require_checksum, std::string& error, std::string* out_checksum = nullptr)
+static bool CheckChecksum(std::span<const char>& sp, bool require_checksum, std::string& error, std::string* out_checksum = nullptr)
 {
     auto check_split = Split(sp, '#');
     if (check_split.size() > 2) {
