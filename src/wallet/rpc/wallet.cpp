@@ -18,7 +18,7 @@
 #include <util/translation.h>
 #include <wallet/context.h>
 #include <wallet/export.h>
-#include <wallet/migration.h>
+#include <wallet/legacy/migration.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/scan.h>
@@ -98,7 +98,7 @@ static RPCMethod getwalletinfo()
     size_t kpExternalSize = pwallet->KeypoolCountExternalKeys();
     obj.pushKV("walletname", pwallet->GetName());
     obj.pushKV("walletversion", latest_legacy_wallet_minversion);
-    obj.pushKV("format", pwallet->GetDatabase().Format());
+    obj.pushKV("format", pwallet->GetDatastore().Format());
     obj.pushKV("txcount", pwallet->mapWallet.size());
     obj.pushKV("keypoolsize", kpExternalSize);
     obj.pushKV("keypoolsize_hd_internal", pwallet->GetKeyPoolSize() - kpExternalSize);
@@ -634,7 +634,7 @@ static RPCMethod migratewallet()
             const bool loadwallet = self.Arg<bool>("load_wallet");
 
             WalletContext& context = EnsureWalletContext(request.context);
-            util::Result<MigrationResult> res = MigrateLegacyToDescriptor(wallet_name, wallet_pass, context, loadwallet);
+            util::Result<legacy_migration::MigrationResult> res = legacy_migration::MigrateLegacyToDescriptor(wallet_name, wallet_pass, context, loadwallet);
             if (!res) {
                 throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(res).original);
             }
@@ -813,11 +813,10 @@ static RPCMethod createwalletdescriptor()
             CExtKey active_hdkey(xpub, *key);
 
             std::vector<std::reference_wrapper<DescriptorScriptPubKeyMan>> spkms;
-            WalletBatch batch{pwallet->GetDatabase()};
             for (bool internal : internals) {
                 WalletDescriptor w_desc = GenerateWalletDescriptor(xpub, *output_type, internal);
                 if (!pwallet->GetDescriptorScriptPubKeyMan(w_desc)) {
-                    spkms.emplace_back(pwallet->SetupDescriptorScriptPubKeyMan(batch, active_hdkey, *output_type, internal));
+                    spkms.emplace_back(pwallet->SetupDescriptorScriptPubKeyMan(active_hdkey, *output_type, internal));
                 }
             }
             if (spkms.empty()) {

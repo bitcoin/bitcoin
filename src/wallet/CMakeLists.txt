@@ -9,16 +9,17 @@ add_library(bitcoin_wallet STATIC EXCLUDE_FROM_ALL
   context.cpp
   crypter.cpp
   db.cpp
-  dump.cpp
   export.cpp
   external_signer_scriptpubkeyman.cpp
   feebumper.cpp
   fees.cpp
   imports.cpp
   interfaces.cpp
-  legacybdb.cpp
   load.cpp
-  migration.cpp
+  legacy/bdbro.cpp
+  legacy/load.cpp
+  legacy/migration.cpp
+  legacy/wallet.cpp
   receive.cpp
   rpc/addresses.cpp
   rpc/backup.cpp

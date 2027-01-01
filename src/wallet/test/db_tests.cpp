@@ -9,7 +9,7 @@
 #include <util/check.h>
 #include <util/fs.h>
 #include <util/translation.h>
-#include <wallet/legacybdb.h>
+#include <wallet/legacy/bdbro.h>
 #include <wallet/sqlite.h>
 #include <wallet/test/util.h>
 #include <wallet/walletutil.h>
@@ -68,7 +68,7 @@ static std::vector<std::unique_ptr<WalletDatabase>> TestDatabases(const fs::path
     bilingual_str error;
     // Unable to test BerkeleyRO since we cannot create a new BDB database to open
     dbs.emplace_back(MakeSQLiteDatabase(path_root / "sqlite", options, status, error));
-    dbs.emplace_back(CreateMockableWalletDatabase());
+    dbs.emplace_back(std::make_unique<MockableSQLiteDatabase>());
     return dbs;
 }
 
@@ -111,7 +111,6 @@ BOOST_AUTO_TEST_CASE(db_cursor_prefix_range_test)
             BOOST_CHECK(cursor->Next(key, value) == DatabaseCursor::Status::DONE);
         }
         handler.reset();
-        database->Close();
     }
 }
 
@@ -142,7 +141,6 @@ BOOST_AUTO_TEST_CASE(db_cursor_prefix_byte_test)
         CheckPrefix(*batch, StringBytes("\xff"), {f, fs, ff, ffs});
         CheckPrefix(*batch, StringBytes("\xff\xff"), {ff, ffs});
         batch.reset();
-        database->Close();
     }
 }
 
@@ -180,7 +178,7 @@ BOOST_AUTO_TEST_CASE(erase_prefix)
     auto make_key = [](std::string type, std::string id) { return std::make_pair(type, id); };
 
     for (const auto& database : TestDatabases(m_path_root)) {
-        if (dynamic_cast<BerkeleyRODatabase*>(database.get())) {
+        if (dynamic_cast<legacy_migration::BerkeleyRODatabase*>(database.get())) {
             // Skip this test if BerkeleyRO
             continue;
         }

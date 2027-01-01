@@ -150,10 +150,10 @@ public:
     bool Verify(bilingual_str& error);
 
     /** Open the database if it is not already opened */
-    void Open() override;
+    void Open();
 
     /** Close the database */
-    void Close() override;
+    void Close();
 
     /** Rewrite the entire database on disk */
     bool Rewrite() override;

@@ -133,9 +133,6 @@ public:
     WalletDatabase() = default;
     virtual ~WalletDatabase() = default;
 
-    /** Open the database if it is not already opened. */
-    virtual void Open() = 0;
-
     /** Rewrite the entire database on disk
      */
     virtual bool Rewrite() = 0;
@@ -143,11 +140,6 @@ public:
     /** Back up the entire database to a file.
      */
     virtual bool Backup(const std::string& strDest) const = 0;
-
-    /** Flush to the database file and close the database.
-     *  Also close the environment if no other databases are open in it.
-     */
-    virtual void Close() = 0;
 
     /** Return path to main database file for logs and error messages. */
     virtual std::string Filename() = 0;
@@ -159,9 +151,6 @@ public:
 
     /** Make a DatabaseBatch connected to this database */
     virtual std::unique_ptr<DatabaseBatch> MakeBatch() = 0;
-
-    /** Close the database and erase all its files */
-    util::Result<void> Erase();
 };
 
 enum class DatabaseFormat {
@@ -202,15 +191,6 @@ std::vector<std::pair<fs::path, std::string>> ListDatabases(const fs::path& path
 
 void ReadDatabaseArgs(const ArgsManager& args, DatabaseOptions& options);
 std::unique_ptr<WalletDatabase> MakeDatabase(const fs::path& path, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error);
-
-/**
- * Move 'db' into the 'dst_path' directory by renaming its data file, and reopen it from there.
- * 'dst_path' must be on the same filesystem as the database. An existing data file at the
- * destination is replaced. If another file of the db, such as a leftover journal, is already
- * at the destination, nothing is moved and an error is returned.
- * On failure, 'db' is left closed, and a moved data file that can't be reopened is erased.
- */
-util::Result<void> MoveDatabase(std::unique_ptr<WalletDatabase>& db, const fs::path& dst_path, DatabaseOptions& opts);
 
 fs::path BDBDataFile(const fs::path& path);
 fs::path SQLiteDataFile(const fs::path& path);

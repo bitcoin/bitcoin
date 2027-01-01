@@ -102,7 +102,7 @@ private:
 
     void Build(interfaces::Chain& chain, const std::string& name, const std::string& seed_insecure)
     {
-        wallet = std::make_shared<CWallet>(&chain, name, CreateMockableWalletDatabase());
+        wallet = std::make_shared<CWallet>(&chain, name, CreateMockableWalletDatastore());
         {
             LOCK(wallet->cs_wallet);
             wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
