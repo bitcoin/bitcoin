@@ -18,25 +18,6 @@ namespace wallet {
 class SQLiteDatabase;
 class SQLiteStatement;
 
-/** RAII class that provides a database cursor */
-class SQLiteCursor : public DatabaseCursor
-{
-private:
-    std::unique_ptr<SQLiteStatement> m_cursor_stmt{nullptr};
-public:
-    // Copies of the prefix things for the prefix cursor.
-    // Prevents SQLite from accessing temp variables for the prefix things.
-    std::vector<std::byte> m_prefix_range_start;
-    std::vector<std::byte> m_prefix_range_end;
-
-    explicit SQLiteCursor(sqlite3& db, const std::string& stmt_text);
-    explicit SQLiteCursor(sqlite3& db, const std::string& stmt_text, std::vector<std::byte> start_range, std::vector<std::byte> end_range);
-
-    ~SQLiteCursor() override;
-
-    Status Next(DataStream& key, DataStream& value) override;
-};
-
 /** Class responsible for executing SQL statements in SQLite databases.
  *  Methods are virtual so they can be overridden by unit tests testing unusual database conditions. */
 class SQliteExecHandler
@@ -46,73 +27,11 @@ public:
     virtual int Exec(SQLiteDatabase& database, const std::string& statement);
 };
 
-/** RAII class that provides access to a WalletDatabase */
-class SQLiteBatch : public DatabaseBatch
-{
-private:
-    SQLiteDatabase& m_database;
-    std::unique_ptr<SQliteExecHandler> m_exec_handler{std::make_unique<SQliteExecHandler>()};
-
-    std::unique_ptr<SQLiteStatement> m_read_stmt{nullptr};
-    std::unique_ptr<SQLiteStatement> m_insert_stmt{nullptr};
-    std::unique_ptr<SQLiteStatement> m_overwrite_stmt{nullptr};
-    std::unique_ptr<SQLiteStatement> m_delete_stmt{nullptr};
-    std::unique_ptr<SQLiteStatement> m_delete_prefix_stmt{nullptr};
-
-    /** Whether this batch has started a database transaction and whether it owns SQLiteDatabase::m_write_semaphore.
-     * If the batch starts a db tx, it acquires the semaphore and sets this to true, keeping the semaphore
-     * until the transaction ends to prevent other batch objects from writing to the database.
-     *
-     * If this batch did not start a transaction, the semaphore is acquired transiently when writing and m_txn
-     * is not set.
-     *
-     * m_txn is different from HasActiveTxn() as it is only true when this batch has started the transaction,
-     * not just when any batch has started a transaction.
-     */
-    bool m_txn{false};
-
-    enum class SQLiteStatementType
-    {
-        READ,
-        INSERT,
-        OVERWRITE,
-        ERASE,
-        ERASE_PREFIX,
-    };
-
-    void MaybeSetupSQLStatement(SQLiteStatementType type);
-    bool ExecStatement(SQLiteStatement* stmt);
-
-protected:
-    bool ReadKey(DataStream&& key, DataStream& value) override;
-    bool WriteKey(DataStream&& key, DataStream&& value, bool overwrite = true) override;
-    bool EraseKey(DataStream&& key) override;
-    bool HasKey(DataStream&& key) override;
-    bool ErasePrefix(std::span<const std::byte> prefix) override;
-
-public:
-    explicit SQLiteBatch(SQLiteDatabase& database);
-    ~SQLiteBatch() override;
-
-    void SetExecHandler(std::unique_ptr<SQliteExecHandler>&& handler) { m_exec_handler = std::move(handler); }
-
-    void Close() override;
-
-    std::unique_ptr<DatabaseCursor> GetNewCursor() override;
-    std::unique_ptr<DatabaseCursor> GetNewPrefixCursor(std::span<const std::byte> prefix) override;
-    bool TxnBegin() override;
-    bool TxnCommit() override;
-    bool TxnAbort() override;
-    bool HasActiveTxn() override { return m_txn; }
-};
-
 /** An instance of this class represents one SQLite3 database.
  **/
 class SQLiteDatabase : public WalletDatabase
 {
 private:
-    friend class SQLiteBatch;
-
     const fs::path m_dir_path;
 
     const std::string m_file_path;
@@ -150,10 +69,10 @@ public:
     bool Verify(bilingual_str& error);
 
     /** Open the database if it is not already opened */
-    void Open() override;
+    void Open();
 
     /** Close the database */
-    void Close() override;
+    void Close();
 
     /** Rewrite the entire database on disk */
     bool Rewrite() override;
@@ -173,11 +92,11 @@ public:
     }
     std::string Format() override { return "sqlite"; }
 
-    /** Make a SQLiteBatch connected to this database */
-    std::unique_ptr<DatabaseBatch> MakeBatch() override;
-
     /** Return true if there is an on-going txn in this connection */
-    bool HasActiveTxn();
+    bool HasActiveTxn() override;
+
+    /** Make a SQLStatement that will operate on this database */
+    std::unique_ptr<SQLStatement> MakeStatement(const std::string& text) override;
 
     sqlite3* m_db{nullptr};
     bool m_use_unsafe_sync;
