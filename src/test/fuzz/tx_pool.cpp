@@ -29,6 +29,7 @@
 #include <test/util/txmempool.h>
 #include <test/util/validation.h>
 #include <txmempool.h>
+#include <uint256.h>
 #include <util/check.h>
 #include <util/string.h>
 #include <util/time.h>
@@ -36,6 +37,7 @@
 #include <validation.h>
 #include <validationinterface.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -49,6 +51,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+
 using node::BlockAssembler;
 using node::BlockCreateOptions;
 using node::NodeContext;

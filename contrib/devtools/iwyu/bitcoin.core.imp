@@ -1,4 +1,7 @@
 [
+  # Standard C library symbols.
+  { "include": [ "<bits/types/cookie_io_functions_t.h>", "private", "<cstdio>", "public" ] },
+
   # While IWYU ships mapping files for some Boost versions, it seems
   # reasonable to maintain our own custom mappings for the following reasons:
   #  1) Our mappings are much smaller.
