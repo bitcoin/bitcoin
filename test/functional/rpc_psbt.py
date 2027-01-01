@@ -439,6 +439,33 @@ class PSBTTest(BitcoinTestFramework):
         decoded = self.nodes[0].decodepsbt(combined)
         assert_equal(decoded["global_xpubs"], [{"xpub": xpub, "master_fingerprint": "00000000", "path": "m"}])
 
+    def test_global_xpub_depth_must_match_path(self):
+        self.log.info("Test that a global xpub whose depth differs from the length of its keypath is rejected")
+
+        tx = CTransaction()
+        tx.vin = [CTxIn(outpoint=COutPoint(hash=int('aa' * 32, 16), n=0), scriptSig=b"")]
+        tx.vout = [CTxOut(nValue=0, scriptPubKey=b"")]
+
+        xpub = "tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"
+        xpub_data, xpub_version = base58_to_byte(xpub)
+
+        def psbt_with_global_xpub(depth, path_len):
+            # xpub_data holds the last 3 version bytes, then the depth
+            xpub_key = bytes([PSBT_GLOBAL_XPUB, xpub_version]) + xpub_data[:3] + bytes([depth]) + xpub_data[4:]
+            origin = b"\x00\x00\x00\x00" + b"".join(i.to_bytes(4, "little") for i in range(path_len))
+            return PSBT(
+                g=PSBTMap({PSBT_GLOBAL_UNSIGNED_TX: tx.serialize(), xpub_key: origin}),
+                i=[PSBTMap({})],
+                o=[PSBTMap({})],
+            ).to_base64()
+
+        for depth, path in [(0, "m"), (2, "m/0/1")]:
+            decoded = self.nodes[0].decodepsbt(psbt_with_global_xpub(depth, path_len=depth))
+            assert_equal(decoded["global_xpubs"][0]["path"], path)
+
+        for depth, path_len in [(0, 1), (1, 0), (2, 1), (1, 2)]:
+            assert_raises_rpc_error(-22, "Global XPUB depth does not match the length of its keypath", self.nodes[0].decodepsbt, psbt_with_global_xpub(depth, path_len))
+
     def test_combinepsbt_tap_leaf_script_conflict(self):
         self.log.info("Test that combining PSBTs with conflicting leaf scripts for the same control block keeps a single record")
 
@@ -1751,6 +1778,7 @@ class PSBTTest(BitcoinTestFramework):
 
         self.test_combinepsbt_preserves_proprietary_fields()
         self.test_combinepsbt_global_xpub_origin_conflict()
+        self.test_global_xpub_depth_must_match_path()
         self.test_combinepsbt_tap_leaf_script_conflict()
 
         self.test_combinepsbt_preserves_unknown_fields()

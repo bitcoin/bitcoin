@@ -1461,6 +1461,10 @@ public:
                     // Read in the keypath from stream
                     KeyOriginInfo keypath;
                     DeserializeHDKeypath(s, keypath);
+                    // BIP 174: the number of indexes in the path must match the depth of the xpub
+                    if (keypath.path.size() != xpub.nDepth) {
+                        throw std::ios_base::failure("Global XPUB depth does not match the length of its keypath");
+                    }
 
                     // Note that we store these swapped to make searches faster.
                     // Serialization uses xpub -> keypath to enqure key uniqueness
