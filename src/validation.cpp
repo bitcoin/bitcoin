@@ -2821,7 +2821,12 @@ bool Chainstate::FlushStateToDisk(
             } else {
                 LOG_TIME_MILLIS_WITH_CATEGORY("find files to prune", BCLog::BENCH);
 
-                m_blockman.FindFilesToPrune(setFilesToPrune, last_prune, *this, m_chainman);
+                if (m_blockman.FindFilesToPrune(setFilesToPrune, last_prune, *this, m_chainman)) {
+                    fFlushForPrune = m_last_prune_lock_flush_height != last_prune;
+                    m_last_prune_lock_flush_height = last_prune;
+                } else {
+                    m_last_prune_lock_flush_height.reset();
+                }
                 m_blockman.m_check_for_pruning = false;
             }
             if (!setFilesToPrune.empty()) {
@@ -2941,6 +2946,15 @@ void Chainstate::PruneAndFlush()
     m_blockman.m_check_for_pruning = true;
     if (!this->FlushStateToDisk(state, FlushStateMode::NONE)) {
         LogWarning("Failed to flush state (%s)", state.ToString());
+    }
+}
+
+void Chainstate::RetryPruneLockFlush()
+{
+    AssertLockHeld(cs_main);
+    if (m_last_prune_lock_flush_height) {
+        m_last_prune_lock_flush_height.reset();
+        m_blockman.m_check_for_pruning = true;
     }
 }
 
@@ -4476,10 +4490,9 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     // TODO: FlushStateToDisk() handles flushing of both block and chainstate
     // data, so we should move this to ChainstateManager so that we can be more
     // intelligent about how we flush.
-    // For now, since FlushStateMode::NONE is used, all that can happen is that
-    // the block files may be pruned, so we can just call this on one
-    // chainstate (particularly if we haven't implemented pruning with
-    // background validation yet).
+    // FlushStateMode::NONE only checks pruning. A flush can happen if pruning
+    // deletes files or needs an index to advance its prune lock. This check
+    // uses the active chainstate's pruning range.
     //
     // Flush errors (e.g. low disk space during pruning) are ignored, so that
     // callers can't mistreat a flush failure as a block validation failure.
