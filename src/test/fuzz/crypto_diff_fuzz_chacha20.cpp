@@ -52,6 +52,7 @@ typedef struct
 /* ------------------------------------------------------------------------- */
 /* Mandatory functions */
 
+// NOLINTBEGIN(readability-inconsistent-declaration-parameter-name)
 void ECRYPT_keysetup(
     ECRYPT_ctx* ctx,
     const u8* key,
@@ -76,6 +77,7 @@ void ECRYPT_keystream_bytes(
     ECRYPT_ctx* ctx,
     u8* keystream,
     u32 length); /* Length of keystream in bytes. */
+// NOLINTEND(readability-inconsistent-declaration-parameter-name)
 
 /* ------------------------------------------------------------------------- */
 
