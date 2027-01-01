@@ -415,6 +415,10 @@ class InitTest(BitcoinTestFramework):
             with node.assert_debug_log(expected_msgs=[f"Reducing -maxconnections from {soft} "]):
                 self.restart_node(1, extra_args=[f"-maxconnections={soft}"])
             self.stop_node(1, expected_stderr=re.compile(f"Reducing -maxconnections from {soft} "))
+            peer_fds, available_fds = map(int, re.findall(
+                r"Using at most (\d+) automatic connections \((\d+) file descriptors available\)",
+                node.debug_log_path.read_text())[-1])
+            required_fds = available_fds - peer_fds
 
             # From httpserver.h
             DEFAULT_MAX_HTTP_CONNECTIONS = 16
@@ -425,6 +429,26 @@ class InitTest(BitcoinTestFramework):
                 expected_msg="Not enough file descriptors available. Try reducing -rpcmaxconnections",
                 match=ErrorMatch.PARTIAL_REGEX
             )
+
+            # One spare descriptor leaves exactly one peer connection slot
+            resource.setrlimit(resource.RLIMIT_NOFILE, (required_fds + 1, required_fds + 1))
+
+            self.log.info("Checking startup with a single peer connection slot only warns")
+            self.restart_node(1)
+            self.stop_node(1, expected_stderr=re.compile(r"Reducing -maxconnections from \d+ to 1, "))
+
+            # Leave exactly enough descriptors for everything except peer connections
+            resource.setrlimit(resource.RLIMIT_NOFILE, (required_fds, required_fds))
+
+            self.log.info("Checking startup fails if no file descriptors are left for peer connections")
+            node.assert_start_raises_init_error(
+                expected_msg=f"Error: Not enough file descriptors available for peer connections: all {required_fds} are needed by other settings",
+                match=ErrorMatch.PARTIAL_REGEX
+            )
+
+            self.log.info("Checking -maxconnections=0 still starts without peer connections")
+            with node.assert_debug_log(expected_msgs=["Using at most 0 automatic connections"]):
+                self.restart_node(1, extra_args=["-maxconnections=0"])
 
     def run_test(self):
         self.init_pid_test()

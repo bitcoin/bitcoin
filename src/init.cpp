@@ -1162,6 +1162,14 @@ bool AppInitParameterInteraction(const ArgsManager& args)
     // Trim requested connection counts, to fit into system limitations
     num_p2p_max_connections = std::min(available_fds - min_required_fds, user_p2p_max_connections);
 
+    // A node that asked for peers but has no file descriptors left for them
+    // would start up with no automatic or inbound connections, so fail instead.
+    if (num_p2p_max_connections == 0 && user_p2p_max_connections > 0) {
+        return InitError(strprintf(_("Not enough file descriptors available for peer connections: all %d are needed by other settings. "
+                                     "Raise the open file limit, lower -ipcbind max-connections or -rpcmaxconnections values, or set -maxconnections=0 to allow only -connect and -addnode connections."),
+                                   available_fds));
+    }
+
     if (num_p2p_max_connections < user_p2p_max_connections)
         InitWarning(strprintf(_("Reducing -maxconnections from %d to %d, because of system limitations."), user_p2p_max_connections, num_p2p_max_connections));
 
