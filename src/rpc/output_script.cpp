@@ -306,7 +306,7 @@ static RPCMethod deriveaddresses()
         RPCExamples{
             "First three native segwit receive addresses\n" +
             HelpExampleCli("deriveaddresses", "\"" + EXAMPLE_DESCRIPTOR + "\" \"[0,2]\"") +
-            HelpExampleRpc("deriveaddresses", "\"" + EXAMPLE_DESCRIPTOR + "\", \"[0,2]\"")
+            HelpExampleRpc("deriveaddresses", "\"" + EXAMPLE_DESCRIPTOR + "\", [0,2]")
         },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
         {
