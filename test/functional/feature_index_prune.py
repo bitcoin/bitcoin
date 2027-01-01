@@ -160,12 +160,15 @@ class FeatureIndexPruneTest(BitcoinTestFramework):
             for bh in hashes:
                 self.wait_until(lambda: self.check_for_block(i, bh), timeout=10)
 
-            # Upon restart we expect the same errors as previously although all
+            # Upon restart we expect the same index errors even though all
             # necessary blocks have been fetched. Both indices need the undo
             # data of the blocks to be available as well and getblockfrompeer
             # can not provide that.
             self.stop_node(i)
-            node.assert_start_raises_init_error(extra_args=self.extra_args[i], expected_msg=msg+end_msg)
+            node.assert_start_raises_init_error(
+                extra_args=[*self.extra_args[i], "-nodebuglogfile"],
+                expected_msg=f"{msg}{os.linesep}Error: A fatal internal error occurred: Failed to start indexes, shutting down…",
+            )
 
         self.log.info("make sure the nodes start again with the indices and an additional -reindex arg")
         for i in range(3):
