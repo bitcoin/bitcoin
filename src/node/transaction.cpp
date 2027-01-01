@@ -46,6 +46,7 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
     Txid txid = tx->GetHash();
     Wtxid wtxid = tx->GetWitnessHash();
     bool callback_set = false;
+    bool added_to_mempool = false;
 
     {
         LOCK(cs_main);
@@ -64,7 +65,8 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
             // There's already a transaction in the mempool with this txid. Don't
             // try to submit this transaction to the mempool (since it'll be
             // rejected as a TX_CONFLICT), but do attempt to reannounce the mempool
-            // transaction if broadcast_method is not TxBroadcast::MEMPOOL_NO_BROADCAST.
+            // transaction if broadcast_method is not TxBroadcast::MEMPOOL_NO_BROADCAST
+            // or TxBroadcast::MEMPOOL_AND_BROADCAST_ADDED.
             //
             // The mempool transaction may have the same or different witness (and
             // wtxid) as this transaction. Use the mempool's wtxid for reannouncement.
@@ -88,6 +90,7 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
 
             switch (broadcast_method) {
             case TxBroadcast::MEMPOOL_NO_BROADCAST:
+            case TxBroadcast::MEMPOOL_AND_BROADCAST_ADDED:
             case TxBroadcast::MEMPOOL_AND_BROADCAST_TO_ALL:
                 // Try to submit the transaction to the mempool.
                 {
@@ -98,8 +101,9 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
                     }
                 }
                 // Transaction was accepted to the mempool.
+                added_to_mempool = true;
 
-                if (broadcast_method == TxBroadcast::MEMPOOL_AND_BROADCAST_TO_ALL) {
+                if (broadcast_method != TxBroadcast::MEMPOOL_NO_BROADCAST) {
                     // the mempool tracks locally submitted transactions to make a
                     // best-effort of initial broadcast
                     node.mempool->AddUnbroadcastTx(txid);
@@ -134,6 +138,11 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
         break;
     case TxBroadcast::MEMPOOL_AND_BROADCAST_TO_ALL:
         node.peerman->InitiateTxBroadcastToAll(wtxid);
+        break;
+    case TxBroadcast::MEMPOOL_AND_BROADCAST_ADDED:
+        if (added_to_mempool) {
+            node.peerman->InitiateTxBroadcastToAll(wtxid);
+        }
         break;
     case TxBroadcast::NO_MEMPOOL_PRIVATE_BROADCAST:
         return node.peerman->InitiateTxBroadcastPrivate(tx);
