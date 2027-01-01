@@ -102,6 +102,8 @@ void BenchRunner::RunAll(const Args& args)
         }
 
         Bench bench;
+        // Extra calls from NANOBENCH_CONFIG can reuse state consumed by the first call
+        bench.warmup(0).epochIterations(0);
         if (args.sanity_check) {
             bench.epochs(1).epochIterations(1);
             bench.output(nullptr);
@@ -124,9 +126,8 @@ void BenchRunner::RunAll(const Args& args)
             std::cout << bench.complexityBigO() << std::endl;
         }
 
-        if (!bench.results().empty()) {
-            benchmarkResults.push_back(bench.results().back());
-        }
+        // A benchmark can produce multiple results when -asymptote is used or when it calls run() more than once.
+        benchmarkResults.insert(benchmarkResults.end(), bench.results().begin(), bench.results().end());
     }
 
     GenerateTemplateResults(benchmarkResults, args.output_csv, "# Benchmark, evals, iterations, total, min, max, median\n"

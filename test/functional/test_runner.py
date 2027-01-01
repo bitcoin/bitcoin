@@ -365,6 +365,7 @@ BASE_SCRIPTS = [
     'p2p_tx_privacy.py',
     'rpc_getdescriptoractivity.py',
     'rpc_scanblocks.py',
+    'tool_bench_output.py',
     'tool_bitcoin.py',
     'p2p_sendtxrcncl.py',
     'p2p_connection_limits.py',
