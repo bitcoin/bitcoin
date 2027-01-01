@@ -136,5 +136,5 @@ std::ostream& operator<<(std::ostream& os, const XOnlyPubKey& pk)
 
 std::ostream& operator<<(std::ostream& os, const KeyOriginInfo& info)
 {
-    return os << strprintf("KeyOriginInfo(fingerprint=%s, path=%s)", HexStr(info.fingerprint), FormatHDKeypath(info.path));
+    return os << strprintf("KeyOriginInfo(fingerprint=%s, path=%s)", HexStr(info.fingerprint), FormatHDKeypath(info.path, BIP32_HARDENED_CHAR));
 }
