@@ -290,11 +290,11 @@ class TorControlTest(BitcoinTestFramework):
             # The \n is not counted in line length.
             mock_tor.send_raw(msg + "\n")
 
-        self.log.info("Test that Tor control disconnects with a MAX_LINE_LENGTH + 1 line")
+        self.log.info("Test that Tor control disconnects with an unfinished MAX_LINE_LENGTH + 1 line")
         with self.expect_disconnect(True, mock_tor):
             msg = "250-" + ("A" * (MAX_LINE_LENGTH - 4)) + "\r"
             assert_equal(len(msg), MAX_LINE_LENGTH + 1)
-            mock_tor.send_raw(msg + "\n")
+            mock_tor.send_raw(msg)
 
         mock_tor.stop()
 
