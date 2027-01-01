@@ -36,6 +36,10 @@ esac
 # LDFLAGS
 HOST_LDFLAGS="-Wl,--as-needed -Wl,--dynamic-linker=$(glibc_dynamic_linker "$HOST") -Wl,-O2"
 
+case "$HOST" in
+    x86_64-linux-gnu) HOST_LDFLAGS="${HOST_LDFLAGS} -Wl,-z,cet-report=error" ;;
+esac
+
 mkdir -p "$DISTSRC"
 (
     cd "$DISTSRC"
