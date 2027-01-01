@@ -80,7 +80,8 @@ public:
     //! address. Throws an exception if there was an error.
     virtual void listenAddress(ipc::ListenAddress& listen_address) = 0;
 
-    //! Disconnect any incoming connections that are still connected.
+    //! Stop listening for new incoming connections and disconnect any that are
+    //! still connected.
     virtual void disconnectIncoming() = 0;
 
     //! Add cleanup callback to remote interface that will run when the

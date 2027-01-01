@@ -200,6 +200,29 @@ void IpcSocketTest(const fs::path& datadir)
     for (int i : {0, 1, 0, 0, 1}) {
         connect_and_test(addresses[i]);
     }
+
+    // Keep one client connected, then verify disconnectIncoming() drops it and
+    // stops all listeners so new connections are refused.
+    std::string connect_addr{addresses[0]};
+    mp::SocketId connect_fd{process->connect(datadir, "test_bitcoin", connect_addr)};
+    std::unique_ptr<interfaces::Init> remote_init{protocol->connect(protocol->makeStream(connect_fd))};
+    std::unique_ptr<interfaces::Echo> remote_echo{remote_init->makeEcho()};
+    BOOST_CHECK_EQUAL(remote_echo->echo("echo test"), "echo test");
+
+    protocol->disconnectIncoming();
+    auto check_disconnected{[](const std::runtime_error& e) {
+        std::string_view reason{e.what()};
+        return reason == "IPC client method called after disconnect." ||
+               reason == "IPC client method call interrupted by disconnect.";
+    }};
+    BOOST_CHECK_EXCEPTION(remote_echo->echo("echo test"), std::runtime_error, check_disconnected);
+
+    auto check_refused{[](const std::system_error& e) { return e.code() == std::errc::connection_refused; }};
+    for (const auto& bind_address : addresses) {
+        std::string address{bind_address};
+        BOOST_CHECK_EXCEPTION(process->connect(datadir, "test_bitcoin", address), std::system_error, check_refused);
+    }
+    protocol->disconnectIncoming();
 }
 
 //! Test ipc::Protocol listen() local connection limiting over a unix socket.
