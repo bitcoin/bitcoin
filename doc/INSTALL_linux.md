@@ -6,10 +6,13 @@ Below are notes on installing Bitcoin Core software on Linux systems.
 General Runtime Requirements
 ----------------------------
 
-Bitcoin Core requires glibc (GNU C Library) 2.31 or newer.
+`bitcoind`, `bitcoin-node` and all utilities are static binaries,
+and have no runtime requirements.
 
 GUI Runtime Requirements
 ------------------------
+
+`bitcoin-qt` and `bitcoin-gui` require glibc (GNU C Library) 2.31 or newer.
 
 The GUI executable, `bitcoin-qt`, is based on the Qt 6 framework and uses the `xcb` QPA (Qt Platform Abstraction) platform plugin
 to run on X11. Its runtime library dependencies are as follows:
