@@ -9,6 +9,7 @@
 #include <script/script.h>
 #include <util/moneystr.h>
 #include <wallet/coincontrol.h>
+#include <wallet/pqsb.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/spend.h>
@@ -517,7 +518,8 @@ RPCMethod listunspent()
                             {RPCResult::Type::STR, "witnessScript", /*optional=*/true, "witness script if the output script is P2WSH or P2SH-P2WSH"},
                             {RPCResult::Type::BOOL, "spendable", "(DEPRECATED) Always true"},
                             {RPCResult::Type::BOOL, "solvable", "Whether we know how to spend this output, ignoring the lack of keys"},
-                            {RPCResult::Type::BOOL, "reused", /*optional=*/true, "(only present if avoid_reuse is set) Whether this output is reused/dirty (sent to an address that was previously spent from)"},
+                            {RPCResult::Type::BOOL, "reused", /*optional=*/true, "(only present if avoid_reuse is set or for an output of a PQSB lock) Whether this output is reused/dirty (sent to an address that was previously spent from).\n"
+                                                                              "An output of a PQSB lock is reused if the key of the lock has signed a transaction, see spendpqsb."},
                             {RPCResult::Type::STR, "desc", /*optional=*/true, "(only when solvable) A descriptor for spending this output"},
                             {RPCResult::Type::ARR, "parent_descs", /*optional=*/false, "List of parent descriptors for the output script of this coin.", {
                                 {RPCResult::Type::STR, "desc", "The descriptor string."},
@@ -561,6 +563,7 @@ RPCMethod listunspent()
     const bool include_unsafe{self.Arg<bool>("include_unsafe")};
 
     CoinFilterParams filter_coins;
+    filter_coins.include_pqsb = true;
     filter_coins.min_amount = 0;
 
     if (!request.params[4].isNull()) {
@@ -617,12 +620,17 @@ RPCMethod listunspent()
     LOCK(pwallet->cs_wallet);
 
     const bool avoid_reuse = pwallet->IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
+    const auto pqsb_locks{GetPQSBLocks(*pwallet, vecOutputs)};
+    if (!pqsb_locks) throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(pqsb_locks).original);
 
     for (const COutput& out : vecOutputs) {
         CTxDestination address;
         const CScript& scriptPubKey = out.txout.scriptPubKey;
         bool fValidAddress = ExtractDestination(scriptPubKey, address);
         bool reused = avoid_reuse && pwallet->IsSpentKey(scriptPubKey);
+        // The key of a PQSB lock should sign once, so an output of a lock whose key has signed is one too many.
+        const auto pqsb_lock{pqsb_locks->find(scriptPubKey)};
+        if (pqsb_lock != pqsb_locks->end()) reused |= pqsb_lock->second;
 
         if (destinations.size() && (!fValidAddress || !destinations.contains(address)))
             continue;
@@ -694,7 +702,7 @@ RPCMethod listunspent()
             }
         }
         PushParentDescriptors(*pwallet, scriptPubKey, entry);
-        if (avoid_reuse) entry.pushKV("reused", reused);
+        if (avoid_reuse || pqsb_lock != pqsb_locks->end()) entry.pushKV("reused", reused);
         entry.pushKV("safe", out.safe);
         results.push_back(std::move(entry));
     }

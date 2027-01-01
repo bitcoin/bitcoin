@@ -333,6 +333,7 @@ BASE_SCRIPTS = [
     'wallet_create_tx.py',
     'wallet_send.py',
     'wallet_sendall.py',
+    'wallet_pqsb.py',
     'wallet_sendmany.py',
     'wallet_spend_unconfirmed.py',
     'wallet_rescan_unconfirmed.py',
