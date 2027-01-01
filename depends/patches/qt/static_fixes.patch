@@ -6,7 +6,7 @@ Date:   Sat Oct 4 01:00:25 2025 +0100
 
 --- a/qtbase/src/gui/configure.cmake
 +++ b/qtbase/src/gui/configure.cmake
-@@ -531,6 +531,7 @@ qt_config_compile_test(xcb_syslibs
+@@ -630,6 +630,7 @@ qt_config_compile_test(xcb_syslibs
          XCB::XFIXES
          XCB::XKB
          XCB::XCB

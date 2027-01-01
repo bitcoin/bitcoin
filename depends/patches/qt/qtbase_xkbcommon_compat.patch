@@ -1,0 +1,32 @@
+Lower the minimum required libxkbcommon version to 0.8.4
+
+Qt raised the minimum from 0.5.0 to 0.9.0 in commit
+54132e531802f2ff16fada98056914635011cb4b without any related
+code changes. The libxkbcommon package in depends is 0.8.4, as
+later versions require a different build system (Meson).
+
+Lowering the requirement is safe:
+
+1. 0.9.0 has no API changes. See:
+```
+git diff xkbcommon-0.8.4 xkbcommon-0.9.0 -- xkbcommon/ '*.map'
+```
+
+2. 0.9.0 changes the output of xkb_keymap_get_as_string(),
+   which the qtbase module does not use.
+
+This patch can be dropped once the libxkbcommon package is
+updated to 0.9.0 or later.
+
+
+--- a/qtbase/src/gui/configure.cmake
++++ b/qtbase/src/gui/configure.cmake
+@@ -213,7 +213,7 @@ if((X11_SUPPORTED) OR QT_FIND_ALL_PACKAGES_ALWAYS)
+ endif()
+ qt_add_qmake_lib_dependency(xcb_xinput xcb)
+ if((X11_SUPPORTED) OR QT_FIND_ALL_PACKAGES_ALWAYS)
+-    qt_find_package(XKB 0.9.0 MODULE PROVIDED_TARGETS XKB::XKB MODULE_NAME gui QMAKE_LIB xkbcommon)
++    qt_find_package(XKB 0.8.4 MODULE PROVIDED_TARGETS XKB::XKB MODULE_NAME gui QMAKE_LIB xkbcommon)
+ endif()
+ if((X11_SUPPORTED) OR QT_FIND_ALL_PACKAGES_ALWAYS)
+     qt_find_package(XKB_COMMON_X11 0.9.0 MODULE
