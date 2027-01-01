@@ -6,6 +6,8 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <node/kernel_mempool.h>
+#include <node/mempool_accept.h>
 #include <node/mining_types.h>
 #include <policy/feerate.h>
 #include <policy/packages.h>
@@ -253,7 +255,8 @@ FUZZ_TARGET(ephemeral_package_eval, .init = initialize_ephemeral_package_eval)
     auto tx_pool_{MakeEphemeralMempool(node)};
     MockedTxPool& tx_pool = *static_cast<MockedTxPool*>(tx_pool_.get());
 
-    chainstate.SetMempool(&tx_pool);
+    node::KernelMempool mempool_adapter{tx_pool};
+    chainstate.SetMempool(&mempool_adapter);
 
     bool valid_package{false};
 
@@ -365,7 +368,7 @@ FUZZ_TARGET(ephemeral_package_eval, .init = initialize_ephemeral_package_eval)
                                     return ProcessNewPackage(chainstate, tx_pool, txs, /*test_accept=*/single_submit, /*client_maxfeerate=*/{}));
         valid_package |= result_package.m_state.IsValid();
 
-        const auto res = WITH_LOCK(::cs_main, return AcceptToMemoryPool(chainstate, txs.back(), GetTime(),
+        const auto res = WITH_LOCK(::cs_main, return AcceptToMemoryPool(chainstate, tx_pool, txs.back(), GetTime(),
                                    /*bypass_limits=*/false, /*test_accept=*/!single_submit));
 
         if (!single_submit && result_package.m_state.GetResult() != PackageValidationResult::PCKG_POLICY) {
@@ -385,6 +388,9 @@ FUZZ_TARGET(ephemeral_package_eval, .init = initialize_ephemeral_package_eval)
 
     WITH_LOCK(::cs_main, tx_pool.check(chainstate.CoinsTip(), chainstate.m_chain.Height() + 1));
     ObserveReachabilityGoal(valid_package, EPHEMERAL_PACKAGE_EVAL_PROCESSES_VALID_PACKAGE);
+
+    // Restore the fixture before the per-input adapter and pool are destroyed.
+    chainstate.SetMempool(node.kernel_mempool.get());
 }
 
 
@@ -413,7 +419,8 @@ FUZZ_TARGET(tx_package_eval, .init = initialize_tx_package_eval)
     auto tx_pool_{MakeMempool(fuzzed_data_provider, node)};
     MockedTxPool& tx_pool = *static_cast<MockedTxPool*>(tx_pool_.get());
 
-    chainstate.SetMempool(&tx_pool);
+    node::KernelMempool mempool_adapter{tx_pool};
+    chainstate.SetMempool(&mempool_adapter);
 
     bool valid_package{false};
 
@@ -547,7 +554,7 @@ FUZZ_TARGET(tx_package_eval, .init = initialize_tx_package_eval)
 
         // Always set bypass_limits to false because it is not supported in ProcessNewPackage and
         // can be a source of divergence.
-        const auto res = WITH_LOCK(::cs_main, return AcceptToMemoryPool(chainstate, txs.back(), GetTime(),
+        const auto res = WITH_LOCK(::cs_main, return AcceptToMemoryPool(chainstate, tx_pool, txs.back(), GetTime(),
                                    /*bypass_limits=*/false, /*test_accept=*/!single_submit));
         const bool passed = res.m_result_type == MempoolAcceptResult::ResultType::VALID;
 
@@ -585,5 +592,8 @@ FUZZ_TARGET(tx_package_eval, .init = initialize_tx_package_eval)
 
     WITH_LOCK(::cs_main, tx_pool.check(chainstate.CoinsTip(), chainstate.m_chain.Height() + 1));
     ObserveReachabilityGoal(valid_package, TX_PACKAGE_EVAL_PROCESSES_VALID_PACKAGE);
+
+    // Restore the fixture before the per-input adapter and pool are destroyed.
+    chainstate.SetMempool(node.kernel_mempool.get());
 }
 } // namespace

@@ -90,7 +90,7 @@ BOOST_AUTO_TEST_CASE(BlockPolicyEstimates)
             // 1/10 blocks add lowest fee transactions
             while (mempool_txs[9 - h].size()) {
                 auto& tx_entry = mempool_txs[9 - h].back();
-                block_txs.emplace_back(tx_entry);
+                block_txs.emplace_back(tx_entry.GetInfo());
                 mempool_txs[9 - h].pop_back();
             }
         }
@@ -164,7 +164,7 @@ BOOST_AUTO_TEST_CASE(BlockPolicyEstimates)
     for (int j = 0; j < 10; j++) {
         while (mempool_txs[j].size()) {
             auto& tx_entry = mempool_txs[j].back();
-            block_txs.emplace_back(tx_entry);
+            block_txs.emplace_back(tx_entry.GetInfo());
             mempool_txs[j].pop_back();
         }
     }
@@ -184,7 +184,7 @@ BOOST_AUTO_TEST_CASE(BlockPolicyEstimates)
             for (int k = 0; k < 4; k++) { // add 4 fee txs
                 // These txs are mined in the same block, so there is no need to
                 // retain them in mempool_txs.
-                block_txs.emplace_back(add_tx(feeV[j], blocknum, 10000 * blocknum + 100 * j + k)); // make transaction unique
+                block_txs.emplace_back(add_tx(feeV[j], blocknum, 10000 * blocknum + 100 * j + k).GetInfo()); // make transaction unique
             }
         }
 
