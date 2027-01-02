@@ -1421,4 +1421,49 @@ BOOST_AUTO_TEST_CASE(http_server_rejects_disallowed_client_before_read)
     BOOST_CHECK_EQUAL(std::string_view(buf, recv_bytes), full_request);
 }
 
+
+BOOST_AUTO_TEST_CASE(http_stop_shutdown_deadline)
+{
+    FakeNodeClock node_clock{1700000000s};
+    FakeSteadyClock steady_clock;
+
+    // DynSock reports accepted connections as coming from 5.5.5.5.
+    // Disable -rpcservertimeout so shutdown relies on StopHTTPServer()'s 30s deadline.
+    gArgs.ForceSetArg("-rpcallowip", "5.5.5.5");
+    gArgs.ForceSetArg("-rpcbind", "127.0.0.1");
+    gArgs.ForceSetArg("-rpcservertimeout", "0");
+    gArgs.ForceSetArg("-rpcthreads", "1");
+
+    std::atomic_bool accepted{false};
+    DebugLogHelper wait_accept{"HTTP Connection accepted from 5.5.5.5:6789", [&](const std::string* s) {
+        if (s) accepted = true;
+        return true;
+    }};
+    ASSERT_DEBUG_LOG("Timeout waiting for HTTP clients to disconnect gracefully, continuing shutdown");
+
+    BOOST_REQUIRE(InitHTTPServer());
+    StartHTTPServer();
+
+    constexpr std::string_view partial_request{"GET /partial HTTP/1.1\r\n"};
+    ConnectClient(std::as_bytes(std::span{partial_request}));
+    for (int attempts{6000}; attempts > 0 && !accepted; --attempts) {
+        std::this_thread::sleep_for(10ms);
+    }
+    BOOST_CHECK(accepted);
+
+    std::atomic_bool stop_done{false};
+    std::thread stop_thread{[&] {
+        InterruptHTTPServer();
+        StopHTTPServer();
+        stop_done = true;
+    }};
+    for (int i{0}; i < 200 && !stop_done; ++i) {
+        steady_clock += 10s;
+        std::this_thread::sleep_for(10ms);
+    }
+    BOOST_CHECK(stop_done);
+    if (!stop_done) node_clock += 31s;
+    stop_thread.join();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
