@@ -141,6 +141,58 @@ class TestBitcoinCli(BitcoinTestFramework):
                 1, 'Authorization failed',
                 self.nodes[0].cli(f'-rpcport={listener.getsockname()[1]}', '-rpcclienttimeout=10').echo)
 
+    def test_rpcwait_no_resend_after_send(self):
+        """Test that -rpcwait does not resend a request whose reply was lost.
+
+        The server below reads the full request and closes the connection
+        without replying. The server may already have executed the command,
+        so -rpcwait must give up with an error instead of resending (a
+        resent sendtoaddress would pay twice).
+        """
+        listener = socket.socket()
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(4)
+        listener.settimeout(60)
+        requests = []
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return  # Listener closed by the test
+                with conn:
+                    conn.settimeout(30)
+                    buf = b''
+                    while b'\r\n\r\n' not in buf:
+                        data = conn.recv(4096)
+                        if not data:
+                            return
+                        buf += data
+                    headers, _, rest = buf.partition(b'\r\n\r\n')
+                    length = 0
+                    for line in headers.split(b'\r\n'):
+                        name, _, value = line.partition(b':')
+                        if name.strip().lower() == b'content-length':
+                            length = int(value)
+                    body = rest
+                    while len(body) < length:
+                        data = conn.recv(4096)
+                        if not data:
+                            break
+                        body += data
+                    requests.append(body)
+                    # Close without replying, simulating a lost response.
+
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            assert_raises_process_error(
+                1, '(EOF)',
+                self.nodes[0].cli(f'-rpcport={listener.getsockname()[1]}', '-rpcpassword=x', '-rpcwait', '-rpcwaittimeout=5').echo)
+            assert_equal(len(requests), 1)
+        finally:
+            listener.close()
+
     def run_test(self):
         """Main test logic"""
         self.test_echojson_positional_equals()
@@ -178,6 +230,8 @@ class TestBitcoinCli(BitcoinTestFramework):
         assert_raises_process_error(1, "Could not connect to the server", self.nodes[0].cli('-rpcport=1').echo)
 
         self.test_empty_response_body()
+
+        self.test_rpcwait_no_resend_after_send()
 
         self.log.info("Test handling of invalid ports in rpcconnect")
         assert_raises_process_error(1, "Invalid port provided in -rpcconnect: 127.0.0.1:notaport", self.nodes[0].cli("-rpcconnect=127.0.0.1:notaport").echo)
