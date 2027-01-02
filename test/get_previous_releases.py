@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 
@@ -181,26 +182,34 @@ def download_binary(tag, args) -> int:
         return 1
 
     print("Checksum matched")
-    Path(tag).mkdir()
+    # A retry treats the tag directory as a cache hit, even if it's empty.
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        dest = Path(tmp) / "release"
+        dest.mkdir()
+        ret = extract_release(archive, tag, host, dest)
+        if ret == 0:
+            dest.rename(tag)
+        return ret
 
-    # Extract archive
+
+def extract_release(archive: str, tag: str, host: str, dest: Path) -> int:
     if host == 'win64':
         try:
             with zipfile.ZipFile(archive, 'r') as zip:
-                zip.extractall(tag)
+                zip.extractall(dest)
             # Remove the top level directory to match tar's --strip-components=1
-            extracted_items = os.listdir(tag)
-            top_level_dir = os.path.join(tag, extracted_items[0])
+            extracted_items = os.listdir(dest)
+            top_level_dir = os.path.join(dest, extracted_items[0])
             # Move all files & subdirectories up one level
             for item in os.listdir(top_level_dir):
-                shutil.move(os.path.join(top_level_dir, item), tag)
+                shutil.move(os.path.join(top_level_dir, item), dest)
             # Remove the now-empty top-level directory
             os.rmdir(top_level_dir)
         except Exception as e:
             print(f"Zip extraction failed: {e}", file=sys.stderr)
             return 1
     else:
-        ret = subprocess.run([TAR, '-zxf', archive, '-C', tag,
+        ret = subprocess.run([TAR, '-zxf', archive, '-C', dest,
                               '--strip-components=1',
                               'bitcoin-{tag}'.format(tag=tag[1:])]).returncode
         if ret != 0:
@@ -209,10 +218,10 @@ def download_binary(tag, args) -> int:
 
     Path(archive).unlink()
 
-    if tag >= "v23" and tag < "v28.2" and args.host == "arm64-apple-darwin":
+    if tag >= "v23" and tag < "v28.2" and host == "arm64-apple-darwin":
         # Starting with v23 there are arm64 binaries for ARM (e.g. M1, M2) mac.
         # Until v28.2 they had to be signed to run.
-        binary_path = f'{os.getcwd()}/{tag}/bin/'
+        binary_path = f'{dest}/bin/'
 
         for arm_binary in os.listdir(binary_path):
             # Is it already signed?
