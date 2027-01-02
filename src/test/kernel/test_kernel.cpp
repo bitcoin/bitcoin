@@ -1520,6 +1520,11 @@ public:
     void set(std::chrono::seconds timestamp) { set_mock_time(timestamp); }
 };
 
+BOOST_AUTO_TEST_CASE(btck_chainstate_manager_destroy_null_test)
+{
+    btck_chainstate_manager_destroy(nullptr);
+}
+
 BOOST_AUTO_TEST_CASE(btck_set_mock_time_tests)
 {
     // Out-of-range timestamps throw
