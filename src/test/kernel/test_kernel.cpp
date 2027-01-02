@@ -1520,6 +1520,28 @@ public:
     void set(std::chrono::seconds timestamp) { set_mock_time(timestamp); }
 };
 
+BOOST_AUTO_TEST_CASE(btck_chainstate_manager_import_blocks_null_empty_test)
+{
+    auto test_directory{TestDirectory{"import_blocks_null_empty_bitcoin_kernel"}};
+    const auto data_dir{PathToString(test_directory.m_directory)};
+    const auto blocks_dir{PathToString(test_directory.m_directory / "blocks")};
+    btck_ChainParameters* params{btck_chain_parameters_create(btck_ChainType_REGTEST)};
+    btck_ContextOptions* ctx_opts{btck_context_options_create()};
+    btck_context_options_set_chainparams(ctx_opts, params);
+    btck_Context* ctx{btck_context_create(ctx_opts)};
+    btck_ChainstateManagerOptions* opts{btck_chainstate_manager_options_create(ctx, data_dir.data(), data_dir.size(), blocks_dir.data(), blocks_dir.size())};
+    btck_chainstate_manager_options_update_block_tree_db_in_memory(opts, 1);
+    btck_chainstate_manager_options_update_chainstate_db_in_memory(opts, 1);
+    btck_ChainstateManager* chainman{btck_chainstate_manager_create(opts)};
+    BOOST_REQUIRE(chainman != nullptr);
+    BOOST_CHECK_EQUAL(btck_chainstate_manager_import_blocks(chainman, nullptr, nullptr, 0), 0);
+    btck_chainstate_manager_destroy(chainman);
+    btck_chainstate_manager_options_destroy(opts);
+    btck_context_destroy(ctx);
+    btck_context_options_destroy(ctx_opts);
+    btck_chain_parameters_destroy(params);
+}
+
 BOOST_AUTO_TEST_CASE(btck_set_mock_time_tests)
 {
     // Out-of-range timestamps throw
